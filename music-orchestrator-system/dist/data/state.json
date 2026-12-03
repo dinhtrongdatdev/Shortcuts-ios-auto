@@ -1,0 +1,24 @@
+{
+  "admin": {
+    "username": "admin",
+    "password_hash": "$2a$10$4nvw3M4dRtisAQc4Zp51muRHbwc5k9Odl.NGzEtwE4myWSoRF6g8G",
+    "must_change_pass": false,
+    "password_updated_at": "2026-12-03T16:18:38.3026251+07:00"
+  },
+  "sessions": {
+    "e381640f5ec4f7ac6c6fc5a12432df866c47446406bff6716ac55a4adf9fe33d": {
+      "token": "e381640f5ec4f7ac6c6fc5a12432df866c47446406bff6716ac55a4adf9fe33d",
+      "username": "admin",
+      "expires_at": "2026-12-04T16:18:42.7778775+07:00"
+    }
+  },
+  "settings": {
+    "device_api_token": "dev-token-2026-change-me",
+    "quiet_start_hour": 1,
+    "quiet_end_hour": 7,
+    "default_poll_sec": 6
+  },
+  "devices": {},
+  "catalog": [],
+  "telemetry": []
+}

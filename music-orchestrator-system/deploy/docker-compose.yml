@@ -1,0 +1,17 @@
+services:
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: music-orchestrator
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      - SERVER_ADDR=:8090
+      - ADMIN_USER=admin
+      - ADMIN_PASS=admin123
+      - DEVICE_API_TOKEN=dev-token-2026-change-me
+      - DATA_FILE=/opt/music-orchestrator/data/state.json
+    volumes:
+      - ./data:/opt/music-orchestrator/data

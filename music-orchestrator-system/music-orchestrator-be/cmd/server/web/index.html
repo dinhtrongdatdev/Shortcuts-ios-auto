@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Music Orchestrator — Admin Control Center</title>
+  <style>
+    :root {
+      --bg: #0b1120; --surface: #1e293b; --surface-2: #0f172a; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --primary: #38bdf8; --success: #22c55e;
+      --warning: #f59e0b; --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .topbar {
+      background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px;
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; }
+    .brand span.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--success); }
+    .nav-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tab-btn {
+      background: transparent; color: var(--muted); border: 1px solid transparent;
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem;
+    }
+    .tab-btn.active { background: var(--surface-2); color: var(--primary); border-color: var(--border); }
+    .container { max-width: 1240px; margin: 24px auto; padding: 0 20px; }
+    .alert-banner {
+      background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.4); color: #fcd34d;
+      padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; display: none;
+      justify-content: space-between; align-items: center; gap: 12px;
+    }
+    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+    @media (max-width: 820px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
+    .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+    .stat-card .label { font-size: 0.82rem; color: var(--muted); }
+    .stat-card .val { font-size: 1.7rem; font-weight: 700; margin-top: 6px; color: var(--primary); }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
+    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px; }
+    .card-header h2 { margin: 0; font-size: 1.08rem; }
+    .btn {
+      background: var(--primary); color: #0f172a; border: none; padding: 8px 14px;
+      border-radius: 7px; font-weight: 600; font-size: 0.86rem; cursor: pointer;
+    }
+    .btn.success { background: var(--success); }
+    .btn.danger { background: var(--danger); color: #fff; }
+    .btn.secondary { background: #334155; color: var(--text); }
+    .btn.sm { padding: 5px 10px; font-size: 0.8rem; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
+    .badge.online { background: rgba(34,197,94,0.2); color: #4ade80; }
+    .badge.offline { background: rgba(239,68,68,0.2); color: #f87171; }
+    .badge.platform { background: rgba(56,189,248,0.15); color: #7dd3fc; }
+    input, select, textarea {
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 7px; font-size: 0.9rem;
+    }
+    textarea { width: 100%; min-height: 130px; font-family: monospace; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    @media (max-width: 820px) { .form-grid { grid-template-columns: 1fr; } }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 0.84rem; color: var(--muted); margin-bottom: 6px; }
+    .field input { width: 100%; }
+    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.5; margin-top: 8px; }
+    .hint code { color: #7dd3fc; }
+    .sub { display: block; font-size: 0.78rem; margin-top: 3px; }
+    .ok-text { color: var(--success); }
+    .warn-text { color: var(--warning); }
+    .bad-text { color: var(--danger); }
+    .check { display: flex; gap: 8px; align-items: flex-start; font-size: 0.86rem; color: var(--text); }
+    .check input { width: auto; margin-top: 3px; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
+      color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      display: none; z-index: 999; font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand"><span class="dot"></span> Music Orchestrator Control Center</div>
+    <div class="nav-tabs">
+      <button class="tab-btn active" onclick="switchTab('devices', this)">1. Thiết bị & Điều phối</button>
+      <button class="tab-btn" onclick="switchTab('catalog', this)">2. Danh mục Album</button>
+      <button class="tab-btn" onclick="switchTab('telemetry', this)">3. Nhật ký Hoạt động</button>
+      <button class="tab-btn" onclick="switchTab('settings', this)">4. Tài khoản & Cài đặt</button>
+      <button class="btn danger sm" onclick="logout()">Đăng xuất</button>
+    </div>
+  </div>
+
+  <div class="container">
+    <div id="defaultPassAlert" class="alert-banner">
+      <span>⚠️ Bạn đang sử dụng mật khẩu quản trị mặc định. Vui lòng đổi mật khẩu mới để bảo vệ máy chủ.</span>
+      <button class="btn sm" onclick="switchTab('settings', document.querySelectorAll('.tab-btn')[3])">Đổi mật khẩu ngay</button>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card"><div class="label">Tổng Thiết Bị</div><div class="val" id="statTotalDev">0</div></div>
+      <div class="stat-card"><div class="label">Đang Online (WS)</div><div class="val" style="color:var(--success)" id="statOnlineDev">0</div></div>
+      <div class="stat-card"><div class="label">Đang Chạy Scheduler</div><div class="val" id="statRunningDev">0</div></div>
+      <div class="stat-card"><div class="label">Album Trong Hàng Đợi</div><div class="val" id="statCatalogCount">0</div></div>
+    </div>
+
+    <!-- TAB 1: DEVICES -->
+    <div id="tab-devices" class="tab-pane active">
+      <div class="card">
+        <div class="card-header">
+          <h2>Danh sách Thiết bị iOS Kết nối</h2>
+          <div class="actions">
+            <button class="btn success sm" onclick="batchAction('start_all')">Start All Online</button>
+            <button class="btn danger sm" onclick="batchAction('stop_all')">Stop All</button>
+            <button class="btn secondary sm" onclick="batchAction('play_pause')">Batch Play/Pause</button>
+            <button class="btn secondary sm" onclick="batchAction('next')">Batch Next</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Thiết bị</th>
+                <th>Trạng thái</th>
+                <th>Tiến trình hiện tại</th>
+                <th>Scheduler Worker</th>
+                <th>Lệnh tức thời</th>
+              </tr>
+            </thead>
+            <tbody id="deviceTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: CATALOG -->
+    <div id="tab-catalog" class="tab-pane">
+      <div class="form-grid">
+        <div class="card">
+          <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
+          <div class="actions" style="margin-bottom:10px;">
+            <select id="importFormat">
+              <option value="txt">TXT (platform|url|title|min|max|tracks|nghỉ|nghe trọn|voice)</option>
+              <option value="xml">XML</option>
+              <option value="json">JSON</option>
+            </select>
+            <select id="importMode">
+              <option value="replace">Ghi đè danh sách cũ</option>
+              <option value="append">Nối thêm vào cuối</option>
+            </select>
+            <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
+          </div>
+          <textarea id="catalogTextarea">apple_music|https://music.apple.com/us/album/midnight-memories-deluxe/710688867|Midnight Memories|45|80|4-6|8-25|0.15|on
+amazon_music|https://music.amazon.com/albums/B08XYZ123|After Hours|50|75|3-5|10-30|0.2|on
+spotify|https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI|Future Nostalgia|60|90|4</textarea>
+          <div class="hint">
+            Cột: <code>platform|url|title|min_giây|max_giây|số_bài|nghỉ_giây|tỷ_lệ_nghe_trọn|voice</code>. Chỉ bắt buộc 2 cột đầu.<br>
+            • <code>số_bài</code>: <code>4-6</code> = ngẫu nhiên 4–6 bài; <code>5</code> = 4–6 bài; <code>5-5</code> = đúng 5 bài.<br>
+            • <code>nghỉ_giây</code>: nghỉ ngẫu nhiên trước khi mở album kế (mặc định <code>8-25</code>).<br>
+            • <code>tỷ_lệ_nghe_trọn</code>: 0–1, xác suất một bài được nghe 150–240s thay vì min–max (mặc định 0.15, <code>0</code> = tắt).<br>
+            • <code>voice</code>: <code>on</code>/<code>off</code>/để trống = tự động (bật cho Apple Music, Amazon Music, Spotify).
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Đồng Bộ Từ URL Online</h2></div>
+          <div class="field">
+            <label>Đường dẫn tệp danh sách (.txt / .xml / .json)</label>
+            <input id="syncUrlInput" type="url" placeholder="https://example.com/albums.txt" />
+          </div>
+          <div class="actions">
+            <select id="syncUrlFormat">
+              <option value="txt">Định dạng TXT</option>
+              <option value="xml">Định dạng XML</option>
+              <option value="json">Định dạng JSON</option>
+            </select>
+            <button class="btn" onclick="syncCatalogURL()">Tải & Đồng Bộ Ngay</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header"><h2>Hàng Đợi Album Hiện Tại</h2></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Nền tảng</th>
+                <th>Tên Album & URL</th>
+                <th>Quy tắc phát</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="catalogTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: TELEMETRY -->
+    <div id="tab-telemetry" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <h2>Nhật Ký Vận Hành Hệ Thống</h2>
+          <div class="actions">
+            <input id="logFilterInput" type="text" placeholder="Lọc theo Device ID hoặc nền tảng..." oninput="renderTelemetry()" />
+            <a class="btn secondary sm" href="/api/v1/admin/telemetry/export.csv" style="text-decoration:none;">Xuất CSV</a>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Thời gian</th>
+                <th>Thiết bị</th>
+                <th>Nền tảng</th>
+                <th>Sự kiện</th>
+                <th>Chi tiết</th>
+              </tr>
+            </thead>
+            <tbody id="telemetryTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: SETTINGS & SECURITY -->
+    <div id="tab-settings" class="tab-pane">
+      <div class="form-grid">
+        <div class="card">
+          <div class="card-header"><h2>Đổi Mật Khẩu Quản Trị</h2></div>
+          <form id="changePassForm">
+            <div class="field">
+              <label>Mật khẩu hiện tại</label>
+              <input id="oldPass" type="password" required />
+            </div>
+            <div class="field">
+              <label>Mật khẩu mới (tối thiểu 8 ký tự)</label>
+              <input id="newPass" type="password" minlength="8" required />
+            </div>
+            <div class="field">
+              <label>Xác nhận mật khẩu mới</label>
+              <input id="confirmPass" type="password" minlength="8" required />
+            </div>
+            <button type="submit" class="btn">Cập Nhật Mật Khẩu</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Device API Token & Lịch Nghỉ (Quiet Hours)</h2></div>
+          <div class="field">
+            <label>Token kết nối cho App Swift trên iPhone</label>
+            <div class="actions">
+              <input id="deviceTokenDisplay" type="text" readonly style="flex:1; font-family:monospace;" />
+              <button class="btn secondary" type="button" onclick="copyDeviceToken()">Copy</button>
+              <button class="btn danger" type="button" onclick="rotateDeviceToken()">Tạo Mới</button>
+            </div>
+          </div>
+          <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
+          <form id="settingsForm">
+            <div class="form-grid">
+              <div class="field">
+                <label>Giờ bắt đầu nghỉ (0–23h)</label>
+                <input id="quietStart" type="number" min="0" max="23" required />
+              </div>
+              <div class="field">
+                <label>Giờ kết thúc nghỉ (0–23h)</label>
+                <input id="quietEnd" type="number" min="0" max="23" required />
+              </div>
+            </div>
+            <div class="field">
+              <label>Chu kỳ Polling mặc định (giây)</label>
+              <input id="defaultPoll" type="number" min="2" max="60" required />
+            </div>
+            <div class="field">
+              <label class="check">
+                <input id="voiceControlSleep" type="checkbox" />
+                <span>Cho Voice Control "ngủ" sau khi bấm Play<br>
+                  <small style="color:var(--muted)">iPhone sẽ nói "Wake up" → "Tap Play" → "Go to sleep" để Voice Control ngừng nghe sau khi bấm, hạn chế việc iOS hạ nhỏ nhạc.</small></span>
+              </label>
+            </div>
+            <button type="submit" class="btn success">Lưu Cấu Hình Hệ Thống</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

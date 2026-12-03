@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<catalog>
+  <item id="am_01">
+    <platform>apple_music</platform>
+    <title>Midnight Memories (Deluxe)</title>
+    <url>https://music.apple.com/us/album/midnight-memories-deluxe/710688867</url>
+    <rule min_sec="45" max_sec="80" pause_prob="0.25" pause_min="10" pause_max="25"
+          min_tracks="4" max_tracks="6" switch_delay_min="8" switch_delay_max="25"
+          full_listen_prob="0.15" full_min="150" full_max="240"
+          assistive="true" assistive_phrase="Tap Play" assistive_delay="4.5"/>
+  </item>
+  <item id="az_01">
+    <platform>amazon_music</platform>
+    <title>After Hours</title>
+    <url>https://music.amazon.com/albums/B08XYZ123</url>
+    <rule min_sec="50" max_sec="75" pause_prob="0.20" pause_min="12" pause_max="20"
+          min_tracks="3" max_tracks="5" switch_delay_min="10" switch_delay_max="30"
+          full_listen_prob="0.2" assistive_delay="6"/>
+  </item>
+</catalog>

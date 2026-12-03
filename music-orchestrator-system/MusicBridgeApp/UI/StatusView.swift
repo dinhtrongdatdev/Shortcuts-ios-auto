@@ -1,0 +1,245 @@
+import SwiftUI
+import UIKit
+import UserNotifications
+
+struct StatusView: View {
+    @StateObject private var keepAlive = AudioKeepAlive()
+    @StateObject private var commandQueue: CommandQueue
+    @StateObject private var localServer: LocalHttpServer
+    @StateObject private var wsManager: WebSocketManager
+    @StateObject private var watchdog = ShortcutWatchdog()
+    @Environment(\.scenePhase) private var scenePhase
+
+    @AppStorage("backend_url") private var backendURL = "http://192.168.1.100:8090"
+    @AppStorage("device_api_token") private var deviceToken = "dev-token-2026-change-me"
+    @AppStorage("device_id") private var deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "iphone-01"
+    @AppStorage(ShortcutWatchdog.shortcutNameKey) private var shortcutName = ShortcutWatchdog.defaultShortcutName
+    @AppStorage(ShortcutWatchdog.autoRelaunchKey) private var autoRelaunch = true
+
+    init() {
+        let queue = CommandQueue()
+        let speech = SpeechTrigger()
+        let server = LocalHttpServer(port: 8080, commandQueue: queue, speechTrigger: speech)
+        let socket = WebSocketManager(commandQueue: queue)
+
+        // Report what really happens on the iPhone back to the backend.
+        server.onPoll = { [weak socket] in
+            socket?.sendHeartbeatIfDue()
+        }
+        server.onDispatch = { [weak socket] cmd in
+            socket?.sendAck(for: cmd)
+        }
+        server.onAssistiveResult = { [weak socket] cmd, outcome in
+            switch outcome {
+            case .spoken(let route):
+                socket?.sendTelemetry(action: "ASSISTIVE_SPOKEN", status: "OK",
+                                      platform: cmd.platform, taskId: cmd.taskId,
+                                      message: "Đã đọc \"\(cmd.assistivePhrase ?? "")\" qua \(route)")
+            case .skipped(let reason):
+                socket?.sendTelemetry(action: "ASSISTIVE_SKIPPED", status: "WARN",
+                                      platform: cmd.platform, taskId: cmd.taskId,
+                                      message: reason)
+            }
+        }
+
+        _commandQueue = StateObject(wrappedValue: queue)
+        _localServer = StateObject(wrappedValue: server)
+        _wsManager = StateObject(wrappedValue: socket)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("Cấu hình Golang Backend")) {
+                    TextField("Backend URL", text: $backendURL)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                    SecureField("Device API Token", text: $deviceToken)
+                    TextField("Device ID", text: $deviceID)
+                        .autocapitalization(.none)
+                    TextField("Tên phím tắt", text: $shortcutName)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+
+                Section(header: Text("Trạng thái Hệ thống")) {
+                    HStack {
+                        Text("WebSocket Backend")
+                        Spacer()
+                        Text(wsManager.isConnected ? "Connected" : "Disconnected")
+                            .foregroundColor(wsManager.isConnected ? .green : .red)
+                            .bold()
+                    }
+                    if let error = wsManager.lastError, !wsManager.isConnected {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+
+                    HStack {
+                        Text("Local Server (127.0.0.1:8080)")
+                        Spacer()
+                        Text(localServer.isListening ? "Ready" : (localServer.lastError == nil ? "Stopped" : "Lỗi"))
+                            .foregroundColor(localServer.isListening ? .green : (localServer.lastError == nil ? .orange : .red))
+                    }
+                    if let error = localServer.lastError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+
+                    HStack {
+                        Text("Shortcuts poll gần nhất")
+                        Spacer()
+                        if let last = localServer.lastPollAt {
+                            Text(last, style: .relative)
+                                .foregroundColor(watchdog.stalled ? .red : .green)
+                        } else {
+                            Text("Chưa có")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if watchdog.stalled {
+                        Text("Shortcuts đã ngừng lấy lệnh. Bấm nút 2 để chạy lại \(shortcutName).")
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+
+                    HStack {
+                        Text("Background Keep-Alive")
+                        Spacer()
+                        Text(keepAlive.isRunning ? "Active (0dB)" : "Inactive")
+                            .foregroundColor(keepAlive.isRunning ? .green : .gray)
+                    }
+                    HStack {
+                        Text("Hàng đợi lệnh")
+                        Spacer()
+                        Text("\(commandQueue.pendingCount) pending")
+                    }
+                    HStack {
+                        Text("Lệnh gần nhất")
+                        Spacer()
+                        Text(commandQueue.lastDispatchedAction)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                Section(header: Text("Điều khiển"),
+                        footer: Text("Khi bật, app tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (khi app đang mở), hoặc gửi thông báo để bạn chạm vào (khi app chạy nền).")) {
+                    Button("1. Khởi chạy Bridge & Kết nối Backend") {
+                        keepAlive.start()
+                        localServer.start()
+                        wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
+                        watchdog.start(server: localServer)
+                    }
+                    .foregroundColor(.blue)
+
+                    Button("2. Mở Apple Shortcuts (\(shortcutName))") {
+                        watchdog.launchShortcut()
+                    }
+                    .foregroundColor(.green)
+
+                    Toggle("Tự chạy lại phím tắt khi bị dừng", isOn: $autoRelaunch)
+
+                    Button("Dừng toàn bộ dịch vụ", role: .destructive) {
+                        watchdog.stop()
+                        wsManager.disconnect()
+                        localServer.stop()
+                        keepAlive.stop()
+                    }
+                }
+            }
+            .navigationTitle("MusicBridge Client")
+        }
+        .onChange(of: scenePhase) { phase in
+            // Opening the app (e.g. from the "Shortcuts stopped" notification)
+            // relaunches a stalled runner right away.
+            if phase == .active {
+                watchdog.check()
+            }
+        }
+    }
+}
+
+/// Notices when the Shortcuts loop stops polling /next-action and brings it
+/// back: directly while the app is in front, through a notification while it
+/// runs in the background (iOS does not let a background app open Shortcuts).
+final class ShortcutWatchdog: ObservableObject {
+    static let shortcutNameKey = "shortcut_name"
+    static let autoRelaunchKey = "auto_relaunch_shortcut"
+    static let defaultShortcutName = "MusicBridgeRunner"
+
+    @Published private(set) var stalled = false
+
+    private weak var server: LocalHttpServer?
+    private var timer: Timer?
+    private var startedAt = Date()
+    private var lastNotifiedAt = Date.distantPast
+    private var lastLaunchAt = Date.distantPast
+    private let staleAfter: TimeInterval = 45
+
+    private var shortcutName: String {
+        let name = UserDefaults.standard.string(forKey: Self.shortcutNameKey) ?? ""
+        return name.isEmpty ? Self.defaultShortcutName : name
+    }
+
+    private var autoRelaunch: Bool {
+        UserDefaults.standard.object(forKey: Self.autoRelaunchKey) as? Bool ?? true
+    }
+
+    func start(server: LocalHttpServer) {
+        self.server = server
+        startedAt = Date()
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.check()
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        server = nil
+        stalled = false
+    }
+
+    /// Must run on the main thread (reads UIApplication state).
+    func check() {
+        guard let server = server, server.isListening else {
+            stalled = false
+            return
+        }
+        let lastPoll = server.lastPollAt ?? startedAt
+        stalled = Date().timeIntervalSince(lastPoll) > staleAfter
+        guard stalled, autoRelaunch else { return }
+
+        if UIApplication.shared.applicationState == .active {
+            // At most once a minute, so a shortcut that fails to start does
+            // not keep pulling the user into the Shortcuts app.
+            if Date().timeIntervalSince(lastLaunchAt) > 60 {
+                launchShortcut()
+            }
+        } else if Date().timeIntervalSince(lastNotifiedAt) > 300 {
+            lastNotifiedAt = Date()
+            notifyStalled()
+        }
+    }
+
+    func launchShortcut() {
+        guard let encoded = shortcutName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "shortcuts://run-shortcut?name=\(encoded)") else { return }
+        lastLaunchAt = Date()
+        UIApplication.shared.open(url)
+    }
+
+    private func notifyStalled() {
+        let content = UNMutableNotificationContent()
+        content.title = "MusicBridge: Shortcuts đã dừng"
+        content.body = "Phím tắt \(shortcutName) không còn lấy lệnh. Chạm để mở app và chạy lại."
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "shortcut-stalled", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request)
+    }
+}

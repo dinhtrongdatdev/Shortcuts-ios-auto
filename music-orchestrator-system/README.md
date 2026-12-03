@@ -1,0 +1,55 @@
+# Music Orchestrator System (v4 — ACK từ iPhone, ngẫu nhiên hoá kịch bản phát, tự phục hồi Shortcuts)
+
+## 1. Khởi chạy Golang Backend & Admin Dashboard
+```bash
+cd music-orchestrator-system/music-orchestrator-be
+go mod tidy
+go test -v ./...
+go run ./cmd/server
+```
+- Truy cập giao diện quản trị: `http://localhost:8090/admin`
+- Tài khoản mặc định: `admin` / `admin123` (Hệ thống sẽ nhắc đổi mật khẩu ngay sau lần đăng nhập đầu tiên).
+- Vào tab **4. Tài khoản & Cài đặt** để lấy `Device API Token` (mặc định: `dev-token-2026-change-me`) nhập vào App Swift trên iPhone.
+- Dữ liệu lưu ở `DATA_FILE` (mặc định `data/state.json`, tính theo thư mục đang chạy lệnh). Khi deploy nên đặt đường dẫn tuyệt đối.
+
+## 2. Triển khai Production (Linux Binary / Docker / Caddy SSL)
+- **Biên dịch file nhị phân độc lập (Zero-CGO):**
+  ```bash
+  make build-linux
+  ```
+- **Chạy bằng Docker Compose:**
+  ```bash
+  cd deploy && docker compose up -d --build
+  ```
+- **Bọc SSL tự động với Caddy:** Cấu hình tên miền trong `deploy/Caddyfile` để kích hoạt `https://` và `wss://`.
+
+## 3. Định dạng danh sách album
+
+TXT, mỗi dòng một album; chỉ hai cột đầu là bắt buộc:
+```
+platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_listen_prob|voice
+apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15|on
+```
+
+| Cột | Ý nghĩa | Mặc định |
+|---|---|---|
+| `min_sec`, `max_sec` | Thời gian nghe ngắn mỗi bài | `45`–`80` |
+| `tracks` | `4-6` = ngẫu nhiên 4–6 bài; `5` = 4–6 bài; `5-5` = đúng 5 bài | `5` (tức 4–6) |
+| `switch_delay` | Nghỉ ngẫu nhiên (giây) trước khi mở album kế tiếp. Nhạc vẫn phát tiếp bài đang nghe trong lúc chờ | `8-25` |
+| `full_listen_prob` | Xác suất một bài được nghe 150–240s thay vì nghe ngắn. `0` = tắt | `0.15` |
+| `voice` | `on`/`off` — đọc "Tap Play" để Voice Control bấm Play | bật cho Apple Music, Amazon Music, Spotify |
+
+XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `assistive_phrase`, `assistive_delay`. Xem `sample_data/catalog.xml`.
+
+Album nhập từ bản v3 được tự điền giá trị mặc định khi server khởi động. Khi **ghi đè** danh sách, mọi thiết bị quay về album đầu tiên. Khi **xoá** một album, con trỏ của các thiết bị được dịch lại để vẫn trỏ đúng album kế tiếp.
+
+## 4. Thay đổi ở v4
+
+- **ACK thật từ iPhone:** khi Shortcuts lấy lệnh từ `127.0.0.1:8080`, App gửi `ACK_*` qua WebSocket. Server chỉ bắt đầu đếm thời gian nghe sau khi có ACK. Nếu quá ~30s không có ACK, server ghi `NO_ACK` và sau 3 lần sẽ bỏ qua album đó.
+- **Phát hiện Shortcuts dừng:** App gửi heartbeat mỗi khi Shortcuts poll. Nếu quá 45s không thấy poll, server tạm ngưng điều phối (`SHORTCUT_STALLED`), Dashboard hiện cảnh báo, và App tự mở lại phím tắt hoặc gửi thông báo cho bạn.
+- **Ngẫu nhiên hoá:** số bài, nghe ngắn hay nghe trọn, khoảng nghỉ giữa album đều ngẫu nhiên theo quy tắc của từng album.
+- **Voice Control:** bật/tắt theo từng album. App không đọc khi âm thanh đang ra tai nghe hoặc Bluetooth (ghi log `ASSISTIVE_SKIPPED`). Có tuỳ chọn "Wake up / Go to sleep" để giảm việc iOS hạ nhỏ nhạc.
+- **Local server iOS:** chỉ nghe trên `127.0.0.1`. Tự thử lại khi cổng `8080` bận, hiện lý do lỗi trên màn hình. Chỉ một runner Shortcuts được nhận lệnh tại một thời điểm.
+- **Sửa lỗi server:** không còn crash khi iPhone kết nối lại đúng lúc đang gửi lệnh. Bấm *Start Auto* nhiều lần không còn tạo ra worker không dừng được.
+
+App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu cũ (chỉ đếm giờ, không có ACK). Hướng dẫn dựng lại phím tắt: `shortcuts/SHORTCUT_SETUP_GUIDE.md`.

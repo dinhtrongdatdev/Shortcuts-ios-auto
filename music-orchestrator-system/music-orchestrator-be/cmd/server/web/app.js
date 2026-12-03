@@ -1,0 +1,311 @@
+let cachedTelemetry = [];
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.innerText = msg;
+  el.style.display = "block";
+  setTimeout(() => { el.style.display = "none"; }, 3000);
+}
+
+function switchTab(tabName, btnEl) {
+  document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById("tab-" + tabName).classList.add("active");
+  if (btnEl) btnEl.classList.add("active");
+}
+
+async function apiFetch(url, options = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options
+  });
+  if (res.status === 401) {
+    window.location.href = "/admin/login";
+    throw new Error("Unauthorized");
+  }
+  return res;
+}
+
+async function refreshAll() {
+  try {
+    await Promise.all([loadSettings(), loadDevices(), loadCatalog(), loadTelemetry()]);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function loadSettings() {
+  const res = await apiFetch("/api/v1/admin/settings");
+  if (!res.ok) return;
+  const data = await res.json();
+  document.getElementById("defaultPassAlert").style.display = data.admin.must_change_pass ? "flex" : "none";
+  document.getElementById("deviceTokenDisplay").value = data.settings.device_api_token;
+  // Don't overwrite the form while the admin is editing it.
+  if (!document.getElementById("settingsForm").contains(document.activeElement)) {
+    document.getElementById("quietStart").value = data.settings.quiet_start_hour;
+    document.getElementById("quietEnd").value = data.settings.quiet_end_hour;
+    document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
+    document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
+  }
+}
+
+async function loadDevices() {
+  const res = await apiFetch("/api/v1/admin/devices");
+  if (!res.ok) return;
+  const devices = await res.json();
+
+  document.getElementById("statTotalDev").innerText = devices.length;
+  document.getElementById("statOnlineDev").innerText = devices.filter(d => d.online).length;
+  document.getElementById("statRunningDev").innerText = devices.filter(d => d.worker_running).length;
+
+  const tbody = document.getElementById("deviceTableBody");
+  if (devices.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở App Swift trên iPhone và nhập Backend URL + Device API Token.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = devices.map(d => `
+    <tr>
+      <td>
+        <strong>${escapeHtml(d.name || d.id)}</strong><br>
+        <small style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
+      </td>
+      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span></td>
+      <td>
+        <span>${escapeHtml(d.current_state || "Idle")}</span><br>
+        <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
+        ${shortcutStatusHtml(d)}
+      </td>
+      <td class="actions">
+        <button class="btn success sm" onclick="deviceWorker('${d.id}', 'start')" ${!d.online ? 'disabled' : ''}>Start Auto</button>
+        <button class="btn danger sm" onclick="deviceWorker('${d.id}', 'stop')">Stop</button>
+      </td>
+      <td class="actions">
+        <button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'play_pause')" ${!d.online ? 'disabled' : ''}>Play/Pause</button>
+        <button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'next')" ${!d.online ? 'disabled' : ''}>Next</button>
+        <button class="btn danger sm" onclick="deleteDevice('${d.id}')">Xóa</button>
+      </td>
+    </tr>
+  `).join("");
+}
+
+async function loadCatalog() {
+  const res = await apiFetch("/api/v1/admin/catalog");
+  if (!res.ok) return;
+  const items = await res.json();
+  document.getElementById("statCatalogCount").innerText = items.length;
+
+  const tbody = document.getElementById("catalogTableBody");
+  tbody.innerHTML = items.map((it, idx) => `
+    <tr>
+      <td>${idx + 1}</td>
+      <td><span class="badge platform">${escapeHtml(it.platform)}</span></td>
+      <td>
+        <strong>${escapeHtml(it.title)}</strong><br>
+        <small style="color:var(--muted); word-break:break-all;">${escapeHtml(it.album_url)}</small>
+      </td>
+      <td>${ruleSummaryHtml(it.rule)}</td>
+      <td><button class="btn danger sm" onclick="deleteCatalogItem('${it.id}')">Xóa</button></td>
+    </tr>
+  `).join("");
+}
+
+async function importCatalog() {
+  const format = document.getElementById("importFormat").value;
+  const mode = document.getElementById("importMode").value;
+  const body = document.getElementById("catalogTextarea").value;
+  const res = await apiFetch(`/api/v1/admin/catalog/import?format=${format}&mode=${mode}`, {
+    method: "POST",
+    body
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`Đã nhập ${data.imported} album thành công!`);
+    loadCatalog();
+  } else {
+    showToast("Lỗi: " + (data.error || "Không thể nhập danh sách"));
+  }
+}
+
+async function syncCatalogURL() {
+  const url = document.getElementById("syncUrlInput").value.trim();
+  const format = document.getElementById("syncUrlFormat").value;
+  if (!url) return showToast("Vui lòng nhập URL danh sách");
+  const res = await apiFetch("/api/v1/admin/catalog/sync-url", {
+    method: "POST",
+    body: JSON.stringify({ url, format, mode: "replace" })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast(`Đã đồng bộ ${data.imported} album từ URL!`);
+    loadCatalog();
+  } else {
+    showToast("Lỗi đồng bộ: " + (data.error || "Thất bại"));
+  }
+}
+
+async function deleteCatalogItem(id) {
+  await apiFetch(`/api/v1/admin/catalog/${id}`, { method: "DELETE" });
+  showToast("Đã xóa album khỏi hàng đợi");
+  loadCatalog();
+}
+
+async function deviceWorker(id, action) {
+  const res = await apiFetch(`/api/v1/admin/devices/${id}/${action}`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) showToast("Lỗi: " + data.error);
+  else showToast(`Đã gửi lệnh ${action.toUpperCase()} tới ${id}`);
+  loadDevices();
+}
+
+async function sendDeviceCmd(id, action) {
+  const res = await apiFetch(`/api/v1/admin/devices/${id}/command`, {
+    method: "POST",
+    body: JSON.stringify({ action, next_poll_sec: 5 })
+  });
+  if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${id}`);
+}
+
+async function deleteDevice(id) {
+  if (!confirm(`Xóa thiết bị ${id} khỏi danh sách?`)) return;
+  await apiFetch(`/api/v1/admin/devices/${id}`, { method: "DELETE" });
+  loadDevices();
+}
+
+async function batchAction(action) {
+  const res = await apiFetch("/api/v1/admin/devices/batch-action", {
+    method: "POST",
+    body: JSON.stringify({ action })
+  });
+  if (res.ok) {
+    showToast(`Đã thực thi lệnh hàng loạt: ${action}`);
+    loadDevices();
+  }
+}
+
+async function loadTelemetry() {
+  const res = await apiFetch("/api/v1/admin/telemetry");
+  if (!res.ok) return;
+  cachedTelemetry = await res.json();
+  renderTelemetry();
+}
+
+function renderTelemetry() {
+  const kw = (document.getElementById("logFilterInput").value || "").toLowerCase();
+  const filtered = cachedTelemetry.filter(l =>
+    (l.device_id || "").toLowerCase().includes(kw) ||
+    (l.platform || "").toLowerCase().includes(kw) ||
+    (l.message || "").toLowerCase().includes(kw)
+  );
+  document.getElementById("telemetryTableBody").innerHTML = filtered.map(l => `
+    <tr>
+      <td><small>${new Date(l.created_at).toLocaleString()}</small></td>
+      <td><strong>${escapeHtml(l.device_id)}</strong></td>
+      <td>${escapeHtml(l.platform || "-")}</td>
+      <td>${escapeHtml(l.action)}</td>
+      <td>${escapeHtml(l.message)}</td>
+    </tr>
+  `).join("");
+}
+
+document.getElementById("changePassForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const oldPassword = document.getElementById("oldPass").value;
+  const newPassword = document.getElementById("newPass").value;
+  const confirmPassword = document.getElementById("confirmPass").value;
+  if (newPassword !== confirmPassword) {
+    return showToast("Mật khẩu xác nhận không khớp!");
+  }
+  const res = await apiFetch("/api/v1/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+  });
+  const data = await res.json();
+  if (res.ok) {
+    showToast("Đổi mật khẩu thành công!");
+    document.getElementById("changePassForm").reset();
+    loadSettings();
+  } else {
+    showToast("Lỗi: " + data.error);
+  }
+});
+
+document.getElementById("settingsForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const res = await apiFetch("/api/v1/admin/settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      quiet_start_hour: parseInt(document.getElementById("quietStart").value, 10),
+      quiet_end_hour: parseInt(document.getElementById("quietEnd").value, 10),
+      default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
+      voice_control_sleep: document.getElementById("voiceControlSleep").checked
+    })
+  });
+  if (res.ok) showToast("Đã lưu cấu hình lịch nghỉ & polling!");
+});
+
+function copyDeviceToken() {
+  const input = document.getElementById("deviceTokenDisplay");
+  navigator.clipboard.writeText(input.value);
+  showToast("Đã copy Device API Token!");
+}
+
+async function rotateDeviceToken() {
+  if (!confirm("Tạo token mới sẽ ngắt kết nối các iPhone dùng token cũ. Tiếp tục?")) return;
+  const res = await apiFetch("/api/v1/auth/rotate-device-token", { method: "POST" });
+  if (res.ok) {
+    showToast("Đã cấp mới Device API Token!");
+    loadSettings();
+  }
+}
+
+async function logout() {
+  await fetch("/api/v1/auth/logout", { method: "POST" });
+  window.location.href = "/admin/login";
+}
+
+// Go encodes an unset time.Time as year 1.
+function secondsAgo(ts) {
+  if (!ts || ts.startsWith("0001-")) return null;
+  const t = new Date(ts).getTime();
+  if (isNaN(t)) return null;
+  return Math.max(0, Math.round((Date.now() - t) / 1000));
+}
+
+function fmtAgo(sec) {
+  if (sec < 60) return `${sec}s trước`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} phút trước`;
+  return `${Math.floor(sec / 3600)} giờ trước`;
+}
+
+// What the iPhone itself reports, as opposed to the server's own timers.
+function shortcutStatusHtml(d) {
+  if (!d.supports_ack) {
+    return `<span class="sub warn-text">App iOS bản cũ: chưa có xác nhận từ Shortcuts</span>`;
+  }
+  const poll = secondsAgo(d.last_shortcut_poll_at);
+  let pollHtml;
+  if (poll === null) pollHtml = `<span class="bad-text">Shortcuts: chưa chạy</span>`;
+  else if (poll <= 45) pollHtml = `<span class="ok-text">Shortcuts: đang chạy (poll ${fmtAgo(poll)})</span>`;
+  else pollHtml = `<span class="bad-text">Shortcuts: đã dừng? (poll cuối ${fmtAgo(poll)})</span>`;
+  const ack = secondsAgo(d.last_ack_at);
+  const ackHtml = ack === null ? "" : ` • ACK ${escapeHtml(d.last_ack_action || "")} ${fmtAgo(ack)}`;
+  return `<span class="sub">${pollHtml}<span style="color:var(--muted)">${ackHtml}</span></span>`;
+}
+
+function ruleSummaryHtml(r) {
+  const tracks = r.min_tracks === r.max_tracks ? `${r.min_tracks}` : `${r.min_tracks}–${r.max_tracks}`;
+  const full = Math.round((r.full_listen_prob ?? 0) * 100);
+  const voice = r.assistive_play ? `bật ("${escapeHtml(r.assistive_phrase || "Tap Play")}")` : "tắt";
+  return `${tracks} bài • ${r.min_listen_sec}–${r.max_listen_sec}s/bài
+    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s • Voice: ${voice}</span>`;
+}
+
+function escapeHtml(str) {
+  return String(str || "").replace(/[&<>"']/g, m => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[m]));
+}
+
+setInterval(refreshAll, 5000);
+refreshAll();

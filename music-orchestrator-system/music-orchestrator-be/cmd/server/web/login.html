@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Đăng nhập Quản trị — Music Orchestrator</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0b1120; color: #f8fafc; padding: 20px;
+    }
+    .login-card {
+      width: 100%; max-width: 400px; background: #1e293b; border: 1px solid #334155;
+      border-radius: 12px; padding: 32px 28px; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.4);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: #38bdf8; }
+    h1 { font-size: 1.35rem; margin: 0; }
+    p.sub { color: #94a3b8; font-size: 0.88rem; margin: 0 0 24px 0; }
+    label { display: block; font-size: 0.85rem; color: #cbd5e1; margin-bottom: 6px; font-weight: 500; }
+    input {
+      width: 100%; padding: 10px 12px; background: #0f172a; border: 1px solid #334155;
+      border-radius: 8px; color: #f8fafc; font-size: 0.95rem; margin-bottom: 16px;
+    }
+    input:focus { outline: none; border-color: #38bdf8; }
+    button {
+      width: 100%; padding: 11px; background: #38bdf8; color: #0f172a; border: none;
+      border-radius: 8px; font-weight: 700; font-size: 0.95rem; cursor: pointer;
+    }
+    button:hover { background: #7dd3fc; }
+    .err {
+      background: rgba(239,68,68,0.15); border: 1px solid rgba(239,68,68,0.4);
+      color: #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 0.85rem;
+      margin-bottom: 16px; display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="login-card">
+    <div class="brand">
+      <div class="dot"></div>
+      <h1>Music Orchestrator</h1>
+    </div>
+    <p class="sub">Đăng nhập hệ thống điều phối thiết bị iOS</p>
+
+    <div id="errBox" class="err"></div>
+
+    <form id="loginForm">
+      <label for="username">Tài khoản quản trị</label>
+      <input id="username" type="text" value="admin" required autocomplete="username" />
+
+      <label for="password">Mật khẩu</label>
+      <input id="password" type="password" placeholder="Nhập mật khẩu..." required autocomplete="current-password" />
+
+      <button type="submit" id="submitBtn">Đăng nhập</button>
+    </form>
+  </div>
+
+  <script>
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errBox = document.getElementById("errBox");
+      const btn = document.getElementById("submitBtn");
+      errBox.style.display = "none";
+      btn.disabled = true;
+      btn.innerText = "Đang xác thực...";
+
+      try {
+        const res = await fetch("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("username").value,
+            password: document.getElementById("password").value
+          })
+        });
+        const data = await res.json();
+        if (res.ok) {
+          window.location.href = "/admin";
+        } else {
+          errBox.innerText = data.error || "Đăng nhập thất bại";
+          errBox.style.display = "block";
+        }
+      } catch (err) {
+        errBox.innerText = "Không thể kết nối tới máy chủ";
+        errBox.style.display = "block";
+      } finally {
+        btn.disabled = false;
+        btn.innerText = "Đăng nhập";
+      }
+    });
+  </script>
+</body>
+</html>
