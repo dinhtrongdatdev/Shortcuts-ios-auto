@@ -26,12 +26,16 @@ final class LocalHttpServer: ObservableObject {
     private var retryCount = 0
     private var retryWork: DispatchWorkItem?
 
-    // Only one Shortcuts runner may consume commands at a time.
+    // Only one Shortcuts runner may consume commands at a time. The newest
+    // runner wins; the ones it replaced get "exit" if they poll again.
     private let runnerLock = NSLock()
     private var activeRunnerID: String?
-    private var activeRunnerLastPoll = Date.distantPast
-    /// A runner that has not polled for this long is replaced by a new one.
-    private let runnerTakeoverAfter: TimeInterval = 15
+    private var retiredRunnerIDs: [String] = []
+    private let retiredRunnerLimit = 20
+
+    // A request whose headers are not complete by this size is answered as is.
+    private let maxRequestBytes = 16 * 1024
+    private static let headerTerminator = Data("\r\n\r\n".utf8)
 
     /// Seconds Shortcuts waits between polls (follows the dashboard setting).
     var pollIntervalSec: Int { commandQueue.pollSec }
@@ -141,37 +145,67 @@ final class LocalHttpServer: ObservableObject {
 
     private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: .global(qos: .userInitiated))
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-            guard let self = self, let data = data, let requestText = String(data: data, encoding: .utf8) else {
+        receiveRequest(on: connection, buffer: Data())
+    }
+
+    /// TCP may deliver the request in several pieces: keep reading until the
+    /// blank line that ends the HTTP headers (or the size cap) is reached.
+    private func receiveRequest(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, isComplete, error in
+            guard let self = self else {
                 connection.cancel()
                 return
             }
-
-            // "GET /next-action?rid=123 HTTP/1.1"
-            let firstLine = requestText.components(separatedBy: "\r\n").first ?? ""
-            let parts = firstLine.split(separator: " ")
-            let target = parts.count >= 2 ? String(parts[1]) : ""
-
-            let responseBody: String
-            if target.hasPrefix("/next-action") {
-                responseBody = self.nextActionResponse(target: target)
-            } else {
-                responseBody = #"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#
+            var current = buffer
+            if let data = data {
+                current.append(data)
             }
 
-            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.utf8.count)\r\nConnection: close\r\n\r\n"
-            let fullResponse = header + responseBody
-
-            connection.send(content: fullResponse.data(using: .utf8), completion: .contentProcessed { _ in
+            let headersDone = current.range(of: Self.headerTerminator) != nil
+            if headersDone || current.count >= self.maxRequestBytes {
+                self.processRequest(current, on: connection)
+            } else if error != nil {
+                // The connection broke before the request was complete.
                 connection.cancel()
-            })
+            } else if isComplete {
+                // The client closed its side early; answer what we have.
+                self.processRequest(current, on: connection)
+            } else {
+                self.receiveRequest(on: connection, buffer: current)
+            }
         }
     }
 
+    private func processRequest(_ raw: Data, on connection: NWConnection) {
+        guard let requestText = String(data: raw, encoding: .utf8), !requestText.isEmpty else {
+            connection.cancel()
+            return
+        }
+
+        // "GET /next-action?rid=123 HTTP/1.1"
+        let firstLine = requestText.components(separatedBy: "\r\n").first ?? ""
+        let parts = firstLine.split(separator: " ")
+        let target = parts.count >= 2 ? String(parts[1]) : ""
+
+        let responseBody: String
+        if target.hasPrefix("/next-action") {
+            responseBody = nextActionResponse(target: target)
+        } else {
+            responseBody = #"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#
+        }
+
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.utf8.count)\r\nConnection: close\r\n\r\n"
+        let fullResponse = header + responseBody
+
+        connection.send(content: fullResponse.data(using: .utf8), completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
     private func nextActionResponse(target: String) -> String {
-        // Shortcuts v4 sends a random runner id (?rid=...) so a second copy
-        // started by an automation can be told to stop. Older shortcuts send
-        // none and are served as before.
+        // Shortcuts v4 sends a random runner id (?rid=...) so that only one
+        // copy of the loop consumes commands. Older shortcuts send none and
+        // are served as before.
         let runnerID = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "rid" })?.value
         if let rid = runnerID, !rid.isEmpty, !claimRunner(rid) {
             return encode(ActionPayload.exitDuplicateRunner())
@@ -200,19 +234,30 @@ final class LocalHttpServer: ObservableObject {
         return encode(nextCmd)
     }
 
-    /// Returns true when `rid` is (or may now become) the active runner.
+    /// Returns true when `rid` may consume commands.
+    ///
+    /// The newest runner always wins. MusicBridgeRunner calls itself at the
+    /// end of its loop with a fresh id while the caller stays blocked, and an
+    /// automation may start a fresh copy while an old one still runs: in both
+    /// cases the new id takes over at once and the replaced one is told to
+    /// exit if it ever polls again.
     private func claimRunner(_ rid: String) -> Bool {
         runnerLock.lock()
         defer { runnerLock.unlock() }
-        let now = Date()
-        if activeRunnerID == nil
-            || activeRunnerID == rid
-            || now.timeIntervalSince(activeRunnerLastPoll) > runnerTakeoverAfter {
-            activeRunnerID = rid
-            activeRunnerLastPoll = now
+        if rid == activeRunnerID {
             return true
         }
-        return false
+        if retiredRunnerIDs.contains(rid) {
+            return false
+        }
+        if let previous = activeRunnerID {
+            retiredRunnerIDs.append(previous)
+            if retiredRunnerIDs.count > retiredRunnerLimit {
+                retiredRunnerIDs.removeFirst(retiredRunnerIDs.count - retiredRunnerLimit)
+            }
+        }
+        activeRunnerID = rid
+        return true
     }
 
     private func encode(_ payload: ActionPayload) -> String {
