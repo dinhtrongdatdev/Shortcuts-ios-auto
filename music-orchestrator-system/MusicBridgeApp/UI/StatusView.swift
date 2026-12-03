@@ -126,7 +126,7 @@ struct StatusView: View {
                 }
 
                 Section(header: Text("Điều khiển"),
-                        footer: Text("Khi bật, app tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (khi app đang mở), hoặc gửi thông báo để bạn chạm vào (khi app chạy nền).")) {
+                        footer: Text("Khi bật, app tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
                     Button("1. Khởi chạy Bridge & Kết nối Backend") {
                         keepAlive.start()
                         localServer.start()
@@ -177,7 +177,7 @@ final class ShortcutWatchdog: ObservableObject {
     private var startedAt = Date()
     private var lastNotifiedAt = Date.distantPast
     private var lastLaunchAt = Date.distantPast
-    private let staleAfter: TimeInterval = 45
+    private var wasListening = false
 
     private var shortcutName: String {
         let name = UserDefaults.standard.string(forKey: Self.shortcutNameKey) ?? ""
@@ -191,6 +191,7 @@ final class ShortcutWatchdog: ObservableObject {
     func start(server: LocalHttpServer) {
         self.server = server
         startedAt = Date()
+        wasListening = false
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -203,16 +204,30 @@ final class ShortcutWatchdog: ObservableObject {
         timer = nil
         server = nil
         stalled = false
+        wasListening = false
+    }
+
+    /// Same rule as the backend: two poll intervals plus margin, at least 45s.
+    private func staleAfter(pollSec: Int) -> TimeInterval {
+        TimeInterval(max(45, 2 * pollSec + 20))
     }
 
     /// Must run on the main thread (reads UIApplication state).
     func check() {
         guard let server = server, server.isListening else {
+            wasListening = false
             stalled = false
             return
         }
-        let lastPoll = server.lastPollAt ?? startedAt
-        stalled = Date().timeIntervalSince(lastPoll) > staleAfter
+        if !wasListening {
+            // Port 8080 just became ready (possibly after retries): give
+            // Shortcuts a full grace period from now, not from the Start tap.
+            wasListening = true
+            startedAt = Date()
+        }
+        // A poll from before the server restarted must not count as stalled.
+        let lastPoll = max(server.lastPollAt ?? .distantPast, startedAt)
+        stalled = Date().timeIntervalSince(lastPoll) > staleAfter(pollSec: server.pollIntervalSec)
         guard stalled, autoRelaunch else { return }
 
         if UIApplication.shared.applicationState == .active {
@@ -236,8 +251,10 @@ final class ShortcutWatchdog: ObservableObject {
 
     private func notifyStalled() {
         let content = UNMutableNotificationContent()
+        // The Shortcuts "Notification" automation matches on this text (title
+        // and body both carry it), so keep "Shortcuts đã dừng" unchanged.
         content.title = "MusicBridge: Shortcuts đã dừng"
-        content.body = "Phím tắt \(shortcutName) không còn lấy lệnh. Chạm để mở app và chạy lại."
+        content.body = "Shortcuts đã dừng: phím tắt \(shortcutName) không còn lấy lệnh. Chạm để mở app và chạy lại."
         content.sound = .default
         let request = UNNotificationRequest(identifier: "shortcut-stalled", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)

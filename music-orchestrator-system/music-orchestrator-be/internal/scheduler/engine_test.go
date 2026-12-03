@@ -189,6 +189,7 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 		fastItem("a2", models.PlatformYouTube, false),
 	})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
+	h.store.UpdateSettings(func(st *models.SystemSettings) { st.DefaultPollSec = 9 })
 
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
@@ -212,6 +213,11 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 	}
 	if cmds[2].TriggerAssistivePlay {
 		t.Fatalf("youtube item had assistive play forced off but got it on")
+	}
+	for _, c := range cmds {
+		if c.NextPollSec != 9 {
+			t.Fatalf("%s sent next_poll_sec=%d, want the dashboard value 9", c.Action, c.NextPollSec)
+		}
 	}
 	seen := map[string]bool{}
 	for _, c := range cmds {

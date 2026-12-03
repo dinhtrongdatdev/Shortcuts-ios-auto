@@ -16,7 +16,6 @@ import (
 // Timings in "seconds" (scaled by Engine.unit).
 const (
 	launchSettleSec   = 7  // wait after open_url before the first track counts
-	commandPollSec    = 5  // next_poll_sec sent with every command
 	afterNextSec      = 2  // gap after a "next" before the next track counts
 	failureBackoffSec = 5  // wait before retrying after a failed album start
 	offlineGraceSec   = 60 // how long a worker survives a WebSocket drop
@@ -167,6 +166,17 @@ func (e *Engine) logEvent(deviceID, taskID string, p models.Platform, action, st
 		Status:   status,
 		Message:  msg,
 	})
+}
+
+// pollSec is the Shortcuts poll interval set on the dashboard. It is sent
+// as next_poll_sec with every command, and the iPhone also uses the last
+// value it received for its idle "wait" answers.
+func (e *Engine) pollSec() int {
+	p := e.store.GetSettings().DefaultPollSec
+	if p < 2 || p > 60 {
+		return 6
+	}
+	return p
 }
 
 // ackTimeout is how long Shortcuts may take to pick up a command.
@@ -404,7 +414,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		Platform:             item.Platform,
 		URL:                  item.AlbumURL,
 		TriggerAssistivePlay: assistive,
-		NextPollSec:          commandPollSec,
+		NextPollSec:          e.pollSec(),
 	}
 	if assistive {
 		openCmd.AssistivePhrase = rule.AssistivePhrase
@@ -434,7 +444,8 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	if assistive {
 		settle = max(settle, rule.AssistiveDelaySec+3)
 		if openCmd.VoiceControlSleep {
-			settle += 3
+			// "Wake up" + 2s + phrase + 1.2s + "Go to sleep" on the iPhone.
+			settle += 4
 		}
 	}
 	if !e.sleep(ctx, settle) {
@@ -472,7 +483,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 				TaskID:      nextTaskID(models.ActionPlayPause),
 				Action:      models.ActionPlayPause,
 				Platform:    item.Platform,
-				NextPollSec: commandPollSec,
+				NextPollSec: e.pollSec(),
 			}); res != dispatchOK {
 				return outcomeOf(res)
 			}
@@ -487,7 +498,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 				TaskID:      nextTaskID(models.ActionPlayPause),
 				Action:      models.ActionPlayPause,
 				Platform:    item.Platform,
-				NextPollSec: commandPollSec,
+				NextPollSec: e.pollSec(),
 			}); res != dispatchOK {
 				return outcomeOf(res)
 			}
@@ -505,7 +516,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 				TaskID:      nextTaskID(models.ActionNext),
 				Action:      models.ActionNext,
 				Platform:    item.Platform,
-				NextPollSec: commandPollSec,
+				NextPollSec: e.pollSec(),
 			}); res != dispatchOK {
 				return outcomeOf(res)
 			}

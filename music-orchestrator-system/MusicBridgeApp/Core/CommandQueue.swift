@@ -3,11 +3,23 @@ import Foundation
 final class CommandQueue: ObservableObject {
     private var queue: [ActionPayload] = []
     private let lock = NSLock()
+    /// Poll interval from the dashboard, learned from next_poll_sec of the
+    /// latest server command; used for idle "wait" answers.
+    private var currentPollSec: Int = 6
     @Published private(set) var pendingCount: Int = 0
     @Published private(set) var lastDispatchedAction: String = "None"
 
+    var pollSec: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentPollSec
+    }
+
     func enqueue(_ command: ActionPayload) {
         lock.lock()
+        if command.nextPollSec >= 2 && command.nextPollSec <= 60 {
+            currentPollSec = command.nextPollSec
+        }
         switch command.action {
         case "stop", "open_url":
             // "stop" cancels everything. A new album also supersedes whatever
@@ -30,7 +42,7 @@ final class CommandQueue: ObservableObject {
         lock.lock()
         let item: ActionPayload
         if queue.isEmpty {
-            item = ActionPayload.waitDefault(pollSec: 6)
+            item = ActionPayload.waitDefault(pollSec: currentPollSec)
         } else {
             item = queue.removeFirst()
         }

@@ -1,4 +1,10 @@
 let cachedTelemetry = [];
+let defaultPollSec = 6;
+
+// Same rule as the server: no poll for this long means Shortcuts stopped.
+function shortcutStaleSec() {
+  return Math.max(45, 2 * defaultPollSec + 20);
+}
 
 function showToast(msg) {
   const el = document.getElementById("toast");
@@ -40,6 +46,7 @@ async function loadSettings() {
   const data = await res.json();
   document.getElementById("defaultPassAlert").style.display = data.admin.must_change_pass ? "flex" : "none";
   document.getElementById("deviceTokenDisplay").value = data.settings.device_api_token;
+  defaultPollSec = data.settings.default_poll_sec || 6;
   // Don't overwrite the form while the admin is editing it.
   if (!document.getElementById("settingsForm").contains(document.activeElement)) {
     document.getElementById("quietStart").value = data.settings.quiet_start_hour;
@@ -161,7 +168,7 @@ async function deviceWorker(id, action) {
 async function sendDeviceCmd(id, action) {
   const res = await apiFetch(`/api/v1/admin/devices/${id}/command`, {
     method: "POST",
-    body: JSON.stringify({ action, next_poll_sec: 5 })
+    body: JSON.stringify({ action })
   });
   if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${id}`);
 }
@@ -286,7 +293,7 @@ function shortcutStatusHtml(d) {
   const poll = secondsAgo(d.last_shortcut_poll_at);
   let pollHtml;
   if (poll === null) pollHtml = `<span class="bad-text">Shortcuts: chưa chạy</span>`;
-  else if (poll <= 45) pollHtml = `<span class="ok-text">Shortcuts: đang chạy (poll ${fmtAgo(poll)})</span>`;
+  else if (poll <= shortcutStaleSec()) pollHtml = `<span class="ok-text">Shortcuts: đang chạy (poll ${fmtAgo(poll)})</span>`;
   else pollHtml = `<span class="bad-text">Shortcuts: đã dừng? (poll cuối ${fmtAgo(poll)})</span>`;
   const ack = secondsAgo(d.last_ack_at);
   const ackHtml = ack === null ? "" : ` • ACK ${escapeHtml(d.last_ack_action || "")} ${fmtAgo(ack)}`;

@@ -118,10 +118,12 @@ func (h *Handler) GetAdminProfileAndSettings(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
+	// Pointers so a field left out of the request keeps its current value
+	// (a missing int would otherwise decode as 0 and reset quiet hours).
 	var req struct {
-		QuietStartHour    int   `json:"quiet_start_hour"`
-		QuietEndHour      int   `json:"quiet_end_hour"`
-		DefaultPollSec    int   `json:"default_poll_sec"`
+		QuietStartHour    *int  `json:"quiet_start_hour"`
+		QuietEndHour      *int  `json:"quiet_end_hour"`
+		DefaultPollSec    *int  `json:"default_poll_sec"`
 		VoiceControlSleep *bool `json:"voice_control_sleep"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -129,14 +131,14 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
-		if req.QuietStartHour >= 0 && req.QuietStartHour <= 23 {
-			st.QuietStartHour = req.QuietStartHour
+		if req.QuietStartHour != nil && *req.QuietStartHour >= 0 && *req.QuietStartHour <= 23 {
+			st.QuietStartHour = *req.QuietStartHour
 		}
-		if req.QuietEndHour >= 0 && req.QuietEndHour <= 23 {
-			st.QuietEndHour = req.QuietEndHour
+		if req.QuietEndHour != nil && *req.QuietEndHour >= 0 && *req.QuietEndHour <= 23 {
+			st.QuietEndHour = *req.QuietEndHour
 		}
-		if req.DefaultPollSec >= 2 && req.DefaultPollSec <= 60 {
-			st.DefaultPollSec = req.DefaultPollSec
+		if req.DefaultPollSec != nil && *req.DefaultPollSec >= 2 && *req.DefaultPollSec <= 60 {
+			st.DefaultPollSec = *req.DefaultPollSec
 		}
 		if req.VoiceControlSleep != nil {
 			st.VoiceControlSleep = *req.VoiceControlSleep
@@ -224,11 +226,12 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"stopped": true})
 	case "play_pause", "next":
 		sent := 0
+		pollSec := h.store.GetSettings().DefaultPollSec
 		for _, id := range h.hub.OnlineDeviceIDs() {
 			err := h.hub.SendCommand(id, models.CommandPayload{
 				TaskID:      fmt.Sprintf("batch_%d", time.Now().UnixMilli()),
 				Action:      models.ActionType(req.Action),
-				NextPollSec: 5,
+				NextPollSec: pollSec,
 			})
 			if err == nil {
 				sent++

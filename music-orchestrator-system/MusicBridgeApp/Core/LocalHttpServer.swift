@@ -33,6 +33,9 @@ final class LocalHttpServer: ObservableObject {
     /// A runner that has not polled for this long is replaced by a new one.
     private let runnerTakeoverAfter: TimeInterval = 15
 
+    /// Seconds Shortcuts waits between polls (follows the dashboard setting).
+    var pollIntervalSec: Int { commandQueue.pollSec }
+
     init(port: UInt16 = 8080, commandQueue: CommandQueue, speechTrigger: SpeechTrigger) {
         self.port = NWEndpoint.Port(rawValue: port) ?? 8080
         self.commandQueue = commandQueue
