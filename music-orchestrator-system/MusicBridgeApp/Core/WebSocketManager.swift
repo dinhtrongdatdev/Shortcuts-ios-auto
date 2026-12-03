@@ -3,7 +3,7 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.0"
+    static let appVersion = "4.1"
     static let capabilities = "ack,heartbeat"
 
     @Published private(set) var isConnected = false

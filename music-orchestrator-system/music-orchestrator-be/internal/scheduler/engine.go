@@ -319,6 +319,8 @@ func outcomeOf(res dispatchResult) albumOutcome {
 
 func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) {
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	// With RandomAlbumOrder on, each worker starts at its own random album.
+	e.store.RandomizeStartAlbum(deviceID, rng)
 	defer func() {
 		e.mu.Lock()
 		// A restart may already have registered a newer worker for this
@@ -378,7 +380,7 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 
 		switch e.playAlbum(ctx, rng, deviceID, albumIdx, item, rule) {
 		case albumDone:
-			e.store.AdvanceAlbum(deviceID, item.ID)
+			e.store.AdvanceAlbum(deviceID, item.ID, rng)
 			delay := randRange(rng, rule.SwitchDelayMinSec, rule.SwitchDelayMaxSec)
 			if delay > 0 {
 				e.setState(deviceID, fmt.Sprintf("Nghỉ trước album kế tiếp (%ds)", delay))

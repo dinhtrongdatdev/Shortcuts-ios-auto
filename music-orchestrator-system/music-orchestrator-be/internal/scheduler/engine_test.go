@@ -235,6 +235,65 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 	}
 }
 
+func TestEngineRandomAlbumOrderAvoidsImmediateRepeat(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("am", models.PlatformAppleMusic, false),
+		fastItem("az", models.PlatformAmazonMusic, false),
+		fastItem("sp", models.PlatformSpotify, false),
+	})
+	h.store.UpdateSettings(func(st *models.SystemSettings) { st.RandomAlbumOrder = true })
+	dev := h.connect("ip1", "ack,heartbeat", true, true)
+
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "7 open_url (6 transitions)", func() bool { return dev.count(models.ActionOpenURL) >= 7 })
+	h.engine.StopDeviceWorker("ip1")
+
+	var urls []string
+	for _, c := range dev.commands() {
+		if c.Action == models.ActionOpenURL {
+			urls = append(urls, c.URL)
+		}
+	}
+	for i := 1; i < len(urls); i++ {
+		if urls[i] == urls[i-1] {
+			t.Fatalf("album opened twice in a row at %d: %v", i, urls)
+		}
+	}
+}
+
+func TestEngineRandomOrderSpreadsDevicesAtStart(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("am", models.PlatformAppleMusic, false),
+		fastItem("az", models.PlatformAmazonMusic, false),
+		fastItem("sp", models.PlatformSpotify, false),
+	})
+	h.store.UpdateSettings(func(st *models.SystemSettings) { st.RandomAlbumOrder = true })
+	d1 := h.connect("ip1", "ack,heartbeat", true, true)
+	d2 := h.connect("ip2", "ack,heartbeat", true, true)
+
+	if n := h.engine.StartAllOnline(); n != 2 {
+		t.Fatalf("started %d workers, want 2", n)
+	}
+	waitFor(t, "first open_url on both devices", func() bool {
+		return d1.count(models.ActionOpenURL) >= 1 && d2.count(models.ActionOpenURL) >= 1
+	})
+	h.engine.StopAll()
+
+	first := func(d *fakeDevice) string {
+		for _, c := range d.commands() {
+			if c.Action == models.ActionOpenURL {
+				return c.URL
+			}
+		}
+		return ""
+	}
+	if a, b := first(d1), first(d2); a == b {
+		t.Fatalf("both devices started on the same album %s", a)
+	}
+}
+
 func TestEngineNoAckTriggersWatchdogSkip(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{
 		fastItem("a1", models.PlatformAppleMusic, true),

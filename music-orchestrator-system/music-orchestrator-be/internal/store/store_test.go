@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"math/rand"
 	"path/filepath"
 	"testing"
 
@@ -93,18 +94,18 @@ func TestAdvanceAlbumUsesIDNotStaleIndex(t *testing.T) {
 	st.SetCatalog(items("a", "b", "c"), true)
 	st.UpsertDevice("ip1", "iPhone", "iOS", "")
 
-	st.AdvanceAlbum("ip1", "b")
+	st.AdvanceAlbum("ip1", "b", nil)
 	if got := albumIdx(t, st, "ip1"); got != 2 {
 		t.Fatalf("after b want c (2), got %d", got)
 	}
-	st.AdvanceAlbum("ip1", "c")
+	st.AdvanceAlbum("ip1", "c", nil)
 	if got := albumIdx(t, st, "ip1"); got != 0 {
 		t.Fatalf("after the last album want wrap to 0, got %d", got)
 	}
 
 	// The album finished while the list was replaced: keep the reset pointer.
 	st.SetCatalog(items("x", "y", "z"), true)
-	st.AdvanceAlbum("ip1", "b")
+	st.AdvanceAlbum("ip1", "b", nil)
 	if got := albumIdx(t, st, "ip1"); got != 0 {
 		t.Fatalf("finished album no longer listed; pointer should stay at 0, got %d", got)
 	}
@@ -129,4 +130,101 @@ func TestLoadNormalizesLegacyRules(t *testing.T) {
 	if r.MinTracks != 4 || r.MaxTracks != 6 || r.SwitchDelayMaxSec == 0 || r.FullListenProb == nil || r.AssistivePlay == nil || !*r.AssistivePlay {
 		t.Fatalf("legacy rule not normalized on load: %+v", r)
 	}
+}
+
+func enableRandomOrder(st *store.Store) {
+	st.UpdateSettings(func(s *models.SystemSettings) { s.RandomAlbumOrder = true })
+}
+
+func TestRandomStartAndAdvanceAlbum(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+
+	t.Run("single album stays at 0", func(t *testing.T) {
+		st := newStore(t)
+		enableRandomOrder(st)
+		st.SetCatalog(items("only"), true)
+		st.UpsertDevice("ip1", "iPhone", "iOS", "")
+		st.RandomizeStartAlbum("ip1", rng)
+		if got := albumIdx(t, st, "ip1"); got != 0 {
+			t.Fatalf("start idx %d, want 0", got)
+		}
+		st.AdvanceAlbum("ip1", "only", rng)
+		if got := albumIdx(t, st, "ip1"); got != 0 {
+			t.Fatalf("advance idx %d, want 0", got)
+		}
+	})
+
+	t.Run("never repeats the album just finished", func(t *testing.T) {
+		st := newStore(t)
+		enableRandomOrder(st)
+		cat := items("a", "b", "c", "d")
+		st.SetCatalog(cat, true)
+		st.UpsertDevice("ip1", "iPhone", "iOS", "")
+		seen := map[int]bool{}
+		for i := 0; i < 400; i++ {
+			cur := albumIdx(t, st, "ip1")
+			st.AdvanceAlbum("ip1", cat[cur].ID, rng)
+			next := albumIdx(t, st, "ip1")
+			if next == cur {
+				t.Fatalf("round %d: picked the finished album %d again", i, cur)
+			}
+			if next < 0 || next >= len(cat) {
+				t.Fatalf("index %d out of range", next)
+			}
+			seen[next] = true
+		}
+		if len(seen) != len(cat) {
+			t.Fatalf("random order should reach every album, reached %v", seen)
+		}
+	})
+
+	t.Run("finished album deleted mid-play", func(t *testing.T) {
+		st := newStore(t)
+		enableRandomOrder(st)
+		st.SetCatalog(items("a", "b", "c"), true)
+		st.UpsertDevice("ip1", "iPhone", "iOS", "")
+		st.DeleteCatalogItem("b")
+		for i := 0; i < 50; i++ {
+			st.AdvanceAlbum("ip1", "b", rng)
+			if got := albumIdx(t, st, "ip1"); got < 0 || got >= 2 {
+				t.Fatalf("index %d out of range for 2 albums", got)
+			}
+		}
+	})
+
+	t.Run("devices started together spread out", func(t *testing.T) {
+		for seed := int64(0); seed < 50; seed++ {
+			st := newStore(t)
+			enableRandomOrder(st)
+			st.SetCatalog(items("a", "b", "c"), true)
+			for _, id := range []string{"ip1", "ip2", "ip3"} {
+				st.UpsertDevice(id, id, "iOS", "")
+				st.UpdateDeviceProgress(id, func(d *models.Device) { d.WorkerRunning = true })
+			}
+			r := rand.New(rand.NewSource(seed))
+			got := map[int]string{}
+			for _, id := range []string{"ip1", "ip2", "ip3"} {
+				st.RandomizeStartAlbum(id, r)
+				idx := albumIdx(t, st, id)
+				if other, dup := got[idx]; dup {
+					t.Fatalf("seed %d: %s and %s both start at album %d", seed, other, id, idx)
+				}
+				got[idx] = id
+			}
+		}
+	})
+
+	t.Run("option off keeps sequential order", func(t *testing.T) {
+		st := newStore(t)
+		st.SetCatalog(items("a", "b", "c"), true)
+		st.UpsertDevice("ip1", "iPhone", "iOS", "")
+		st.RandomizeStartAlbum("ip1", rng)
+		if got := albumIdx(t, st, "ip1"); got != 0 {
+			t.Fatalf("start moved to %d with the option off", got)
+		}
+		st.AdvanceAlbum("ip1", "a", rng)
+		if got := albumIdx(t, st, "ip1"); got != 1 {
+			t.Fatalf("after a want b (1) with the option off, got %d", got)
+		}
+	})
 }

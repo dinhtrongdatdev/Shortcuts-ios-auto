@@ -52,4 +52,18 @@ func TestUpdateSettingsKeepsFieldsLeftOut(t *testing.T) {
 	if !got.VoiceControlSleep {
 		t.Fatalf("voice_control_sleep left out but was reset")
 	}
+
+	put(`{"random_album_order":true}`)
+	got = st.GetSettings()
+	if !got.RandomAlbumOrder {
+		t.Fatalf("random_album_order not applied")
+	}
+	if got.QuietStartHour != 0 || got.QuietEndHour != 7 || got.DefaultPollSec != 6 || !got.VoiceControlSleep {
+		t.Fatalf("random_album_order update changed other fields: %+v", got)
+	}
+
+	put(`{"quiet_end_hour":8}`)
+	if got = st.GetSettings(); !got.RandomAlbumOrder {
+		t.Fatalf("random_album_order left out but was reset")
+	}
 }

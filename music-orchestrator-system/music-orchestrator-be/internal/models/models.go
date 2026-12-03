@@ -43,6 +43,10 @@ type SystemSettings struct {
 	// after the assistive phrase, so Voice Control stops listening (and ducking
 	// the music) once Play has been tapped.
 	VoiceControlSleep bool `json:"voice_control_sleep"`
+	// RandomAlbumOrder makes each device start at a random album and pick a
+	// random next album (never the one it just finished), preferring albums
+	// no other running device is on, so iPhones do not play in lockstep.
+	RandomAlbumOrder bool `json:"random_album_order"`
 }
 
 // Default values applied by PlaybackRule.Normalize.

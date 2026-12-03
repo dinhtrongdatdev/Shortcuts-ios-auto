@@ -53,6 +53,7 @@ async function loadSettings() {
     document.getElementById("quietEnd").value = data.settings.quiet_end_hour;
     document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
     document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
+    document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
   }
 }
 
@@ -245,7 +246,8 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
       quiet_start_hour: parseInt(document.getElementById("quietStart").value, 10),
       quiet_end_hour: parseInt(document.getElementById("quietEnd").value, 10),
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
-      voice_control_sleep: document.getElementById("voiceControlSleep").checked
+      voice_control_sleep: document.getElementById("voiceControlSleep").checked,
+      random_album_order: document.getElementById("randomAlbumOrder").checked
     })
   });
   if (res.ok) showToast("Đã lưu cấu hình lịch nghỉ & polling!");

@@ -125,6 +125,7 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		QuietEndHour      *int  `json:"quiet_end_hour"`
 		DefaultPollSec    *int  `json:"default_poll_sec"`
 		VoiceControlSleep *bool `json:"voice_control_sleep"`
+		RandomAlbumOrder  *bool `json:"random_album_order"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -142,6 +143,9 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.VoiceControlSleep != nil {
 			st.VoiceControlSleep = *req.VoiceControlSleep
+		}
+		if req.RandomAlbumOrder != nil {
+			st.RandomAlbumOrder = *req.RandomAlbumOrder
 		}
 	})
 	writeJSON(w, http.StatusOK, updated)

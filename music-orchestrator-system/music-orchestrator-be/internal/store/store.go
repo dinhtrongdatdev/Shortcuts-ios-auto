@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"sync"
@@ -370,10 +371,63 @@ func (s *Store) HasCatalogItem(id string) bool {
 	return false
 }
 
+// pickAlbumLocked chooses a random album index for deviceID. It never
+// returns exclude (the album just finished) when another album exists, and
+// prefers albums that no other running device is on or about to open, so
+// devices started together spread over the list instead of opening the
+// same album at the same time.
+func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) int {
+	n := len(s.data.Catalog)
+	if n <= 1 {
+		return 0
+	}
+	busy := make(map[int]bool)
+	for id, d := range s.data.Devices {
+		if id != deviceID && d.WorkerRunning {
+			busy[d.CurrentAlbumIdx] = true
+		}
+	}
+	var free, others []int
+	for i := 0; i < n; i++ {
+		if i == exclude {
+			continue
+		}
+		others = append(others, i)
+		if !busy[i] {
+			free = append(free, i)
+		}
+	}
+	if len(free) > 0 {
+		return free[rng.Intn(len(free))]
+	}
+	return others[rng.Intn(len(others))]
+}
+
+// RandomizeStartAlbum picks a random starting album when RandomAlbumOrder
+// is enabled so devices started together do not play in lockstep.
+func (s *Store) RandomizeStartAlbum(deviceID string, rng *rand.Rand) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.data.Settings.RandomAlbumOrder || rng == nil {
+		return
+	}
+	dev, ok := s.data.Devices[deviceID]
+	if !ok {
+		return
+	}
+	dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, -1, rng)
+	dev.CurrentTrackNum = 0
+	dev.CurrentTracks = 0
+	dev.LastSeen = time.Now()
+	_ = s.saveLocked()
+}
+
 // AdvanceAlbum moves a device past the album it just finished. The position
 // is looked up by ID in the current list, so an import or delete that
 // happened while the album was playing is not overwritten by a stale index.
-func (s *Store) AdvanceAlbum(deviceID, finishedItemID string) {
+// With RandomAlbumOrder on (and an rng), the next album is random and never
+// the one just finished; otherwise it is the following album in the list.
+func (s *Store) AdvanceAlbum(deviceID, finishedItemID string, rng *rand.Rand) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dev, ok := s.data.Devices[deviceID]
@@ -383,22 +437,29 @@ func (s *Store) AdvanceAlbum(deviceID, finishedItemID string) {
 	n := len(s.data.Catalog)
 	dev.CurrentTrackNum = 0
 	dev.CurrentTracks = 0
+	dev.LastSeen = time.Now()
 	if n == 0 {
 		dev.CurrentAlbumIdx = 0
-	} else {
-		found := false
-		for i, it := range s.data.Catalog {
-			if it.ID == finishedItemID {
-				dev.CurrentAlbumIdx = (i + 1) % n
-				found = true
-				break
-			}
-		}
-		if !found && (dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n) {
-			dev.CurrentAlbumIdx = 0
+		_ = s.saveLocked()
+		return
+	}
+
+	finishedIdx := -1
+	for i, it := range s.data.Catalog {
+		if it.ID == finishedItemID {
+			finishedIdx = i
+			break
 		}
 	}
-	dev.LastSeen = time.Now()
+
+	switch {
+	case s.data.Settings.RandomAlbumOrder && rng != nil:
+		dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, finishedIdx, rng)
+	case finishedIdx >= 0:
+		dev.CurrentAlbumIdx = (finishedIdx + 1) % n
+	case dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n:
+		dev.CurrentAlbumIdx = 0
+	}
 	_ = s.saveLocked()
 }
 
