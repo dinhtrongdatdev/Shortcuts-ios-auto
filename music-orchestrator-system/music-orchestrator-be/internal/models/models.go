@@ -50,11 +50,6 @@ type SystemSettings struct {
 	// AutoStartDevices starts a device's worker as soon as it connects,
 	// without pressing Start on the dashboard.
 	AutoStartDevices bool `json:"auto_start_devices"`
-	// Scheduled catalog sync from a URL. SyncIntervalMin 0 turns it off.
-	SyncURL         string      `json:"sync_url"`
-	SyncFormat      string      `json:"sync_format"`
-	SyncIntervalMin int         `json:"sync_interval_min"`
-	SyncPreset      *RulePreset `json:"sync_preset,omitempty"`
 }
 
 // Default values applied by PlaybackRule.Normalize.

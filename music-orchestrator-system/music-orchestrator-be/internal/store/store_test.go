@@ -228,39 +228,3 @@ func TestRandomStartAndAdvanceAlbum(t *testing.T) {
 		}
 	})
 }
-
-func TestReplaceCatalogIfChangedKeepsIDsAndPositions(t *testing.T) {
-	st := newStore(t)
-	mk := func(id, link string) models.MediaItem {
-		it := models.MediaItem{ID: id, Platform: models.PlatformSpotify, Title: link, AlbumURL: "https://open.spotify.com/album/" + link}
-		it.Rule.Normalize(it.Platform)
-		return it
-	}
-	st.SetCatalog([]models.MediaItem{mk("a", "A"), mk("b", "B"), mk("c", "C")}, true)
-	st.UpsertDevice("ip1", "iPhone", "iOS", "")
-	st.UpdateDeviceProgress("ip1", func(d *models.Device) { d.CurrentAlbumIdx = 2 }) // on C
-
-	// Same content, new IDs (as a TXT re-parse produces): nothing changes.
-	if changed, _ := st.ReplaceCatalogIfChanged([]models.MediaItem{mk("x1", "A"), mk("x2", "B"), mk("x3", "C")}); changed {
-		t.Fatalf("identical content reported as changed")
-	}
-	if ids := []string{st.GetCatalog()[0].ID}; ids[0] != "a" {
-		t.Fatalf("unchanged sync replaced IDs: %v", ids)
-	}
-
-	// New order with one album dropped and one added.
-	changed, total := st.ReplaceCatalogIfChanged([]models.MediaItem{mk("n1", "D"), mk("n2", "C"), mk("n3", "A")})
-	if !changed || total != 3 {
-		t.Fatalf("changed=%v total=%d", changed, total)
-	}
-	cat := st.GetCatalog()
-	if cat[1].ID != "c" || cat[2].ID != "a" || cat[0].ID != "n1" {
-		t.Fatalf("existing links should keep their IDs: %s %s %s", cat[0].ID, cat[1].ID, cat[2].ID)
-	}
-	if !st.HasCatalogItem("c") {
-		t.Fatalf("the album being played must still be listed under its ID")
-	}
-	if got := albumIdx(t, st, "ip1"); got != 1 {
-		t.Fatalf("device was on C, which moved to index 1; got %d", got)
-	}
-}

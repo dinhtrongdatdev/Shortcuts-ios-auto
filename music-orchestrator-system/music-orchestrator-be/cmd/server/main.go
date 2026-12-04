@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"embed"
 	"io/fs"
 	"log"
@@ -30,9 +29,8 @@ func main() {
 	hub := ws.NewHub(st)
 	engine := scheduler.NewEngine(st, hub)
 	// Auto-pilot: start a device's worker when it connects (if enabled in
-	// settings) and re-sync the album list from its URL on a schedule.
+	// settings).
 	hub.OnDeviceConnected = engine.AutoStartOnConnect
-	go scheduler.NewCatalogSyncer(st).Run(context.Background())
 	h := api.NewHandler(st, authMgr, hub, engine)
 
 	subFS, err := fs.Sub(webAssets, "web")

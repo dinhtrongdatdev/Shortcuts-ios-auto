@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -123,71 +122,17 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Pointers so a field left out of the request keeps its current value
 	// (a missing int would otherwise decode as 0 and reset quiet hours).
 	var req struct {
-		QuietStartHour    *int    `json:"quiet_start_hour"`
-		QuietEndHour      *int    `json:"quiet_end_hour"`
-		DefaultPollSec    *int    `json:"default_poll_sec"`
-		VoiceControlSleep *bool   `json:"voice_control_sleep"`
-		RandomAlbumOrder  *bool   `json:"random_album_order"`
-		AutoStartDevices  *bool   `json:"auto_start_devices"`
-		SyncURL           *string `json:"sync_url"`
-		SyncFormat        *string `json:"sync_format"`
-		SyncIntervalMin   *int    `json:"sync_interval_min"`
-		// Raw so that "sync_preset": null (clear) differs from leaving it out.
-		SyncPreset json.RawMessage `json:"sync_preset"`
+		QuietStartHour    *int  `json:"quiet_start_hour"`
+		QuietEndHour      *int  `json:"quiet_end_hour"`
+		DefaultPollSec    *int  `json:"default_poll_sec"`
+		VoiceControlSleep *bool `json:"voice_control_sleep"`
+		RandomAlbumOrder  *bool `json:"random_album_order"`
+		AutoStartDevices  *bool `json:"auto_start_devices"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	bad := func(msg string) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-	}
-
-	// Validate the scheduled-sync fields before changing anything.
-	current := h.store.GetSettings()
-	syncURL, syncFormat, syncInterval := current.SyncURL, current.SyncFormat, current.SyncIntervalMin
-	if req.SyncURL != nil {
-		syncURL = strings.TrimSpace(*req.SyncURL)
-		if syncURL != "" {
-			u, err := url.Parse(syncURL)
-			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-				bad("URL đồng bộ phải bắt đầu bằng http:// hoặc https://")
-				return
-			}
-		}
-	}
-	if req.SyncFormat != nil {
-		syncFormat = strings.ToLower(strings.TrimSpace(*req.SyncFormat))
-		if syncFormat != "txt" && syncFormat != "xml" && syncFormat != "json" {
-			bad("Định dạng đồng bộ phải là txt, xml hoặc json")
-			return
-		}
-	}
-	if req.SyncIntervalMin != nil {
-		syncInterval = *req.SyncIntervalMin
-		if syncInterval != 0 && (syncInterval < 5 || syncInterval > 1440) {
-			bad("Chu kỳ đồng bộ: 0 (tắt) hoặc từ 5 đến 1440 phút")
-			return
-		}
-	}
-	if syncInterval > 0 && syncURL == "" {
-		bad("Cần nhập URL danh sách để bật đồng bộ tự động")
-		return
-	}
-	presetGiven, clearPreset := len(req.SyncPreset) > 0, string(bytes.TrimSpace(req.SyncPreset)) == "null"
-	var syncPreset *models.RulePreset
-	if presetGiven && !clearPreset {
-		syncPreset = &models.RulePreset{}
-		if err := json.Unmarshal(req.SyncPreset, syncPreset); err != nil {
-			bad("Preset đồng bộ không hợp lệ: " + err.Error())
-			return
-		}
-		if err := syncPreset.Validate(); err != nil {
-			bad("Preset đồng bộ: " + err.Error())
-			return
-		}
-	}
-
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
 		if req.QuietStartHour != nil && *req.QuietStartHour >= 0 && *req.QuietStartHour <= 23 {
 			st.QuietStartHour = *req.QuietStartHour
@@ -206,10 +151,6 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.AutoStartDevices != nil {
 			st.AutoStartDevices = *req.AutoStartDevices
-		}
-		st.SyncURL, st.SyncFormat, st.SyncIntervalMin = syncURL, syncFormat, syncInterval
-		if presetGiven {
-			st.SyncPreset = syncPreset
 		}
 	})
 	writeJSON(w, http.StatusOK, updated)

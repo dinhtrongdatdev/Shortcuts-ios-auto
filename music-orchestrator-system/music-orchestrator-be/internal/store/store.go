@@ -5,7 +5,6 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
-	"reflect"
 	"sync"
 	"time"
 
@@ -358,64 +357,6 @@ func (s *Store) DeleteCatalogItem(id string) []models.MediaItem {
 	}
 	_ = s.saveLocked()
 	return s.GetCatalogLocked()
-}
-
-// sameCatalog compares two lists by content, ignoring IDs (TXT imports make
-// new IDs on every parse).
-func sameCatalog(a, b []models.MediaItem) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Platform != b[i].Platform || a[i].AlbumURL != b[i].AlbumURL ||
-			a[i].Title != b[i].Title || !reflect.DeepEqual(a[i].Rule, b[i].Rule) {
-			return false
-		}
-	}
-	return true
-}
-
-// ReplaceCatalogIfChanged is the scheduled-sync form of a replace. It does
-// nothing when the fetched list has the same content as the current one.
-// Otherwise every album whose link was already listed keeps its ID, and
-// each device keeps pointing at the same album if it is still listed, so a
-// sync does not cut off the album being played or send devices back to the
-// start. It reports whether the list changed, and the new length.
-func (s *Store) ReplaceCatalogIfChanged(items []models.MediaItem) (bool, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if sameCatalog(s.data.Catalog, items) {
-		return false, len(s.data.Catalog)
-	}
-
-	oldIDByURL := make(map[string]string, len(s.data.Catalog))
-	for _, it := range s.data.Catalog {
-		if _, seen := oldIDByURL[it.AlbumURL]; !seen {
-			oldIDByURL[it.AlbumURL] = it.ID
-		}
-	}
-	used := make(map[string]bool, len(items))
-	newIdxByID := make(map[string]int, len(items))
-	for i := range items {
-		if id, ok := oldIDByURL[items[i].AlbumURL]; ok && !used[id] {
-			items[i].ID = id
-		}
-		used[items[i].ID] = true
-		newIdxByID[items[i].ID] = i
-	}
-
-	for _, d := range s.data.Devices {
-		pos := 0
-		if d.CurrentAlbumIdx >= 0 && d.CurrentAlbumIdx < len(s.data.Catalog) {
-			if idx, ok := newIdxByID[s.data.Catalog[d.CurrentAlbumIdx].ID]; ok {
-				pos = idx
-			}
-		}
-		d.CurrentAlbumIdx = pos
-	}
-	s.data.Catalog = items
-	_ = s.saveLocked()
-	return true, len(items)
 }
 
 // HasCatalogItem reports whether an album with this ID is still in the list.

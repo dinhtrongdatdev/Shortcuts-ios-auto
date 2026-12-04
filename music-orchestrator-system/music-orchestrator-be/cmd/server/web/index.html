@@ -80,7 +80,6 @@
     .range { display: flex; gap: 6px; align-items: center; color: var(--muted); }
     .range input { width: 100%; min-width: 0; }
     .field select { width: 100%; }
-    .section-title { font-size: 0.95rem; margin: 4px 0 12px; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -228,7 +227,6 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
             </select>
             <button class="btn" onclick="syncCatalogURL()">Tải & Đồng Bộ Ngay</button>
           </div>
-          <div class="hint">Muốn tự đồng bộ định kỳ (không cần bấm), cấu hình ở tab <strong>4. Tài khoản & Cài đặt</strong>.</div>
         </div>
       </div>
 
@@ -348,35 +346,6 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
               </label>
             </div>
 
-            <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
-            <h3 class="section-title">Tự động đồng bộ danh sách từ URL</h3>
-            <div class="field">
-              <label>URL danh sách (.txt / .xml / .json)</label>
-              <input id="syncUrlSetting" type="url" placeholder="https://example.com/albums.txt" />
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label>Định dạng</label>
-                <select id="syncFormatSetting">
-                  <option value="txt">TXT</option>
-                  <option value="xml">XML</option>
-                  <option value="json">JSON</option>
-                </select>
-              </div>
-              <div class="field">
-                <label>Đồng bộ mỗi (phút, 0 = tắt, 5–1440)</label>
-                <input id="syncIntervalSetting" type="number" min="0" max="1440" value="0" />
-              </div>
-            </div>
-            <div class="field">
-              <label class="check">
-                <input id="syncUsePreset" type="checkbox" />
-                <span>Áp dụng Preset ở tab 2 khi đồng bộ tự động<br>
-                  <small id="syncPresetSummary" style="color:var(--muted)">Chưa lưu Preset: dùng thông số mặc định.</small></span>
-              </label>
-            </div>
-            <div class="hint">Mỗi lần đồng bộ luôn <strong>thay thế</strong> danh sách. Nếu nội dung không đổi thì bỏ qua; nếu tải lỗi hoặc không có album hợp lệ thì giữ nguyên danh sách cũ. Album đang phát vẫn còn trong danh sách mới thì phát tiếp, không bị cắt. Nhật ký chỉ ghi khi danh sách thay đổi hoặc khi có lỗi.</div>
-            <br>
             <button type="submit" class="btn success">Lưu Cấu Hình Hệ Thống</button>
           </form>
         </div>

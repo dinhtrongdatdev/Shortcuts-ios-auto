@@ -58,8 +58,7 @@ Album nhập từ bản v3 được tự điền giá trị mặc định khi se
 - **Local server iOS:** chỉ nghe trên `127.0.0.1`. Tự thử lại khi cổng `8080` bận, hiện lý do lỗi trên màn hình. Chỉ một runner Shortcuts được nhận lệnh tại một thời điểm.
 - **Sửa lỗi server:** không còn crash khi iPhone kết nối lại đúng lúc đang gửi lệnh. Bấm *Start Auto* nhiều lần không còn tạo ra worker không dừng được.
 
-### v4.3: Tự động hoá vận hành (tab *4. Tài khoản & Cài đặt*)
+### v4.3: Tự khởi chạy (tab *4. Tài khoản & Cài đặt*)
 - **Tự khởi chạy khi iPhone kết nối:** bật công tắc *Tự động khởi chạy Auto*. Máy rớt mạng rồi kết nối lại thì tiếp tục phiên đang chạy.
-- **Tự đồng bộ danh sách từ URL mỗi X phút** (0 = tắt, 5–1440). Nội dung không đổi thì bỏ qua; tải lỗi thì giữ danh sách cũ; album đang phát vẫn còn trong danh sách mới thì phát tiếp. Nhật ký ghi `CATALOG_AUTO_SYNCED` khi có thay đổi và `CATALOG_AUTO_SYNC_FAILED` khi lỗi.
 
 App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu cũ (chỉ đếm giờ, không có ACK). Hướng dẫn dựng lại phím tắt: `shortcuts/SHORTCUT_SETUP_GUIDE.md`.

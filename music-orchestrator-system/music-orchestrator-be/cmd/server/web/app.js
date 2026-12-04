@@ -55,13 +55,6 @@ async function loadSettings() {
     document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
     document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
     document.getElementById("autoStartDevices").checked = !!data.settings.auto_start_devices;
-    document.getElementById("syncUrlSetting").value = data.settings.sync_url || "";
-    document.getElementById("syncFormatSetting").value = data.settings.sync_format || "txt";
-    document.getElementById("syncIntervalSetting").value = data.settings.sync_interval_min || 0;
-    document.getElementById("syncUsePreset").checked = !!data.settings.sync_preset;
-    document.getElementById("syncPresetSummary").innerText = data.settings.sync_preset
-      ? "Preset đang lưu: " + presetSummary(data.settings.sync_preset)
-      : "Chưa lưu Preset: dùng thông số mặc định (45–80s, 4–6 bài, nghỉ 8–25s, nghe trọn 15%).";
   }
 }
 
@@ -185,13 +178,6 @@ function readPreset() {
   const voice = document.getElementById("pVoice").value;
   if (voice !== "auto") preset.assistive_play = voice === "on";
   return preset;
-}
-
-function presetSummary(p) {
-  const range = (a, b, unit) => (a === undefined && b === undefined) ? "mặc định" : `${a ?? "?"}–${b ?? "?"}${unit}`;
-  const voice = p.assistive_play === undefined ? "tự động" : (p.assistive_play ? "bật" : "tắt");
-  const full = p.full_listen_prob === undefined ? "mặc định" : `${Math.round(p.full_listen_prob * 100)}%`;
-  return `nghe ${range(p.min_listen_sec, p.max_listen_sec, "s")} • ${range(p.min_tracks, p.max_tracks, " bài")} • nghỉ ${range(p.switch_delay_min_sec, p.switch_delay_max_sec, "s")} • nghe trọn ${full} • Voice: ${voice}`;
 }
 
 function importResultText(data, verb) {
@@ -333,12 +319,6 @@ document.getElementById("changePassForm").addEventListener("submit", async (e) =
 
 document.getElementById("settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  // The scheduled sync uses tab 2's preset only when asked to; null clears it.
-  let syncPreset = null;
-  if (document.getElementById("syncUsePreset").checked) {
-    syncPreset = readPreset();
-    if (!syncPreset) return;
-  }
   const res = await apiFetch("/api/v1/admin/settings", {
     method: "PUT",
     body: JSON.stringify({
@@ -347,17 +327,13 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
       voice_control_sleep: document.getElementById("voiceControlSleep").checked,
       random_album_order: document.getElementById("randomAlbumOrder").checked,
-      auto_start_devices: document.getElementById("autoStartDevices").checked,
-      sync_url: document.getElementById("syncUrlSetting").value.trim(),
-      sync_format: document.getElementById("syncFormatSetting").value,
-      sync_interval_min: parseInt(document.getElementById("syncIntervalSetting").value, 10) || 0,
-      sync_preset: syncPreset
+      auto_start_devices: document.getElementById("autoStartDevices").checked
     })
   });
   const data = await res.json();
   if (res.ok) {
     showToast("Đã lưu cấu hình hệ thống!");
-    // Leave the form so loadSettings refreshes it, including the preset summary.
+    // Leave the form so loadSettings refreshes it with the saved values.
     document.activeElement.blur();
     loadSettings();
   } else {
