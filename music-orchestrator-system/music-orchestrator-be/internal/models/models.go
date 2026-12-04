@@ -47,6 +47,14 @@ type SystemSettings struct {
 	// random next album (never the one it just finished), preferring albums
 	// no other running device is on, so iPhones do not play in lockstep.
 	RandomAlbumOrder bool `json:"random_album_order"`
+	// AutoStartDevices starts a device's worker as soon as it connects,
+	// without pressing Start on the dashboard.
+	AutoStartDevices bool `json:"auto_start_devices"`
+	// Scheduled catalog sync from a URL. SyncIntervalMin 0 turns it off.
+	SyncURL         string      `json:"sync_url"`
+	SyncFormat      string      `json:"sync_format"`
+	SyncIntervalMin int         `json:"sync_interval_min"`
+	SyncPreset      *RulePreset `json:"sync_preset,omitempty"`
 }
 
 // Default values applied by PlaybackRule.Normalize.

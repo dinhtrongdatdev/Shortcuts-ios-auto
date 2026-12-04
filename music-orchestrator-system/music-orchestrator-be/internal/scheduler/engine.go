@@ -103,6 +103,26 @@ func (e *Engine) StopDeviceWorker(deviceID string) {
 	}
 }
 
+// AutoStartOnConnect starts the worker of a device that just connected, when
+// AutoStartDevices is on and there is something to play. A device that comes
+// back after a short drop keeps its running worker instead of restarting.
+func (e *Engine) AutoStartOnConnect(deviceID string) {
+	if !e.store.GetSettings().AutoStartDevices || len(e.store.GetCatalog()) == 0 {
+		return
+	}
+	e.mu.Lock()
+	_, running := e.workers[deviceID]
+	e.mu.Unlock()
+	if running {
+		return
+	}
+	if err := e.StartDeviceWorker(deviceID); err != nil {
+		e.logEvent(deviceID, "", "", "AUTO_START_FAILED", "WARN", fmt.Sprintf("Không tự khởi chạy được: %v", err))
+		return
+	}
+	e.logEvent(deviceID, "", "", "AUTO_STARTED", "OK", "Tự khởi chạy Auto khi thiết bị kết nối")
+}
+
 func (e *Engine) StartAllOnline() int {
 	started := 0
 	for _, id := range e.hub.OnlineDeviceIDs() {

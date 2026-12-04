@@ -45,6 +45,7 @@ func newHarness(t *testing.T, catalog []models.MediaItem) *harness {
 	hub := ws.NewHub(st)
 	eng := NewEngine(st, hub)
 	eng.unit = testUnit
+	hub.OnDeviceConnected = eng.AutoStartOnConnect // as in main.go
 	srv := httptest.NewServer(httpHandler(hub))
 	t.Cleanup(srv.Close)
 	// Runs before srv.Close and the TempDir removal: stop workers and give

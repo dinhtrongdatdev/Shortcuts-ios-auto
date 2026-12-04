@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -121,16 +123,71 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Pointers so a field left out of the request keeps its current value
 	// (a missing int would otherwise decode as 0 and reset quiet hours).
 	var req struct {
-		QuietStartHour    *int  `json:"quiet_start_hour"`
-		QuietEndHour      *int  `json:"quiet_end_hour"`
-		DefaultPollSec    *int  `json:"default_poll_sec"`
-		VoiceControlSleep *bool `json:"voice_control_sleep"`
-		RandomAlbumOrder  *bool `json:"random_album_order"`
+		QuietStartHour    *int    `json:"quiet_start_hour"`
+		QuietEndHour      *int    `json:"quiet_end_hour"`
+		DefaultPollSec    *int    `json:"default_poll_sec"`
+		VoiceControlSleep *bool   `json:"voice_control_sleep"`
+		RandomAlbumOrder  *bool   `json:"random_album_order"`
+		AutoStartDevices  *bool   `json:"auto_start_devices"`
+		SyncURL           *string `json:"sync_url"`
+		SyncFormat        *string `json:"sync_format"`
+		SyncIntervalMin   *int    `json:"sync_interval_min"`
+		// Raw so that "sync_preset": null (clear) differs from leaving it out.
+		SyncPreset json.RawMessage `json:"sync_preset"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	bad := func(msg string) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+	}
+
+	// Validate the scheduled-sync fields before changing anything.
+	current := h.store.GetSettings()
+	syncURL, syncFormat, syncInterval := current.SyncURL, current.SyncFormat, current.SyncIntervalMin
+	if req.SyncURL != nil {
+		syncURL = strings.TrimSpace(*req.SyncURL)
+		if syncURL != "" {
+			u, err := url.Parse(syncURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+				bad("URL đồng bộ phải bắt đầu bằng http:// hoặc https://")
+				return
+			}
+		}
+	}
+	if req.SyncFormat != nil {
+		syncFormat = strings.ToLower(strings.TrimSpace(*req.SyncFormat))
+		if syncFormat != "txt" && syncFormat != "xml" && syncFormat != "json" {
+			bad("Định dạng đồng bộ phải là txt, xml hoặc json")
+			return
+		}
+	}
+	if req.SyncIntervalMin != nil {
+		syncInterval = *req.SyncIntervalMin
+		if syncInterval != 0 && (syncInterval < 5 || syncInterval > 1440) {
+			bad("Chu kỳ đồng bộ: 0 (tắt) hoặc từ 5 đến 1440 phút")
+			return
+		}
+	}
+	if syncInterval > 0 && syncURL == "" {
+		bad("Cần nhập URL danh sách để bật đồng bộ tự động")
+		return
+	}
+	presetGiven, clearPreset := len(req.SyncPreset) > 0, string(bytes.TrimSpace(req.SyncPreset)) == "null"
+	var syncPreset *models.RulePreset
+	if presetGiven && !clearPreset {
+		syncPreset = &models.RulePreset{}
+		if err := json.Unmarshal(req.SyncPreset, syncPreset); err != nil {
+			bad("Preset đồng bộ không hợp lệ: " + err.Error())
+			return
+		}
+		if err := syncPreset.Validate(); err != nil {
+			bad("Preset đồng bộ: " + err.Error())
+			return
+		}
+	}
+
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
 		if req.QuietStartHour != nil && *req.QuietStartHour >= 0 && *req.QuietStartHour <= 23 {
 			st.QuietStartHour = *req.QuietStartHour
@@ -146,6 +203,13 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.RandomAlbumOrder != nil {
 			st.RandomAlbumOrder = *req.RandomAlbumOrder
+		}
+		if req.AutoStartDevices != nil {
+			st.AutoStartDevices = *req.AutoStartDevices
+		}
+		st.SyncURL, st.SyncFormat, st.SyncIntervalMin = syncURL, syncFormat, syncInterval
+		if presetGiven {
+			st.SyncPreset = syncPreset
 		}
 	})
 	writeJSON(w, http.StatusOK, updated)
@@ -253,28 +317,82 @@ func (h *Handler) GetCatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.store.GetCatalog())
 }
 
-func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
-	format := r.URL.Query().Get("format")
-	if format == "" {
-		format = "txt"
-	}
-	replace := r.URL.Query().Get("mode") != "append"
+// importRequest is the JSON form of a catalog import. The v4 form (raw
+// catalog text as the body, format and mode in the query) still works.
+type importRequest struct {
+	Format string             `json:"format"`
+	Mode   string             `json:"mode"`
+	Raw    *string            `json:"raw"`
+	Preset *models.RulePreset `json:"preset"`
+}
 
+// decodeImportRequest recognises the JSON form: an object with a "raw" key.
+// A v4 JSON catalog is an array, so it is never mistaken for one.
+func decodeImportRequest(body []byte) (importRequest, bool) {
+	var req importRequest
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return req, false
+	}
+	if err := json.Unmarshal(trimmed, &req); err != nil || req.Raw == nil {
+		return req, false
+	}
+	return req, true
+}
+
+// noItemsError explains an import that produced nothing, so the admin knows
+// the current list was kept.
+func noItemsError(skipped int) map[string]any {
+	return map[string]any{
+		"error":   fmt.Sprintf("Không có album hợp lệ nào (đã bỏ qua %d dòng/mục không hợp lệ). Danh sách hiện tại được giữ nguyên.", skipped),
+		"skipped": skipped,
+	}
+}
+
+func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 5<<20))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
-	items, err := parser.ParseCatalog(format, body)
-	if err != nil {
+	format := r.URL.Query().Get("format")
+	mode := r.URL.Query().Get("mode")
+	raw := body
+	var preset *models.RulePreset
+	if req, ok := decodeImportRequest(body); ok {
+		if req.Format != "" {
+			format = req.Format
+		}
+		if req.Mode != "" {
+			mode = req.Mode
+		}
+		raw = []byte(*req.Raw)
+		preset = req.Preset
+	}
+	if format == "" {
+		format = "txt"
+	}
+	if err := preset.Validate(); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 
-	updated := h.store.SetCatalog(items, replace)
+	items, skipped, err := parser.ParseCatalogWithPreset(format, raw, preset)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	// Never let a bad paste wipe the list that is playing.
+	if len(items) == 0 {
+		writeJSON(w, http.StatusBadRequest, noItemsError(skipped))
+		return
+	}
+
+	updated := h.store.SetCatalog(items, mode != "append")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"imported": len(items),
+		"skipped":  skipped,
 		"total":    len(updated),
 		"items":    updated,
 	})
@@ -282,9 +400,10 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) SyncCatalogURL(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		URL    string `json:"url"`
-		Format string `json:"format"`
-		Mode   string `json:"mode"`
+		URL    string             `json:"url"`
+		Format string             `json:"format"`
+		Mode   string             `json:"mode"`
+		Preset *models.RulePreset `json:"preset"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL không hợp lệ"})
@@ -293,14 +412,24 @@ func (h *Handler) SyncCatalogURL(w http.ResponseWriter, r *http.Request) {
 	if req.Format == "" {
 		req.Format = "txt"
 	}
-	items, err := parser.FetchAndParseURL(req.URL, req.Format)
+	if err := req.Preset.Validate(); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	items, skipped, err := parser.FetchAndParseURLWithPreset(req.URL, req.Format, req.Preset)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	// A remote error page or a wrong format must not wipe the current list.
+	if len(items) == 0 {
+		writeJSON(w, http.StatusBadRequest, noItemsError(skipped))
 		return
 	}
 	updated := h.store.SetCatalog(items, req.Mode != "append")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"imported": len(items),
+		"skipped":  skipped,
 		"total":    len(updated),
 		"items":    updated,
 	})

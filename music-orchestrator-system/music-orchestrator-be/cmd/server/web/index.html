@@ -74,6 +74,13 @@
     .bad-text { color: var(--danger); }
     .check { display: flex; gap: 8px; align-items: flex-start; font-size: 0.86rem; color: var(--text); }
     .check input { width: auto; margin-top: 3px; }
+    .preset-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; align-items: end; }
+    @media (max-width: 1100px) { .preset-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 560px) { .preset-grid { grid-template-columns: 1fr; } }
+    .range { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+    .range input { width: 100%; min-width: 0; }
+    .field select { width: 100%; }
+    .section-title { font-size: 0.95rem; margin: 4px 0 12px; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -137,12 +144,46 @@
 
     <!-- TAB 2: CATALOG -->
     <div id="tab-catalog" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <h2>Bộ thông số Random chung (Preset)</h2>
+          <button class="btn secondary sm" type="button" onclick="resetPreset()">Về mặc định</button>
+        </div>
+        <div class="preset-grid">
+          <div class="field">
+            <label>Thời gian nghe ngắn (giây)</label>
+            <div class="range"><input id="pMinListen" type="number" min="1" value="45" /> – <input id="pMaxListen" type="number" min="1" value="80" /></div>
+          </div>
+          <div class="field">
+            <label>Số bài mỗi album</label>
+            <div class="range"><input id="pMinTracks" type="number" min="1" value="4" /> – <input id="pMaxTracks" type="number" min="1" value="6" /></div>
+          </div>
+          <div class="field">
+            <label>Nghỉ chuyển album (giây)</label>
+            <div class="range"><input id="pMinSwitch" type="number" min="1" value="8" /> – <input id="pMaxSwitch" type="number" min="1" value="25" /></div>
+          </div>
+          <div class="field">
+            <label>Xác suất nghe trọn (150–240s)</label>
+            <div class="range"><input id="pFullProb" type="number" min="0" max="100" value="15" /> %</div>
+          </div>
+          <div class="field">
+            <label>Khẩu lệnh Voice Control ("Tap Play")</label>
+            <select id="pVoice">
+              <option value="auto">Tự động theo nền tảng</option>
+              <option value="on">Bắt buộc Bật</option>
+              <option value="off">Tắt</option>
+            </select>
+          </div>
+        </div>
+        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong> chưa tự ghi thông số riêng. Dòng nào đã ghi cột riêng (ví dụ <code>|45|80|4-6</code>) thì giữ thông số của dòng đó. Preset được nhớ trên trình duyệt này.</div>
+      </div>
+
       <div class="form-grid">
         <div class="card">
           <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
           <div class="actions" style="margin-bottom:10px;">
             <select id="importFormat">
-              <option value="txt">TXT (platform|url|title|min|max|tracks|nghỉ|nghe trọn|voice)</option>
+              <option value="txt">TXT (mỗi dòng 1 URL, hoặc platform|url|title|…)</option>
               <option value="xml">XML</option>
               <option value="json">JSON</option>
             </select>
@@ -152,11 +193,16 @@
             </select>
             <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
           </div>
-          <textarea id="catalogTextarea">apple_music|https://music.apple.com/us/album/midnight-memories-deluxe/710688867|Midnight Memories|45|80|4-6|8-25|0.15|on
-amazon_music|https://music.amazon.com/albums/B08XYZ123|After Hours|50|75|3-5|10-30|0.2|on
-spotify|https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI|Future Nostalgia|60|90|4</textarea>
+          <textarea id="catalogTextarea" placeholder="Dán mỗi dòng 1 link album/playlist, không cần gõ platform|:
+https://music.apple.com/us/album/midnight-memories-deluxe/710688867
+https://music.amazon.com/albums/B08XYZ123
+https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
+https://music.youtube.com/playlist?list=PL...
+
+Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện tự động từ link. Dòng không phải link hợp lệ sẽ bị bỏ qua."></textarea>
           <div class="hint">
-            Cột: <code>platform|url|title|min_giây|max_giây|số_bài|nghỉ_giây|tỷ_lệ_nghe_trọn|voice</code>. Chỉ bắt buộc 2 cột đầu.<br>
+            <strong>Cách nhanh:</strong> mỗi dòng 1 link, thông số lấy theo Preset phía trên.<br>
+            <strong>Cách chi tiết</strong> (vẫn dùng được): <code>platform|url|title|min_giây|max_giây|số_bài|nghỉ_giây|tỷ_lệ_nghe_trọn|voice</code>. Chỉ bắt buộc cột url; để trống platform thì tự nhận diện từ link.<br>
             • <code>số_bài</code>: <code>4-6</code> = ngẫu nhiên 4–6 bài; <code>5</code> = 4–6 bài; <code>5-5</code> = đúng 5 bài.<br>
             • <code>nghỉ_giây</code>: nghỉ ngẫu nhiên trước khi mở album kế (mặc định <code>8-25</code>).<br>
             • <code>tỷ_lệ_nghe_trọn</code>: 0–1, xác suất một bài được nghe 150–240s thay vì min–max (mặc định 0.15, <code>0</code> = tắt).<br>
@@ -176,8 +222,13 @@ spotify|https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI|Future Nostalgia|6
               <option value="xml">Định dạng XML</option>
               <option value="json">Định dạng JSON</option>
             </select>
+            <select id="syncUrlMode">
+              <option value="replace">Ghi đè danh sách cũ</option>
+              <option value="append">Nối thêm vào cuối</option>
+            </select>
             <button class="btn" onclick="syncCatalogURL()">Tải & Đồng Bộ Ngay</button>
           </div>
+          <div class="hint">Muốn tự đồng bộ định kỳ (không cần bấm), cấu hình ở tab <strong>4. Tài khoản & Cài đặt</strong>.</div>
         </div>
       </div>
 
@@ -289,6 +340,43 @@ spotify|https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI|Future Nostalgia|6
                   <small style="color:var(--muted)">Mỗi iPhone tự chọn ngẫu nhiên album xuất phát khi bấm Start và chọn ngẫu nhiên album kế tiếp ở mỗi lượt chuyển (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.</small></span>
               </label>
             </div>
+            <div class="field">
+              <label class="check">
+                <input id="autoStartDevices" type="checkbox" />
+                <span>Tự động khởi chạy Auto ngay khi iPhone kết nối<br>
+                  <small style="color:var(--muted)">Không cần bấm Start: mỗi khi một iPhone kết nối WebSocket (kể cả sau khi server khởi động lại) và danh sách album không trống, máy đó tự chạy. Máy rớt mạng rồi kết nối lại thì tiếp tục phiên đang chạy. Lưu ý: bấm Stop một máy chỉ có tác dụng tới lần kết nối lại tiếp theo; muốn dừng hẳn, hãy tắt công tắc này.</small></span>
+              </label>
+            </div>
+
+            <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
+            <h3 class="section-title">Tự động đồng bộ danh sách từ URL</h3>
+            <div class="field">
+              <label>URL danh sách (.txt / .xml / .json)</label>
+              <input id="syncUrlSetting" type="url" placeholder="https://example.com/albums.txt" />
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Định dạng</label>
+                <select id="syncFormatSetting">
+                  <option value="txt">TXT</option>
+                  <option value="xml">XML</option>
+                  <option value="json">JSON</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Đồng bộ mỗi (phút, 0 = tắt, 5–1440)</label>
+                <input id="syncIntervalSetting" type="number" min="0" max="1440" value="0" />
+              </div>
+            </div>
+            <div class="field">
+              <label class="check">
+                <input id="syncUsePreset" type="checkbox" />
+                <span>Áp dụng Preset ở tab 2 khi đồng bộ tự động<br>
+                  <small id="syncPresetSummary" style="color:var(--muted)">Chưa lưu Preset: dùng thông số mặc định.</small></span>
+              </label>
+            </div>
+            <div class="hint">Mỗi lần đồng bộ luôn <strong>thay thế</strong> danh sách. Nếu nội dung không đổi thì bỏ qua; nếu tải lỗi hoặc không có album hợp lệ thì giữ nguyên danh sách cũ. Album đang phát vẫn còn trong danh sách mới thì phát tiếp, không bị cắt. Nhật ký chỉ ghi khi danh sách thay đổi hoặc khi có lỗi.</div>
+            <br>
             <button type="submit" class="btn success">Lưu Cấu Hình Hệ Thống</button>
           </form>
         </div>

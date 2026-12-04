@@ -46,6 +46,10 @@ type Hub struct {
 
 	ackMu      sync.Mutex
 	ackWaiters map[ackKey]chan struct{}
+
+	// OnDeviceConnected, when set (before serving), runs after a device's
+	// socket is registered. main wires it to the scheduler's auto start.
+	OnDeviceConnected func(deviceID string)
 }
 
 // clientMessage is what the iOS app sends up the socket. App v3 sent bare
@@ -145,6 +149,10 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	go client.writePump()
 	go client.readPump()
+
+	if h.OnDeviceConnected != nil {
+		go h.OnDeviceConnected(deviceID)
+	}
 }
 
 func (h *Hub) SendCommand(deviceID string, cmd models.CommandPayload) error {

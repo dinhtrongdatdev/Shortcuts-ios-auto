@@ -54,6 +54,14 @@ async function loadSettings() {
     document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
     document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
     document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
+    document.getElementById("autoStartDevices").checked = !!data.settings.auto_start_devices;
+    document.getElementById("syncUrlSetting").value = data.settings.sync_url || "";
+    document.getElementById("syncFormatSetting").value = data.settings.sync_format || "txt";
+    document.getElementById("syncIntervalSetting").value = data.settings.sync_interval_min || 0;
+    document.getElementById("syncUsePreset").checked = !!data.settings.sync_preset;
+    document.getElementById("syncPresetSummary").innerText = data.settings.sync_preset
+      ? "Preset đang lưu: " + presetSummary(data.settings.sync_preset)
+      : "Chưa lưu Preset: dùng thông số mặc định (45–80s, 4–6 bài, nghỉ 8–25s, nghe trọn 15%).";
   }
 }
 
@@ -118,17 +126,96 @@ async function loadCatalog() {
   `).join("");
 }
 
+// --- Shared random preset (tab 2) ---
+
+const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pMinSwitch", "pMaxSwitch", "pFullProb", "pVoice"];
+const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15, pVoice: "auto" };
+const PRESET_STORAGE_KEY = "mo_rule_preset";
+
+function restorePreset() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(PRESET_STORAGE_KEY) || "{}"); } catch (e) { saved = {}; }
+  PRESET_FIELDS.forEach(id => {
+    document.getElementById(id).value = saved[id] !== undefined ? saved[id] : PRESET_DEFAULTS[id];
+  });
+}
+
+function savePreset() {
+  const values = {};
+  PRESET_FIELDS.forEach(id => { values[id] = document.getElementById(id).value; });
+  localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(values));
+}
+
+function resetPreset() {
+  localStorage.removeItem(PRESET_STORAGE_KEY);
+  restorePreset();
+  showToast("Đã đưa Preset về mặc định");
+}
+
+// Reads the preset panel as the API's RulePreset, or returns null (after a
+// toast) when a range is invalid.
+function readPreset() {
+  const num = id => parseInt(document.getElementById(id).value, 10);
+  const ranges = [
+    ["Thời gian nghe ngắn", "pMinListen", "pMaxListen"],
+    ["Số bài mỗi album", "pMinTracks", "pMaxTracks"],
+    ["Nghỉ chuyển album", "pMinSwitch", "pMaxSwitch"],
+  ];
+  for (const [label, lo, hi] of ranges) {
+    if (isNaN(num(lo)) || isNaN(num(hi)) || num(lo) < 1 || num(hi) < 1) {
+      showToast(`Preset: ${label} phải là số từ 1 trở lên`);
+      return null;
+    }
+    if (num(lo) > num(hi)) {
+      showToast(`Preset: ${label}, giá trị đầu lớn hơn giá trị sau`);
+      return null;
+    }
+  }
+  const prob = num("pFullProb");
+  if (isNaN(prob) || prob < 0 || prob > 100) {
+    showToast("Preset: Xác suất nghe trọn phải từ 0 đến 100%");
+    return null;
+  }
+  const preset = {
+    min_listen_sec: num("pMinListen"), max_listen_sec: num("pMaxListen"),
+    min_tracks: num("pMinTracks"), max_tracks: num("pMaxTracks"),
+    switch_delay_min_sec: num("pMinSwitch"), switch_delay_max_sec: num("pMaxSwitch"),
+    full_listen_prob: prob / 100,
+  };
+  const voice = document.getElementById("pVoice").value;
+  if (voice !== "auto") preset.assistive_play = voice === "on";
+  return preset;
+}
+
+function presetSummary(p) {
+  const range = (a, b, unit) => (a === undefined && b === undefined) ? "mặc định" : `${a ?? "?"}–${b ?? "?"}${unit}`;
+  const voice = p.assistive_play === undefined ? "tự động" : (p.assistive_play ? "bật" : "tắt");
+  const full = p.full_listen_prob === undefined ? "mặc định" : `${Math.round(p.full_listen_prob * 100)}%`;
+  return `nghe ${range(p.min_listen_sec, p.max_listen_sec, "s")} • ${range(p.min_tracks, p.max_tracks, " bài")} • nghỉ ${range(p.switch_delay_min_sec, p.switch_delay_max_sec, "s")} • nghe trọn ${full} • Voice: ${voice}`;
+}
+
+function importResultText(data, verb) {
+  const skipped = data.skipped ? ` (bỏ qua ${data.skipped} dòng không hợp lệ)` : "";
+  return `${verb} ${data.imported} album${skipped}. Tổng: ${data.total}.`;
+}
+
 async function importCatalog() {
-  const format = document.getElementById("importFormat").value;
-  const mode = document.getElementById("importMode").value;
-  const body = document.getElementById("catalogTextarea").value;
-  const res = await apiFetch(`/api/v1/admin/catalog/import?format=${format}&mode=${mode}`, {
+  const preset = readPreset();
+  if (!preset) return;
+  const raw = document.getElementById("catalogTextarea").value;
+  if (!raw.trim()) return showToast("Hãy dán danh sách link trước");
+  const res = await apiFetch("/api/v1/admin/catalog/import", {
     method: "POST",
-    body
+    body: JSON.stringify({
+      format: document.getElementById("importFormat").value,
+      mode: document.getElementById("importMode").value,
+      raw,
+      preset
+    })
   });
   const data = await res.json();
   if (res.ok) {
-    showToast(`Đã nhập ${data.imported} album thành công!`);
+    showToast(importResultText(data, "Đã nhập"));
     loadCatalog();
   } else {
     showToast("Lỗi: " + (data.error || "Không thể nhập danh sách"));
@@ -137,15 +224,21 @@ async function importCatalog() {
 
 async function syncCatalogURL() {
   const url = document.getElementById("syncUrlInput").value.trim();
-  const format = document.getElementById("syncUrlFormat").value;
   if (!url) return showToast("Vui lòng nhập URL danh sách");
+  const preset = readPreset();
+  if (!preset) return;
   const res = await apiFetch("/api/v1/admin/catalog/sync-url", {
     method: "POST",
-    body: JSON.stringify({ url, format, mode: "replace" })
+    body: JSON.stringify({
+      url,
+      format: document.getElementById("syncUrlFormat").value,
+      mode: document.getElementById("syncUrlMode").value,
+      preset
+    })
   });
   const data = await res.json();
   if (res.ok) {
-    showToast(`Đã đồng bộ ${data.imported} album từ URL!`);
+    showToast(importResultText(data, "Đã đồng bộ"));
     loadCatalog();
   } else {
     showToast("Lỗi đồng bộ: " + (data.error || "Thất bại"));
@@ -240,6 +333,12 @@ document.getElementById("changePassForm").addEventListener("submit", async (e) =
 
 document.getElementById("settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
+  // The scheduled sync uses tab 2's preset only when asked to; null clears it.
+  let syncPreset = null;
+  if (document.getElementById("syncUsePreset").checked) {
+    syncPreset = readPreset();
+    if (!syncPreset) return;
+  }
   const res = await apiFetch("/api/v1/admin/settings", {
     method: "PUT",
     body: JSON.stringify({
@@ -247,10 +346,23 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
       quiet_end_hour: parseInt(document.getElementById("quietEnd").value, 10),
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
       voice_control_sleep: document.getElementById("voiceControlSleep").checked,
-      random_album_order: document.getElementById("randomAlbumOrder").checked
+      random_album_order: document.getElementById("randomAlbumOrder").checked,
+      auto_start_devices: document.getElementById("autoStartDevices").checked,
+      sync_url: document.getElementById("syncUrlSetting").value.trim(),
+      sync_format: document.getElementById("syncFormatSetting").value,
+      sync_interval_min: parseInt(document.getElementById("syncIntervalSetting").value, 10) || 0,
+      sync_preset: syncPreset
     })
   });
-  if (res.ok) showToast("Đã lưu cấu hình lịch nghỉ & polling!");
+  const data = await res.json();
+  if (res.ok) {
+    showToast("Đã lưu cấu hình hệ thống!");
+    // Leave the form so loadSettings refreshes it, including the preset summary.
+    document.activeElement.blur();
+    loadSettings();
+  } else {
+    showToast("Lỗi: " + (data.error || "Không lưu được cấu hình"));
+  }
 });
 
 function copyDeviceToken() {
@@ -315,6 +427,9 @@ function escapeHtml(str) {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   }[m]));
 }
+
+restorePreset();
+PRESET_FIELDS.forEach(id => document.getElementById(id).addEventListener("change", savePreset));
 
 setInterval(refreshAll, 5000);
 refreshAll();
