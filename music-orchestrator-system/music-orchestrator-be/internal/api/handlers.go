@@ -2,14 +2,17 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
+	"music-orchestrator-be/internal/alert"
 	"music-orchestrator-be/internal/auth"
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/parser"
@@ -128,12 +131,56 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		VoiceControlSleep *bool `json:"voice_control_sleep"`
 		RandomAlbumOrder  *bool `json:"random_album_order"`
 		AutoStartDevices  *bool `json:"auto_start_devices"`
+		// Network alerts to a webhook (n8n → Zalo).
+		AlertEnabled         *bool   `json:"alert_enabled"`
+		AlertWebhookURL      *string `json:"alert_webhook_url"`
+		AlertOfflineAfterSec *int    `json:"alert_offline_after_sec"`
+		AlertOnRecovery      *bool   `json:"alert_on_recovery"`
+		AlertWebhookSecret   *string `json:"alert_webhook_secret"`
+		AlertZaloGroupID     *string `json:"alert_zalo_group_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+
+	// Validate the alert fields against the saved values before changing
+	// anything, so a bad request leaves the settings as they were.
+	current := h.store.GetSettings()
+	alertURL, alertEnabled := current.AlertWebhookURL, current.AlertEnabled
+	if req.AlertWebhookURL != nil {
+		alertURL = strings.TrimSpace(*req.AlertWebhookURL)
+		if alertURL != "" && !validWebhookURL(alertURL) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL webhook phải bắt đầu bằng http:// hoặc https://"})
+			return
+		}
+	}
+	if req.AlertEnabled != nil {
+		alertEnabled = *req.AlertEnabled
+	}
+	if alertEnabled && alertURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cần nhập URL webhook (n8n) để bật cảnh báo"})
+		return
+	}
+	if req.AlertOfflineAfterSec != nil && (*req.AlertOfflineAfterSec < 30 || *req.AlertOfflineAfterSec > 3600) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Thời gian chờ trước khi báo: từ 30 đến 3600 giây"})
+		return
+	}
+
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
+		st.AlertWebhookURL, st.AlertEnabled = alertURL, alertEnabled
+		if req.AlertOfflineAfterSec != nil {
+			st.AlertOfflineAfterSec = *req.AlertOfflineAfterSec
+		}
+		if req.AlertOnRecovery != nil {
+			st.AlertOnRecovery = *req.AlertOnRecovery
+		}
+		if req.AlertWebhookSecret != nil {
+			st.AlertWebhookSecret = strings.TrimSpace(*req.AlertWebhookSecret)
+		}
+		if req.AlertZaloGroupID != nil {
+			st.AlertZaloGroupID = strings.TrimSpace(*req.AlertZaloGroupID)
+		}
 		if req.QuietStartHour != nil && *req.QuietStartHour >= 0 && *req.QuietStartHour <= 23 {
 			st.QuietStartHour = *req.QuietStartHour
 		}
@@ -154,6 +201,51 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func validWebhookURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+}
+
+// TestAlert sends a test message to the alert webhook, so the n8n/Zalo side
+// can be checked before relying on it. The body may carry form values not
+// saved yet (webhook_url, secret, zalo_group_id); what it leaves out comes
+// from the saved settings.
+func (h *Handler) TestAlert(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		WebhookURL  string  `json:"webhook_url"`
+		Secret      *string `json:"secret"`
+		ZaloGroupID *string `json:"zalo_group_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	target := alert.TargetFromSettings(h.store.GetSettings())
+	if u := strings.TrimSpace(req.WebhookURL); u != "" {
+		target.URL = u
+	}
+	if req.Secret != nil {
+		target.Secret = strings.TrimSpace(*req.Secret)
+	}
+	if req.ZaloGroupID != nil {
+		target.GroupID = strings.TrimSpace(*req.ZaloGroupID)
+	}
+	if !validWebhookURL(target.URL) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chưa có URL webhook hợp lệ (http:// hoặc https://)"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := alert.Post(ctx, target, alert.TestPayload(time.Now())); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Gửi thử thất bại: " + err.Error()})
+		return
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:      fmt.Sprintf("alert_%d", time.Now().UnixNano()),
+		Action:  "ALERT_TEST",
+		Status:  "OK",
+		Message: "Đã gửi tin nhắn thử tới webhook cảnh báo",
+	})
+	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
 }
 
 // --- Device & Scheduler Endpoints ---

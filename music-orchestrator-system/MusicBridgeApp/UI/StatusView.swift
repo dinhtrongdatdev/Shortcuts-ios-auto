@@ -8,6 +8,7 @@ struct StatusView: View {
     @StateObject private var localServer: LocalHttpServer
     @StateObject private var wsManager: WebSocketManager
     @StateObject private var watchdog = ShortcutWatchdog()
+    @StateObject private var networkAlert = NetworkAlert()
     @Environment(\.scenePhase) private var scenePhase
 
     @AppStorage("backend_url") private var backendURL = "http://192.168.1.100:8090"
@@ -50,6 +51,14 @@ struct StatusView: View {
     var body: some View {
         NavigationView {
             Form {
+                if let since = networkAlert.downSince {
+                    Section {
+                        NetworkAlertBanner(since: since, error: wsManager.lastError)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                }
+
                 Section(footer: Text("Bắt buộc thiết lập cả Apple Shortcuts: app chạy nền không tự mở được ứng dụng nhạc. Trong hướng dẫn có nút sao chép URL, tên phím tắt và các khoá cần gõ.")) {
                     NavigationLink(destination: SetupGuideView(shortcutName: shortcutName,
                                                                backendURL: backendURL,
@@ -140,6 +149,7 @@ struct StatusView: View {
                         localServer.start()
                         wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
                         watchdog.start(server: localServer)
+                        networkAlert.start(socket: wsManager)
                     }
                     .foregroundColor(.blue)
 
@@ -152,6 +162,7 @@ struct StatusView: View {
 
                     Button("Dừng toàn bộ dịch vụ", role: .destructive) {
                         watchdog.stop()
+                        networkAlert.stop()
                         wsManager.disconnect()
                         localServer.stop()
                         keepAlive.stop()
@@ -165,6 +176,7 @@ struct StatusView: View {
             // relaunches a stalled runner right away.
             if phase == .active {
                 watchdog.check()
+                networkAlert.check()
             }
         }
     }

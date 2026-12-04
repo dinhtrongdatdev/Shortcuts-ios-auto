@@ -67,3 +67,44 @@ Album nhập từ bản v3 được tự điền giá trị mặc định khi se
 - **Tự khởi chạy khi iPhone kết nối:** bật công tắc *Tự động khởi chạy Auto*. Máy rớt mạng rồi kết nối lại thì tiếp tục phiên đang chạy.
 
 App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu cũ (chỉ đếm giờ, không có ACK). Hướng dẫn dựng lại phím tắt: `shortcuts/SHORTCUT_SETUP_GUIDE.md`.
+
+## 6. Cảnh báo mạng iPhone về nhóm Zalo (qua n8n)
+
+**Trên server:**
+- Server nhận ra một iPhone mất kết nối khi WebSocket bị ngắt. Nếu mạng chết lặng lẽ (không đóng kết nối), mất tối đa khoảng 60 giây (thời gian chờ ping).
+- Nếu máy vẫn chưa kết nối lại sau **N giây** (mặc định 90, chỉnh được 30–3600), server **POST** một gói JSON tới webhook n8n.
+- Tuỳ chọn gửi thêm một tin khi máy kết nối lại.
+- Mỗi lần mất kết nối chỉ báo một lần. Tin được gửi tuần tự, có thử lại một lần nếu lỗi. Kết quả ghi `ALERT_SENT` hoặc `ALERT_FAILED` vào Nhật ký.
+- Máy đã mất kết nối từ trước khi server khởi động sẽ không bị báo lại.
+
+**Trên iPhone:** nếu app không kết nối được tới server quá 20 giây, màn hình chính hiện **dải đỏ nhấp nháy "Mất kết nối máy chủ"** và gửi thông báo. Thông báo được nhắc lại mỗi 10 phút; khi kết nối lại thì có thông báo "Đã kết nối lại máy chủ".
+
+**Workflow n8n** (dựng một lần), gồm 3 node:
+1. **Webhook**: HTTP Method `POST`, Path `musicbridge-alert`, Respond *Immediately*.
+2. **Check Secret** (node If): `{{ $json.headers['x-webhook-secret'] }}` *is equal to* `<secret>`. Request không có đúng secret sẽ dừng ở đây.
+3. **Send Zalo** (HTTP Request): `POST` tới cổng Zalo nội bộ (`/api/send`), body JSON:
+   ```
+   { "threadId": "{{ $json.body.zalo_group_id }}", "message": {{ JSON.stringify($json.body.text || '') }}, "type": 1 }
+   ```
+   Không đặt nhóm mặc định, để cảnh báo không bao giờ lọt vào nhóm khác.
+
+Sau đó **Publish** workflow và copy **Production URL** của node Webhook (dạng `https://<n8n>/webhook/musicbridge-alert`, không phải URL `webhook-test`).
+
+**Trên Dashboard**, tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo mạng iPhone về Zalo*:
+1. Nhập **URL webhook**, **Secret** (trùng với node Check Secret) và **ID nhóm Zalo**.
+2. Bật cảnh báo, bấm **Lưu Cấu Hình Hệ Thống**.
+3. Bấm **Gửi thử tin nhắn về Zalo** để kiểm tra.
+
+Đổi nhóm nhận cảnh báo chỉ cần sửa ID nhóm trên Dashboard, không phải sửa n8n.
+
+Gói JSON server gửi:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `event` | `device_offline`, `device_online` hoặc `test` |
+| `text` | Câu cảnh báo tiếng Việt viết sẵn, chuyển thẳng vào Zalo |
+| `device_id`, `device_name`, `remote_ip` | Máy nào, IP cuối cùng server thấy |
+| `offline_since`, `offline_seconds` | Mất kết nối từ lúc nào, bao lâu |
+| `zalo_group_id` | ID nhóm Zalo đặt trên Dashboard; workflow dùng làm `threadId` |
+| Header `X-Webhook-Secret` | Secret đặt trên Dashboard; node Check Secret so khớp |
+| `time` | Thời điểm gửi (RFC 3339) |

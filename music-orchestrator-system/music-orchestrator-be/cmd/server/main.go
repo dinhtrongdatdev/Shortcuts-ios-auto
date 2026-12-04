@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"log"
 	"net/http"
 
+	"music-orchestrator-be/internal/alert"
 	"music-orchestrator-be/internal/api"
 	"music-orchestrator-be/internal/auth"
 	"music-orchestrator-be/internal/config"
@@ -31,6 +33,9 @@ func main() {
 	// Auto-pilot: start a device's worker when it connects (if enabled in
 	// settings).
 	hub.OnDeviceConnected = engine.AutoStartOnConnect
+	// Network alerts: report phones that stay disconnected to the webhook
+	// set on the dashboard (n8n → Zalo group).
+	go alert.NewMonitor(st).Run(context.Background())
 	h := api.NewHandler(st, authMgr, hub, engine)
 
 	subFS, err := fs.Sub(webAssets, "web")
@@ -56,6 +61,7 @@ func main() {
 
 	mux.HandleFunc("GET /api/v1/admin/settings", authMgr.RequireAdminAPI(h.GetAdminProfileAndSettings))
 	mux.HandleFunc("PUT /api/v1/admin/settings", authMgr.RequireAdminAPI(h.UpdateSettings))
+	mux.HandleFunc("POST /api/v1/admin/alert/test", authMgr.RequireAdminAPI(h.TestAlert))
 
 	mux.HandleFunc("GET /api/v1/admin/devices", authMgr.RequireAdminAPI(h.ListDevices))
 	mux.HandleFunc("DELETE /api/v1/admin/devices/{id}", authMgr.RequireAdminAPI(h.DeleteDevice))

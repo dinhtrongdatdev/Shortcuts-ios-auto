@@ -50,7 +50,22 @@ type SystemSettings struct {
 	// AutoStartDevices starts a device's worker as soon as it connects,
 	// without pressing Start on the dashboard.
 	AutoStartDevices bool `json:"auto_start_devices"`
+	// Network alerts: POST to AlertWebhookURL (e.g. an n8n workflow that
+	// forwards to a Zalo group) when a device stays disconnected longer than
+	// AlertOfflineAfterSec, and optionally again when it comes back.
+	AlertEnabled         bool   `json:"alert_enabled"`
+	AlertWebhookURL      string `json:"alert_webhook_url"`
+	AlertOfflineAfterSec int    `json:"alert_offline_after_sec"`
+	AlertOnRecovery      bool   `json:"alert_on_recovery"`
+	// Sent as the X-Webhook-Secret header; the n8n workflow drops calls
+	// without it.
+	AlertWebhookSecret string `json:"alert_webhook_secret"`
+	// Zalo group (thread) the n8n workflow posts to, sent as zalo_group_id.
+	AlertZaloGroupID string `json:"alert_zalo_group_id"`
 }
+
+// DefaultAlertOfflineAfterSec applies when AlertOfflineAfterSec is unset.
+const DefaultAlertOfflineAfterSec = 90
 
 // Default values applied by PlaybackRule.Normalize.
 const (
@@ -217,6 +232,8 @@ type Device struct {
 	LastAckAction      string    `json:"last_ack_action"`
 	LastAckAt          time.Time `json:"last_ack_at"`
 	LastShortcutPollAt time.Time `json:"last_shortcut_poll_at"`
+	// When the WebSocket last dropped; zero while connected.
+	OfflineSince time.Time `json:"offline_since"`
 }
 
 type TelemetryLog struct {

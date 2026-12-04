@@ -112,6 +112,7 @@ Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở ta
 | Dashboard hiện *Shortcuts: chưa chạy* / *đã dừng?* | Bấm nút 2 trong app, hoặc mở app để Automation A chạy phím tắt. |
 | Có `NO_ACK` trong Nhật ký | Phím tắt không lấy lệnh kịp. Kiểm tra phím tắt còn chạy và đã được cấp quyền *Luôn cho phép* (bước 2). |
 | Có `ASSISTIVE_SKIPPED` trong Nhật ký | Âm thanh đang ra tai nghe hoặc Bluetooth. Chuyển về loa ngoài (bước 4). |
+| Dải đỏ nhấp nháy *"Mất kết nối máy chủ"* trong app | iPhone không tới được server quá 20 giây. Kiểm tra Wi-Fi/4G, Backend URL, và server còn chạy. App tự thử kết nối lại; khi được, dải đỏ biến mất và có thông báo "Đã kết nối lại máy chủ". |
 
 ## Kiểm thử nghiệm thu (v4.1)
 

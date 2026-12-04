@@ -224,8 +224,15 @@ func (s *Store) SetDeviceOnline(id string, online bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if dev, ok := s.data.Devices[id]; ok {
+		now := time.Now()
+		if online {
+			dev.OfflineSince = time.Time{}
+		} else if dev.Online || dev.OfflineSince.IsZero() {
+			// Keep the first drop time if it was already offline.
+			dev.OfflineSince = now
+		}
 		dev.Online = online
-		dev.LastSeen = time.Now()
+		dev.LastSeen = now
 		if !online {
 			dev.WorkerRunning = false
 			dev.CurrentState = "Offline"

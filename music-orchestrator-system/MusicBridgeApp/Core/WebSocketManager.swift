@@ -8,6 +8,11 @@ final class WebSocketManager: ObservableObject {
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
+    /// True between "1. Khởi chạy Bridge" and "Dừng" (main thread).
+    @Published private(set) var wantsConnection = false
+    /// When the backend became unreachable while a connection was wanted;
+    /// nil while connected (main thread).
+    @Published private(set) var disconnectedSince: Date?
 
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
@@ -36,6 +41,12 @@ final class WebSocketManager: ObservableObject {
     func connect(serverURL: String, token: String, deviceID: String) {
         let name = UIDevice.current.name
         let os = UIDevice.current.systemVersion
+        DispatchQueue.main.async {
+            self.wantsConnection = true
+            if !self.isConnected && self.disconnectedSince == nil {
+                self.disconnectedSince = Date()
+            }
+        }
         queue.async {
             self.serverBaseURL = serverURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
             self.deviceToken = token
@@ -49,6 +60,12 @@ final class WebSocketManager: ObservableObject {
     }
 
     func disconnect() {
+        // Queued before publish() below, so a deliberate stop never counts
+        // as a lost connection.
+        DispatchQueue.main.async {
+            self.wantsConnection = false
+            self.disconnectedSince = nil
+        }
         queue.async {
             self.shouldReconnect = false
             self.generation += 1
@@ -230,6 +247,11 @@ final class WebSocketManager: ObservableObject {
         DispatchQueue.main.async {
             self.isConnected = connected
             self.lastError = error
+            if connected {
+                self.disconnectedSince = nil
+            } else if self.wantsConnection && self.disconnectedSince == nil {
+                self.disconnectedSince = Date()
+            }
         }
     }
 }

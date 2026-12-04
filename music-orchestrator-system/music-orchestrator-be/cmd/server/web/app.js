@@ -55,6 +55,12 @@ async function loadSettings() {
     document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
     document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
     document.getElementById("autoStartDevices").checked = !!data.settings.auto_start_devices;
+    document.getElementById("alertEnabled").checked = !!data.settings.alert_enabled;
+    document.getElementById("alertWebhookUrl").value = data.settings.alert_webhook_url || "";
+    document.getElementById("alertOfflineAfter").value = data.settings.alert_offline_after_sec || 90;
+    document.getElementById("alertOnRecovery").checked = !!data.settings.alert_on_recovery;
+    document.getElementById("alertWebhookSecret").value = data.settings.alert_webhook_secret || "";
+    document.getElementById("alertZaloGroupId").value = data.settings.alert_zalo_group_id || "";
   }
 }
 
@@ -79,7 +85,7 @@ async function loadDevices() {
         <strong>${escapeHtml(d.name || d.id)}</strong><br>
         <small style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
       </td>
-      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span></td>
+      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${offlineForHtml(d)}</td>
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
@@ -327,7 +333,13 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
       voice_control_sleep: document.getElementById("voiceControlSleep").checked,
       random_album_order: document.getElementById("randomAlbumOrder").checked,
-      auto_start_devices: document.getElementById("autoStartDevices").checked
+      auto_start_devices: document.getElementById("autoStartDevices").checked,
+      alert_enabled: document.getElementById("alertEnabled").checked,
+      alert_webhook_url: document.getElementById("alertWebhookUrl").value.trim(),
+      alert_offline_after_sec: parseInt(document.getElementById("alertOfflineAfter").value, 10) || 90,
+      alert_on_recovery: document.getElementById("alertOnRecovery").checked,
+      alert_webhook_secret: document.getElementById("alertWebhookSecret").value.trim(),
+      alert_zalo_group_id: document.getElementById("alertZaloGroupId").value.trim()
     })
   });
   const data = await res.json();
@@ -340,6 +352,33 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
     showToast("Lỗi: " + (data.error || "Không lưu được cấu hình"));
   }
 });
+
+// How long an offline device has been disconnected (from offline_since).
+function offlineForHtml(d) {
+  if (d.online) return "";
+  const sec = secondsAgo(d.offline_since);
+  return sec === null ? "" : `<span class="sub bad-text">Mất kết nối ${fmtAgo(sec)}</span>`;
+}
+
+// Sends a test message through the webhook in the form (saved or not), so
+// the n8n → Zalo side can be checked before relying on it.
+async function testAlert() {
+  const webhook_url = document.getElementById("alertWebhookUrl").value.trim();
+  if (!webhook_url) return showToast("Hãy nhập URL webhook n8n trước");
+  const zalo_group_id = document.getElementById("alertZaloGroupId").value.trim();
+  if (!zalo_group_id) return showToast("Hãy nhập ID nhóm Zalo trước");
+  const res = await apiFetch("/api/v1/admin/alert/test", {
+    method: "POST",
+    body: JSON.stringify({
+      webhook_url,
+      secret: document.getElementById("alertWebhookSecret").value.trim(),
+      zalo_group_id
+    })
+  });
+  const data = await res.json();
+  if (res.ok) showToast("Đã gửi tin nhắn thử. Kiểm tra nhóm Zalo.");
+  else showToast("Lỗi: " + (data.error || "Không gửi được"));
+}
 
 function copyDeviceToken() {
   const input = document.getElementById("deviceTokenDisplay");
