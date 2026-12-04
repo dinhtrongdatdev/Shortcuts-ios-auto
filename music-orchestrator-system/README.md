@@ -9,7 +9,7 @@ go run ./cmd/server
 ```
 - Truy cập giao diện quản trị: `http://localhost:8090/admin`
 - Tài khoản mặc định: `admin` / `admin123` (Hệ thống sẽ nhắc đổi mật khẩu ngay sau lần đăng nhập đầu tiên).
-- Vào tab **4. Tài khoản & Cài đặt** để lấy `Device API Token` (mặc định: `dev-token-2026-change-me`) nhập vào App Swift trên iPhone.
+- `Device API Token` cố định là `dev-token-2026-change-me` (dùng nội bộ, không đổi trên Dashboard). Nhập token này vào App Swift trên mọi iPhone; tab **4. Tài khoản & Cài đặt** có nút Copy. Muốn dùng token khác thì đặt biến môi trường `DEVICE_API_TOKEN` khi chạy server.
 - Dữ liệu lưu ở `DATA_FILE` (mặc định `data/state.json`, tính theo thư mục đang chạy lệnh). Khi deploy nên đặt đường dẫn tuyệt đối.
 
 ## 2. Triển khai Production (Linux Binary / Docker / Caddy SSL)

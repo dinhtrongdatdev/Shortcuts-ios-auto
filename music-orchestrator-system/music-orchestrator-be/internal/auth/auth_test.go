@@ -59,10 +59,4 @@ func TestAuthLifecycle(t *testing.T) {
 	if _, err := mgr.Login("admin", "newsecurepass99"); err != nil {
 		t.Fatalf("new password should work: %v", err)
 	}
-
-	// 5. Rotate device token
-	rotTok, err := mgr.RotateDeviceToken()
-	if err != nil || rotTok == "init-dev-token" {
-		t.Fatalf("expected rotated token, got %s (err=%v)", rotTok, err)
-	}
 }

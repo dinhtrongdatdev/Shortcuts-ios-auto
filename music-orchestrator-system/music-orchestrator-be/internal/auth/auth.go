@@ -135,18 +135,6 @@ func (m *Manager) ChangePassword(oldPass, newPass string) (models.Session, error
 	return sess, nil
 }
 
-func (m *Manager) RotateDeviceToken() (string, error) {
-	tok, err := generateRandomHex(24)
-	if err != nil {
-		return "", err
-	}
-	newToken := "mo_dev_" + tok
-	m.store.UpdateSettings(func(st *models.SystemSettings) {
-		st.DeviceAPIToken = newToken
-	})
-	return newToken, nil
-}
-
 func (m *Manager) SetSessionCookie(w http.ResponseWriter, r *http.Request, sess models.Session) {
 	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	http.SetCookie(w, &http.Cookie{

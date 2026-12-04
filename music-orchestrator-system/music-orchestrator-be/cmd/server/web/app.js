@@ -394,15 +394,6 @@ function copyDeviceToken() {
   showToast("Đã copy Device API Token!");
 }
 
-async function rotateDeviceToken() {
-  if (!confirm("Tạo token mới sẽ ngắt kết nối các iPhone dùng token cũ. Tiếp tục?")) return;
-  const res = await apiFetch("/api/v1/auth/rotate-device-token", { method: "POST" });
-  if (res.ok) {
-    showToast("Đã cấp mới Device API Token!");
-    loadSettings();
-  }
-}
-
 async function logout() {
   await fetch("/api/v1/auth/logout", { method: "POST" });
   window.location.href = "/admin/login";

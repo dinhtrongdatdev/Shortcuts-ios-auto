@@ -71,7 +71,6 @@ func main() {
 	// Admin Protected APIs (Protected by Admin Session Cookie)
 	mux.HandleFunc("POST /api/v1/auth/logout", authMgr.RequireAdminAPI(h.Logout))
 	mux.HandleFunc("POST /api/v1/auth/change-password", authMgr.RequireAdminAPI(h.ChangePassword))
-	mux.HandleFunc("POST /api/v1/auth/rotate-device-token", authMgr.RequireAdminAPI(h.RotateDeviceToken))
 
 	mux.HandleFunc("GET /api/v1/admin/settings", authMgr.RequireAdminAPI(h.GetAdminProfileAndSettings))
 	mux.HandleFunc("PUT /api/v1/admin/settings", authMgr.RequireAdminAPI(h.UpdateSettings))

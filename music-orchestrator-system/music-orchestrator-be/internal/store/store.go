@@ -145,9 +145,9 @@ func (s *Store) load(cfg *config.Config) error {
 			PasswordUpdatedAt: time.Now(),
 		}
 	}
-	if s.data.Settings.DeviceAPIToken == "" {
-		s.data.Settings.DeviceAPIToken = cfg.DefaultDeviceTok
-	}
+	// The device token is fixed (internal use): always the configured one,
+	// even if an older version saved a rotated token in state.json.
+	s.data.Settings.DeviceAPIToken = cfg.DefaultDeviceTok
 
 	for _, d := range s.data.Devices {
 		d.Online = false

@@ -51,6 +51,30 @@ func TestBatchedSavesAreFlushedOnClose(t *testing.T) {
 	}
 }
 
+// The device token is fixed: a token rotated by an older version and saved
+// in state.json is replaced by the configured one on start.
+func TestDeviceTokenIsAlwaysTheConfiguredOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	cfg := &config.Config{DefaultDeviceTok: "dev-token-2026-change-me", DefaultAdminUser: "admin", DefaultAdminPass: "admin123", DataFile: path}
+	st, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.UpdateSettings(func(s *models.SystemSettings) { s.DeviceAPIToken = "mo_dev_rotated" })
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	if got := again.GetSettings().DeviceAPIToken; got != "dev-token-2026-change-me" {
+		t.Fatalf("device token after restart = %q, want the configured one", got)
+	}
+}
+
 func newRandomStore(t *testing.T, random bool) *store.Store {
 	t.Helper()
 	st, err := store.New(&config.Config{

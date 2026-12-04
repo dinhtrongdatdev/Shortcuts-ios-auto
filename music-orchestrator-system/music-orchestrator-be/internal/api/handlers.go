@@ -99,15 +99,6 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": true})
 }
 
-func (h *Handler) RotateDeviceToken(w http.ResponseWriter, r *http.Request) {
-	tok, err := h.authMgr.RotateDeviceToken()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"device_api_token": tok})
-}
-
 func (h *Handler) GetAdminProfileAndSettings(w http.ResponseWriter, r *http.Request) {
 	adm := h.store.GetAdmin()
 	st := h.store.GetSettings()
