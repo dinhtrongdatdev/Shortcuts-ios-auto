@@ -1,0 +1,25 @@
+name: MusicBridgeApp
+options:
+  bundleIdPrefix: com.musicbridge
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MusicBridgeApp:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Core
+      - Models
+      - UI
+      - path: Resources
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.musicbridge.MusicBridgeApp
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Resources/Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic

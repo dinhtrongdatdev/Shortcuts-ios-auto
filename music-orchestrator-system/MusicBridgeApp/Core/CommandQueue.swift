@@ -39,13 +39,17 @@ final class CommandQueue: ObservableObject {
     }
 
     func dequeueOrWait() -> ActionPayload {
+        dequeueIfAvailable() ?? ActionPayload.waitDefault(pollSec: pollSec)
+    }
+
+    /// The next queued command, or nil when there is none.
+    func dequeueIfAvailable() -> ActionPayload? {
         lock.lock()
-        let item: ActionPayload
-        if queue.isEmpty {
-            item = ActionPayload.waitDefault(pollSec: currentPollSec)
-        } else {
-            item = queue.removeFirst()
+        guard !queue.isEmpty else {
+            lock.unlock()
+            return nil
         }
+        let item = queue.removeFirst()
         let count = queue.count
         lock.unlock()
 

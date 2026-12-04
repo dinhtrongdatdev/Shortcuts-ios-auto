@@ -190,51 +190,121 @@ final class LocalHttpServer: ObservableObject {
         let parts = firstLine.split(separator: " ")
         let target = parts.count >= 2 ? String(parts[1]) : ""
 
-        let responseBody: String
         if target.hasPrefix("/next-action") {
-            responseBody = nextActionResponse(target: target)
+            respond(nextActionResponse(target: target), contentType: "application/json", on: connection)
+        } else if target.hasPrefix("/next") {
+            handleNextText(target: target, on: connection)
         } else {
-            responseBody = #"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#
+            respond(#"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#, contentType: "application/json", on: connection)
         }
+    }
 
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.utf8.count)\r\nConnection: close\r\n\r\n"
-        let fullResponse = header + responseBody
-
-        connection.send(content: fullResponse.data(using: .utf8), completion: .contentProcessed { _ in
+    private func respond(_ body: String, contentType: String, on connection: NWConnection) {
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType); charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((header + body).utf8), completion: .contentProcessed { _ in
             connection.cancel()
         })
+    }
+
+    // MARK: - /next (plain text, for the short Shortcuts runner)
+
+    /// Answers one line of plain text so the shortcut needs no dictionary
+    /// steps: the album link itself for open_url, otherwise the action word
+    /// (play_pause, next, exit, ...). With nothing queued the request is held
+    /// open for up to one poll interval and a command that arrives meanwhile
+    /// is answered at once; then "wait" is returned and the shortcut simply
+    /// calls again, so it needs no Wait action of its own.
+    private func handleNextText(target: String, on connection: NWConnection) {
+        let rid = runnerID(in: target)
+        if let rid = rid, !claimRunner(rid) {
+            respond("exit", contentType: "text/plain", on: connection)
+            return
+        }
+        notePoll()
+        let deadline = Date().addingTimeInterval(TimeInterval(commandQueue.pollSec))
+        holdForCommand(rid: rid, until: deadline, on: connection)
+    }
+
+    private func holdForCommand(rid: String?, until deadline: Date, on connection: NWConnection) {
+        switch connection.state {
+        case .cancelled, .failed:
+            // Shortcuts gave up on this request: leave the queue untouched.
+            return
+        default:
+            break
+        }
+        if let rid = rid, !isActiveRunner(rid) {
+            respond("exit", contentType: "text/plain", on: connection)
+            return
+        }
+        if let command = commandQueue.dequeueIfAvailable() {
+            dispatch(command)
+            respond(Self.textLine(for: command), contentType: "text/plain", on: connection)
+            return
+        }
+        if Date() >= deadline {
+            respond("wait", contentType: "text/plain", on: connection)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.holdForCommand(rid: rid, until: deadline, on: connection)
+        }
+    }
+
+    private static func textLine(for command: ActionPayload) -> String {
+        if command.action == "open_url" {
+            return command.url ?? "wait"
+        }
+        return command.action
+    }
+
+    private func runnerID(in target: String) -> String? {
+        guard let rid = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "rid" })?.value,
+              !rid.isEmpty else { return nil }
+        return rid
+    }
+
+    private func notePoll() {
+        let now = Date()
+        DispatchQueue.main.async { self.lastPollAt = now }
+        onPoll?()
+    }
+
+    /// Reports a real command and starts the Voice Control "Tap Play" when asked.
+    private func dispatch(_ command: ActionPayload) {
+        onDispatch?(command)
+        if command.action == "open_url",
+           command.triggerAssistivePlay == true,
+           let phrase = command.assistivePhrase, !phrase.isEmpty {
+            speechTrigger.trigger(
+                phrase: phrase,
+                delaySeconds: command.assistiveDelaySec ?? 4.5,
+                sleepAfter: command.voiceControlSleep == true
+            ) { [weak self] outcome in
+                self?.onAssistiveResult?(command, outcome)
+            }
+        }
     }
 
     private func nextActionResponse(target: String) -> String {
         // Shortcuts v4 sends a random runner id (?rid=...) so that only one
         // copy of the loop consumes commands. Older shortcuts send none and
         // are served as before.
-        let runnerID = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "rid" })?.value
-        if let rid = runnerID, !rid.isEmpty, !claimRunner(rid) {
+        if let rid = runnerID(in: target), !claimRunner(rid) {
             return encode(ActionPayload.exitDuplicateRunner())
         }
-
-        let now = Date()
-        DispatchQueue.main.async { self.lastPollAt = now }
-        onPoll?()
-
+        notePoll()
         let nextCmd = commandQueue.dequeueOrWait()
         if nextCmd.action != "wait" {
-            onDispatch?(nextCmd)
-        }
-
-        if nextCmd.action == "open_url",
-           nextCmd.triggerAssistivePlay == true,
-           let phrase = nextCmd.assistivePhrase, !phrase.isEmpty {
-            speechTrigger.trigger(
-                phrase: phrase,
-                delaySeconds: nextCmd.assistiveDelaySec ?? 4.5,
-                sleepAfter: nextCmd.voiceControlSleep == true
-            ) { [weak self] outcome in
-                self?.onAssistiveResult?(nextCmd, outcome)
-            }
+            dispatch(nextCmd)
         }
         return encode(nextCmd)
+    }
+
+    private func isActiveRunner(_ rid: String) -> Bool {
+        runnerLock.lock()
+        defer { runnerLock.unlock() }
+        return rid == activeRunnerID
     }
 
     /// Returns true when `rid` may consume commands.

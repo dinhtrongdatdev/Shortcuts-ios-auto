@@ -11,11 +11,15 @@ struct StatusView: View {
     @StateObject private var networkAlert = NetworkAlert()
     @Environment(\.scenePhase) private var scenePhase
 
-    @AppStorage("backend_url") private var backendURL = "http://192.168.1.100:8090"
-    @AppStorage("device_api_token") private var deviceToken = "dev-token-2026-change-me"
+    /// Fixed internal backend: the app is only used inside our own setup,
+    /// so the address and token are built in instead of typed on the phone.
+    private let backendURL = BackendConfig.url
+    private let deviceToken = BackendConfig.token
     @AppStorage("device_id") private var deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "iphone-01"
     @AppStorage(ShortcutWatchdog.shortcutNameKey) private var shortcutName = ShortcutWatchdog.defaultShortcutName
     @AppStorage(ShortcutWatchdog.autoRelaunchKey) private var autoRelaunch = true
+    @State private var checking = false
+    @State private var checkResult: (ok: Bool, message: String)?
 
     init() {
         let queue = CommandQueue()
@@ -59,24 +63,47 @@ struct StatusView: View {
                     }
                 }
 
+                Section(header: Text("Điều khiển"),
+                        footer: Text("Khi bật tự chạy lại, app mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
+                    VStack(spacing: 10) {
+                        connectButton
+                        Button {
+                            watchdog.launchShortcut()
+                        } label: {
+                            ButtonLabel(title: "Mở Shortcuts", systemImage: "arrow.up.forward.app")
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.purple)
+                    }
+                    .controlSize(.large)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+
+                    if let check = checkResult {
+                        Label(check.message, systemImage: check.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundColor(check.ok ? .green : .orange)
+                    }
+
+                    Toggle("Tự chạy lại phím tắt khi bị dừng", isOn: $autoRelaunch)
+
+                    if wsManager.wantsConnection {
+                        Button("Dừng toàn bộ dịch vụ", role: .destructive) {
+                            watchdog.stop()
+                            networkAlert.stop()
+                            wsManager.disconnect()
+                            localServer.stop()
+                            keepAlive.stop()
+                            checkResult = nil
+                        }
+                    }
+                }
+
                 Section(footer: Text("Bắt buộc thiết lập cả Apple Shortcuts: app chạy nền không tự mở được ứng dụng nhạc. Trong hướng dẫn có nút sao chép URL, tên phím tắt và các khoá cần gõ.")) {
                     NavigationLink(destination: SetupGuideView(shortcutName: shortcutName,
                                                                backendURL: backendURL,
                                                                localServer: localServer)) {
                         Label("Hướng dẫn thiết lập iPhone (4 bước)", systemImage: "list.number")
                     }
-                }
-
-                Section(header: Text("Cấu hình Golang Backend")) {
-                    TextField("Backend URL", text: $backendURL)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-                    SecureField("Device API Token", text: $deviceToken)
-                    TextField("Device ID", text: $deviceID)
-                        .autocapitalization(.none)
-                    TextField("Tên phím tắt", text: $shortcutName)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
                 }
 
                 Section(header: Text("Trạng thái Hệ thống")) {
@@ -117,7 +144,7 @@ struct StatusView: View {
                         }
                     }
                     if watchdog.stalled {
-                        Text("Shortcuts đã ngừng lấy lệnh. Bấm nút 2 để chạy lại \(shortcutName).")
+                        Text("Shortcuts đã ngừng lấy lệnh. Bấm \"Mở Shortcuts\" để chạy lại \(shortcutName).")
                             .font(.caption)
                             .foregroundColor(.red)
                     }
@@ -142,32 +169,6 @@ struct StatusView: View {
                     }
                 }
 
-                Section(header: Text("Điều khiển"),
-                        footer: Text("Khi bật, app tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
-                    Button("1. Khởi chạy Bridge & Kết nối Backend") {
-                        keepAlive.start()
-                        localServer.start()
-                        wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
-                        watchdog.start(server: localServer)
-                        networkAlert.start(socket: wsManager)
-                    }
-                    .foregroundColor(.blue)
-
-                    Button("2. Mở Apple Shortcuts (\(shortcutName))") {
-                        watchdog.launchShortcut()
-                    }
-                    .foregroundColor(.green)
-
-                    Toggle("Tự chạy lại phím tắt khi bị dừng", isOn: $autoRelaunch)
-
-                    Button("Dừng toàn bộ dịch vụ", role: .destructive) {
-                        watchdog.stop()
-                        networkAlert.stop()
-                        wsManager.disconnect()
-                        localServer.stop()
-                        keepAlive.stop()
-                    }
-                }
             }
             .navigationTitle("MusicBridge Client")
         }
@@ -282,4 +283,102 @@ final class ShortcutWatchdog: ObservableObject {
         let request = UNNotificationRequest(identifier: "shortcut-stalled", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
+}
+
+// MARK: - Connect / check
+
+extension StatusView {
+    /// "Kết nối" before connecting, "Đang kết nối…" while the socket is
+    /// (re)connecting, and "Kiểm tra" once connected.
+    @ViewBuilder
+    private var connectButton: some View {
+        if wsManager.isConnected {
+            Button(action: runCheck) {
+                ButtonLabel(title: "Kiểm tra kết nối", systemImage: "checkmark.shield", busy: checking)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .disabled(checking)
+        } else if wsManager.wantsConnection {
+            Button(action: startServices) {
+                ButtonLabel(title: "Đang kết nối…", systemImage: "link", busy: true)
+            }
+            .buttonStyle(.bordered)
+            .tint(.orange)
+        } else {
+            Button(action: startServices) {
+                ButtonLabel(title: "Kết nối", systemImage: "link")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+        }
+    }
+
+    private func startServices() {
+        checkResult = nil
+        keepAlive.start()
+        localServer.start()
+        wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
+        watchdog.start(server: localServer)
+        networkAlert.start(socket: wsManager)
+    }
+
+    /// Pings the backend and sums up the local side in one line.
+    private func runCheck() {
+        checking = true
+        if !keepAlive.isRunning { keepAlive.start() }
+        if !localServer.isListening { localServer.start() }
+        wsManager.ping { result in
+            checking = false
+            var problems: [String] = []
+            var parts: [String] = []
+            switch result {
+            case .success(let rtt):
+                parts.append("Backend phản hồi \(Int((rtt * 1000).rounded())) ms")
+            case .failure(let error):
+                problems.append("Backend: \(error.localizedDescription)")
+            }
+            if !localServer.isListening {
+                problems.append("Local server chưa sẵn sàng")
+            }
+            if let last = localServer.lastPollAt, !watchdog.stalled {
+                parts.append("Shortcuts lấy lệnh \(Int(Date().timeIntervalSince(last))) giây trước")
+            } else if localServer.lastPollAt == nil {
+                problems.append("Shortcuts chưa chạy: bấm Mở Shortcuts")
+            } else {
+                problems.append("Shortcuts đã dừng: bấm Mở Shortcuts")
+            }
+            checkResult = problems.isEmpty
+                ? (true, parts.joined(separator: " · "))
+                : (false, (problems + parts).joined(separator: " · "))
+        }
+    }
+}
+
+/// Icon (or spinner) and one line of text, filling the button's width.
+private struct ButtonLabel: View {
+    let title: String
+    let systemImage: String
+    var busy = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if busy {
+                ProgressView()
+            } else {
+                Image(systemName: systemImage)
+            }
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .font(.headline)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// The internal backend this build talks to.
+enum BackendConfig {
+    static let url = "https://music.amz.pw"
+    static let token = "dev-token-2026-change-me"
 }
