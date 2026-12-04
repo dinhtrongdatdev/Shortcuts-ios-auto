@@ -14,18 +14,33 @@ import (
 )
 
 type PersistentData struct {
-	Admin     models.AdminUser            `json:"admin"`
-	Sessions  map[string]models.Session   `json:"sessions"`
-	Settings  models.SystemSettings       `json:"settings"`
-	Devices   map[string]*models.Device   `json:"devices"`
-	Catalog   []models.MediaItem          `json:"catalog"`
-	Telemetry []models.TelemetryLog       `json:"telemetry"`
+	Admin     models.AdminUser          `json:"admin"`
+	Sessions  map[string]models.Session `json:"sessions"`
+	Settings  models.SystemSettings     `json:"settings"`
+	Devices   map[string]*models.Device `json:"devices"`
+	Catalog   []models.MediaItem        `json:"catalog"`
+	Telemetry []models.TelemetryLog     `json:"telemetry"`
 }
 
+// Store keeps everything in memory and persists it to one JSON file.
+//
+// Admin actions (password, sessions, settings, catalog, deleting a device)
+// are written at once. Frequent updates (device state, progress, telemetry)
+// only mark the store dirty, and a background flusher writes at most once
+// per flushEvery: with hundreds of phones, writing the whole file on every
+// update reached about 100 writes (tens of MB) per second.
 type Store struct {
 	mu       sync.RWMutex
 	filePath string
 	data     PersistentData
+
+	dirty      bool
+	flushEvery time.Duration
+	stop       chan struct{}
+	stopped    chan struct{}
+	closeOnce  sync.Once
+	// rng picks random albums when the list is replaced (under mu).
+	rng *rand.Rand
 }
 
 func New(cfg *config.Config) (*Store, error) {
@@ -44,11 +59,51 @@ func New(cfg *config.Config) (*Store, error) {
 			},
 		},
 	}
+	s.flushEvery = time.Second
+	s.stop = make(chan struct{})
+	s.stopped = make(chan struct{})
+	s.rng = rand.New(rand.NewSource(time.Now().UnixNano()))
 	if err := s.load(cfg); err != nil {
 		return nil, err
 	}
+	go s.flushLoop()
 	return s, nil
 }
+
+func (s *Store) flushLoop() {
+	defer close(s.stopped)
+	t := time.NewTicker(s.flushEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+			_ = s.Flush()
+		}
+	}
+}
+
+// Flush writes pending changes now, if there are any.
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.dirty {
+		return nil
+	}
+	return s.saveLocked()
+}
+
+// Close stops the background flusher and writes what is pending. Call it
+// before the process exits (and in tests, before the data dir is removed).
+func (s *Store) Close() error {
+	s.closeOnce.Do(func() { close(s.stop) })
+	<-s.stopped
+	return s.Flush()
+}
+
+// markDirtyLocked schedules a write by the flusher.
+func (s *Store) markDirtyLocked() { s.dirty = true }
 
 func (s *Store) load(cfg *config.Config) error {
 	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
@@ -119,7 +174,11 @@ func (s *Store) saveLocked() error {
 	if err := os.WriteFile(tmpPath, raw, 0644); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, s.filePath)
+	if err := os.Rename(tmpPath, s.filePath); err != nil {
+		return err
+	}
+	s.dirty = false
+	return nil
 }
 
 // --- Admin & Session Methods ---
@@ -215,7 +274,7 @@ func (s *Store) UpsertDevice(id, name, osVersion, remoteIP string) *models.Devic
 		}
 	}
 	dev.LastSeen = time.Now()
-	_ = s.saveLocked()
+	s.markDirtyLocked()
 	copyDev := *dev
 	return &copyDev
 }
@@ -237,7 +296,7 @@ func (s *Store) SetDeviceOnline(id string, online bool) {
 			dev.WorkerRunning = false
 			dev.CurrentState = "Offline"
 		}
-		_ = s.saveLocked()
+		s.markDirtyLocked()
 	}
 }
 
@@ -247,7 +306,7 @@ func (s *Store) UpdateDeviceProgress(id string, updater func(d *models.Device)) 
 	if dev, ok := s.data.Devices[id]; ok {
 		updater(dev)
 		dev.LastSeen = time.Now()
-		_ = s.saveLocked()
+		s.markDirtyLocked()
 	}
 }
 
@@ -258,7 +317,7 @@ func (s *Store) SetDeviceClient(id, version string, supportsAck bool) {
 	if dev, ok := s.data.Devices[id]; ok {
 		dev.ClientVersion = version
 		dev.SupportsAck = supportsAck
-		_ = s.saveLocked()
+		s.markDirtyLocked()
 	}
 }
 
@@ -324,11 +383,30 @@ func (s *Store) SetCatalog(items []models.MediaItem, replace bool) []models.Medi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if replace {
+		// The album each device is on (or about to open), by link, so the
+		// new placement does not hand it the same album again.
+		currentURL := make(map[string]string, len(s.data.Devices))
+		for id, d := range s.data.Devices {
+			if d.CurrentAlbumIdx >= 0 && d.CurrentAlbumIdx < len(s.data.Catalog) {
+				currentURL[id] = s.data.Catalog[d.CurrentAlbumIdx].AlbumURL
+			}
+		}
 		s.data.Catalog = items
 		for _, d := range s.data.Devices {
-			d.CurrentAlbumIdx = 0
+			d.CurrentAlbumIdx = -1 // not placed yet (ignored by pickAlbumLocked)
 			d.CurrentTrackNum = 0
 			d.CurrentTracks = 0
+		}
+		// With random order, give each device its own random album, so a
+		// new list does not send every phone to album 1 at the same time.
+		random := s.data.Settings.RandomAlbumOrder && len(items) > 1
+		for id, d := range s.data.Devices {
+			if random {
+				exclude := s.indexOfLocked(models.MediaItem{AlbumURL: currentURL[id]})
+				d.CurrentAlbumIdx = s.pickAlbumLocked(id, exclude, s.rng)
+			} else {
+				d.CurrentAlbumIdx = 0
+			}
 		}
 	} else {
 		s.data.Catalog = append(s.data.Catalog, items...)
@@ -364,6 +442,78 @@ func (s *Store) DeleteCatalogItem(id string) []models.MediaItem {
 	}
 	_ = s.saveLocked()
 	return s.GetCatalogLocked()
+}
+
+// indexOfLocked finds an album in the current list by ID, or else by link.
+func (s *Store) indexOfLocked(it models.MediaItem) int {
+	for i, c := range s.data.Catalog {
+		if it.ID != "" && c.ID == it.ID {
+			return i
+		}
+	}
+	for i, c := range s.data.Catalog {
+		if it.AlbumURL != "" && c.AlbumURL == it.AlbumURL {
+			return i
+		}
+	}
+	return -1
+}
+
+// PointAtAlbum records, by ID, the album a device is starting. If the list
+// changed since the worker read it (the album was removed or moved), the
+// device keeps the position the change gave it instead of a stale index.
+func (s *Store) PointAtAlbum(deviceID, itemID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[deviceID]
+	if !ok {
+		return
+	}
+	for i, it := range s.data.Catalog {
+		if it.ID == itemID {
+			dev.CurrentAlbumIdx = i
+			s.markDirtyLocked()
+			return
+		}
+	}
+}
+
+// RecordAlbumFailure counts a failed album start or play for a device. On
+// the third failure in a row it moves the device to the next album of the
+// current list and reports true.
+func (s *Store) RecordAlbumFailure(deviceID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[deviceID]
+	if !ok {
+		return false
+	}
+	dev.ConsecutiveFails++
+	dev.LastSeen = time.Now()
+	s.markDirtyLocked()
+	n := len(s.data.Catalog)
+	if dev.ConsecutiveFails < 3 || n == 0 {
+		return false
+	}
+	cur := dev.CurrentAlbumIdx
+	if cur < 0 || cur >= n {
+		cur = 0
+	}
+	dev.CurrentAlbumIdx = (cur + 1) % n
+	dev.ConsecutiveFails = 0
+	dev.CurrentState = "WatchdogSkippedAlbum"
+	return true
+}
+
+// MarkDuplicateID records that several connections keep replacing each
+// other under this device ID (likely two phones sharing one ID).
+func (s *Store) MarkDuplicateID(deviceID string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dev, ok := s.data.Devices[deviceID]; ok {
+		dev.DuplicateSuspectedAt = at
+		s.markDirtyLocked()
+	}
 }
 
 // HasCatalogItem reports whether an album with this ID is still in the list.
@@ -426,7 +576,7 @@ func (s *Store) RandomizeStartAlbum(deviceID string, rng *rand.Rand) {
 	dev.CurrentTrackNum = 0
 	dev.CurrentTracks = 0
 	dev.LastSeen = time.Now()
-	_ = s.saveLocked()
+	s.markDirtyLocked()
 }
 
 // AdvanceAlbum moves a device past the album it just finished. The position
@@ -434,7 +584,7 @@ func (s *Store) RandomizeStartAlbum(deviceID string, rng *rand.Rand) {
 // happened while the album was playing is not overwritten by a stale index.
 // With RandomAlbumOrder on (and an rng), the next album is random and never
 // the one just finished; otherwise it is the following album in the list.
-func (s *Store) AdvanceAlbum(deviceID, finishedItemID string, rng *rand.Rand) {
+func (s *Store) AdvanceAlbum(deviceID string, finished models.MediaItem, rng *rand.Rand) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dev, ok := s.data.Devices[deviceID]
@@ -447,17 +597,13 @@ func (s *Store) AdvanceAlbum(deviceID, finishedItemID string, rng *rand.Rand) {
 	dev.LastSeen = time.Now()
 	if n == 0 {
 		dev.CurrentAlbumIdx = 0
-		_ = s.saveLocked()
+		s.markDirtyLocked()
 		return
 	}
 
-	finishedIdx := -1
-	for i, it := range s.data.Catalog {
-		if it.ID == finishedItemID {
-			finishedIdx = i
-			break
-		}
-	}
+	// By ID first; a replaced list (TXT imports make new IDs) may still
+	// hold the same album under its link.
+	finishedIdx := s.indexOfLocked(finished)
 
 	switch {
 	case s.data.Settings.RandomAlbumOrder && rng != nil:
@@ -467,7 +613,7 @@ func (s *Store) AdvanceAlbum(deviceID, finishedItemID string, rng *rand.Rand) {
 	case dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n:
 		dev.CurrentAlbumIdx = 0
 	}
-	_ = s.saveLocked()
+	s.markDirtyLocked()
 }
 
 func (s *Store) GetCatalogLocked() []models.MediaItem {
@@ -494,7 +640,7 @@ func (s *Store) AddTelemetry(entry models.TelemetryLog) {
 	if len(s.data.Telemetry) > 1000 {
 		s.data.Telemetry = s.data.Telemetry[:1000]
 	}
-	_ = s.saveLocked()
+	s.markDirtyLocked()
 }
 
 func (s *Store) ListTelemetry(limit int) []models.TelemetryLog {

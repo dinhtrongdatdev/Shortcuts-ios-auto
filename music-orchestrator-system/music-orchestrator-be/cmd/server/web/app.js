@@ -85,7 +85,7 @@ async function loadDevices() {
         <strong>${escapeHtml(d.name || d.id)}</strong><br>
         <small style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
       </td>
-      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${offlineForHtml(d)}</td>
+      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${offlineForHtml(d)}${duplicateIdHtml(d)}</td>
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
@@ -352,6 +352,14 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
     showToast("Lỗi: " + (data.error || "Không lưu được cấu hình"));
   }
 });
+
+// Two phones sharing one device ID keep replacing each other's connection;
+// the server flags the ID (shown for 10 minutes after the last sign).
+function duplicateIdHtml(d) {
+  const sec = secondsAgo(d.duplicate_suspected_at);
+  if (sec === null || sec > 600) return "";
+  return `<span class="sub warn-text">Nghi 2 iPhone dùng chung Device ID này: đổi ID trên một máy</span>`;
+}
 
 // How long an offline device has been disconnected (from offline_since).
 function offlineForHtml(d) {

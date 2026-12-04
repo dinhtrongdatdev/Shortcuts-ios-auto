@@ -41,6 +41,7 @@ func newHarness(t *testing.T, catalog []models.MediaItem) *harness {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	st.SetCatalog(catalog, true)
 	hub := ws.NewHub(st)
 	eng := NewEngine(st, hub)
@@ -227,8 +228,9 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 		}
 		seen[c.TaskID] = true
 	}
-	if !hasTelemetry(h.store, "ALBUM_COMPLETED") || !hasTelemetry(h.store, "ACK_OPEN_URL") {
-		t.Fatalf("missing ALBUM_COMPLETED or ACK_OPEN_URL telemetry")
+	// ACKs update the device row; they are no longer logged one by one.
+	if !hasTelemetry(h.store, "ALBUM_COMPLETED") || hasTelemetry(h.store, "ACK_OPEN_URL") {
+		t.Fatalf("want ALBUM_COMPLETED logged and no per-command ACK lines")
 	}
 	d, _ := h.store.GetDevice("ip1")
 	if !d.SupportsAck || d.ClientVersion != "4.0" || d.LastAckAction == "" {

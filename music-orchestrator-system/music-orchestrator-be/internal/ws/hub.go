@@ -50,6 +50,41 @@ type Hub struct {
 	// OnDeviceConnected, when set (before serving), runs after a device's
 	// socket is registered. main wires it to the scheduler's auto start.
 	OnDeviceConnected func(deviceID string)
+
+	// Connections replacing a live one under the same ID (under mu), to
+	// spot two phones configured with one device ID.
+	takeovers   map[string][]time.Time
+	dupLoggedAt map[string]time.Time
+}
+
+// Two phones sharing an ID keep replacing each other: dupTakeovers
+// replacements within dupWindow flag the ID; the warning is logged at most
+// once per dupLogEvery.
+const (
+	dupTakeovers = 3
+	dupWindow    = time.Minute
+	dupLogEvery  = 10 * time.Minute
+)
+
+// noteTakeoverLocked records that a new connection replaced a live one and
+// reports whether the ID now looks shared, and whether to log it.
+func (h *Hub) noteTakeoverLocked(deviceID string, now time.Time) (shared, logIt bool) {
+	recent := h.takeovers[deviceID][:0]
+	for _, t := range h.takeovers[deviceID] {
+		if now.Sub(t) < dupWindow {
+			recent = append(recent, t)
+		}
+	}
+	recent = append(recent, now)
+	h.takeovers[deviceID] = recent
+	if len(recent) < dupTakeovers {
+		return false, false
+	}
+	if now.Sub(h.dupLoggedAt[deviceID]) >= dupLogEvery {
+		h.dupLoggedAt[deviceID] = now
+		return true, true
+	}
+	return true, false
 }
 
 // clientMessage is what the iOS app sends up the socket. App v3 sent bare
@@ -61,9 +96,11 @@ type clientMessage struct {
 
 func NewHub(st *store.Store) *Hub {
 	return &Hub{
-		clients:    make(map[string]*Client),
-		store:      st,
-		ackWaiters: make(map[ackKey]chan struct{}),
+		clients:     make(map[string]*Client),
+		store:       st,
+		ackWaiters:  make(map[ackKey]chan struct{}),
+		takeovers:   make(map[string][]time.Time),
+		dupLoggedAt: make(map[string]time.Time),
 	}
 }
 
@@ -116,20 +153,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.store.UpsertDevice(deviceID, deviceName, osVer, r.RemoteAddr)
-	h.store.SetDeviceOnline(deviceID, true)
 	h.store.SetDeviceClient(deviceID, appVer, supportsAck)
-	clientDesc := "app v3 (không có ACK)"
-	if supportsAck {
-		clientDesc = fmt.Sprintf("app %s, có ACK", appVer)
-	}
-	h.store.AddTelemetry(models.TelemetryLog{
-		ID:       fmt.Sprintf("ws_%d", time.Now().UnixNano()),
-		DeviceID: deviceID,
-		Action:   "WS_CONNECTED",
-		Status:   "OK",
-		Message:  fmt.Sprintf("Thiết bị %s (%s) đã kết nối — %s", deviceName, osVer, clientDesc),
-	})
-
 	client := &Client{
 		hub:      h,
 		deviceID: deviceID,
@@ -137,15 +161,54 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		send:     make(chan []byte, 64),
 	}
 
+	now := time.Now()
+	shared, logShared := false, false
+	oldAddr := ""
 	h.mu.Lock()
 	if old, exists := h.clients[deviceID]; exists {
 		// Only close the socket: closing old.send could panic a SendCommand
 		// that already holds the old client. The old pumps exit on their
 		// next read/write error.
+		oldAddr = old.conn.RemoteAddr().String()
 		_ = old.conn.Close()
+		shared, logShared = h.noteTakeoverLocked(deviceID, now)
 	}
 	h.clients[deviceID] = client
+	// Mark online only now, under the same lock as readPump's cleanup.
+	// Marking it before registering let a previous connection that was
+	// closing at the same moment mark the device offline after this one
+	// had connected (seen with quick reconnects): the dashboard showed a
+	// connected phone as offline and the alert monitor counted it down.
+	h.store.SetDeviceOnline(deviceID, true)
 	h.mu.Unlock()
+
+	if shared {
+		h.store.MarkDuplicateID(deviceID, now)
+	}
+	if logShared {
+		h.store.AddTelemetry(models.TelemetryLog{
+			ID:       fmt.Sprintf("ws_%d", now.UnixNano()),
+			DeviceID: deviceID,
+			Action:   "DUPLICATE_DEVICE_ID",
+			Status:   "WARN",
+			Message: fmt.Sprintf("Device ID %s bị %d kết nối thay nhau trong 1 phút (IP %s và %s): có thể 2 iPhone đang dùng chung Device ID. Đổi Device ID trên một máy trong app MusicBridge.",
+				deviceID, dupTakeovers, oldAddr, r.RemoteAddr),
+		})
+	}
+	// Two phones replacing each other would log a line every few seconds.
+	if !shared {
+		clientDesc := "app v3 (không có ACK)"
+		if supportsAck {
+			clientDesc = fmt.Sprintf("app %s, có ACK", appVer)
+		}
+		h.store.AddTelemetry(models.TelemetryLog{
+			ID:       fmt.Sprintf("ws_%d", now.UnixNano()),
+			DeviceID: deviceID,
+			Action:   "WS_CONNECTED",
+			Status:   "OK",
+			Message:  fmt.Sprintf("Thiết bị %s (%s) đã kết nối — %s", deviceName, osVer, clientDesc),
+		})
+	}
 
 	go client.writePump()
 	go client.readPump()
@@ -246,9 +309,16 @@ func (c *Client) handleMessage(raw []byte) {
 		if msg.TaskID != "" {
 			c.hub.resolveAck(c.deviceID, msg.TaskID)
 		}
+		// The device row shows the last ACK. Logging every ACK (and every
+		// spoken "Tap Play" below) filled the 1000-line log within minutes
+		// with 200 phones and pushed warnings and alerts out of it.
 		c.hub.store.RecordAck(c.deviceID, msg.Action, now)
+		return
 	}
 	if msg.Action == "" {
+		return
+	}
+	if msg.Action == "ASSISTIVE_SPOKEN" && (msg.Status == "" || msg.Status == "OK") {
 		return
 	}
 	tel := msg.TelemetryLog

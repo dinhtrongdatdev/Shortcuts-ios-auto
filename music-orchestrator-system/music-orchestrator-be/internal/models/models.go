@@ -234,6 +234,8 @@ type Device struct {
 	LastShortcutPollAt time.Time `json:"last_shortcut_poll_at"`
 	// When the WebSocket last dropped; zero while connected.
 	OfflineSince time.Time `json:"offline_since"`
+	// Last time connections were seen replacing each other under this ID.
+	DuplicateSuspectedAt time.Time `json:"duplicate_suspected_at"`
 }
 
 type TelemetryLog struct {

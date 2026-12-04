@@ -6,6 +6,9 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"music-orchestrator-be/internal/alert"
 	"music-orchestrator-be/internal/api"
@@ -26,6 +29,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to initialize store: %v", err)
 	}
+
+	// Frequent updates are written once a second; save what is pending
+	// when the server is stopped (Ctrl+C, systemd/docker stop).
+	stopSig := make(chan os.Signal, 1)
+	signal.Notify(stopSig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-stopSig
+		log.Println("Stopping: saving state")
+		_ = st.Close()
+		os.Exit(0)
+	}()
 
 	authMgr := auth.NewManager(st, cfg.SessionTTLHours)
 	hub := ws.NewHub(st)

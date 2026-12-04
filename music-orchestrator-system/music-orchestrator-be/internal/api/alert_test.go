@@ -22,6 +22,7 @@ func newAlertHandler(t *testing.T) (*Handler, *store.Store) {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	return &Handler{store: st}, st
 }
 

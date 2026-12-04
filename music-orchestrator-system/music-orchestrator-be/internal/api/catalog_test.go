@@ -22,6 +22,7 @@ func newCatalogHandler(t *testing.T) (*Handler, *store.Store) {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	st.SetCatalog([]models.MediaItem{
 		{ID: "keep1", Platform: models.PlatformAppleMusic, Title: "Keep 1", AlbumURL: "https://music.apple.com/us/album/k/1"},
 		{ID: "keep2", Platform: models.PlatformSpotify, Title: "Keep 2", AlbumURL: "https://open.spotify.com/album/k2"},

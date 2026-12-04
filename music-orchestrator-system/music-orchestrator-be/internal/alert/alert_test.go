@@ -53,6 +53,7 @@ func setup(t *testing.T) (*store.Store, *Monitor, *recorder) {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	st.UpdateSettings(func(s *models.SystemSettings) {
 		s.AlertEnabled, s.AlertWebhookURL, s.AlertOfflineAfterSec, s.AlertOnRecovery = true, "https://n8n.example/webhook/x", 60, true
 	})

@@ -21,6 +21,7 @@ func newStore(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	return st
 }
 
@@ -94,18 +95,18 @@ func TestAdvanceAlbumUsesIDNotStaleIndex(t *testing.T) {
 	st.SetCatalog(items("a", "b", "c"), true)
 	st.UpsertDevice("ip1", "iPhone", "iOS", "")
 
-	st.AdvanceAlbum("ip1", "b", nil)
+	st.AdvanceAlbum("ip1", models.MediaItem{ID: "b"}, nil)
 	if got := albumIdx(t, st, "ip1"); got != 2 {
 		t.Fatalf("after b want c (2), got %d", got)
 	}
-	st.AdvanceAlbum("ip1", "c", nil)
+	st.AdvanceAlbum("ip1", models.MediaItem{ID: "c"}, nil)
 	if got := albumIdx(t, st, "ip1"); got != 0 {
 		t.Fatalf("after the last album want wrap to 0, got %d", got)
 	}
 
 	// The album finished while the list was replaced: keep the reset pointer.
 	st.SetCatalog(items("x", "y", "z"), true)
-	st.AdvanceAlbum("ip1", "b", nil)
+	st.AdvanceAlbum("ip1", models.MediaItem{ID: "b"}, nil)
 	if got := albumIdx(t, st, "ip1"); got != 0 {
 		t.Fatalf("finished album no longer listed; pointer should stay at 0, got %d", got)
 	}
@@ -118,6 +119,7 @@ func TestLoadNormalizesLegacyRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	// A v3 rule: only the old fields.
 	st.SetCatalog([]models.MediaItem{{ID: "old", Platform: models.PlatformAppleMusic,
 		Rule: models.PlaybackRule{MinListenSec: 45, MaxListenSec: 80, TracksPerAlbum: 5}}}, true)
@@ -126,6 +128,7 @@ func TestLoadNormalizesLegacyRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = st2.Close() })
 	r := st2.GetCatalog()[0].Rule
 	if r.MinTracks != 4 || r.MaxTracks != 6 || r.SwitchDelayMaxSec == 0 || r.FullListenProb == nil || r.AssistivePlay == nil || !*r.AssistivePlay {
 		t.Fatalf("legacy rule not normalized on load: %+v", r)
@@ -148,7 +151,7 @@ func TestRandomStartAndAdvanceAlbum(t *testing.T) {
 		if got := albumIdx(t, st, "ip1"); got != 0 {
 			t.Fatalf("start idx %d, want 0", got)
 		}
-		st.AdvanceAlbum("ip1", "only", rng)
+		st.AdvanceAlbum("ip1", models.MediaItem{ID: "only"}, rng)
 		if got := albumIdx(t, st, "ip1"); got != 0 {
 			t.Fatalf("advance idx %d, want 0", got)
 		}
@@ -163,7 +166,7 @@ func TestRandomStartAndAdvanceAlbum(t *testing.T) {
 		seen := map[int]bool{}
 		for i := 0; i < 400; i++ {
 			cur := albumIdx(t, st, "ip1")
-			st.AdvanceAlbum("ip1", cat[cur].ID, rng)
+			st.AdvanceAlbum("ip1", cat[cur], rng)
 			next := albumIdx(t, st, "ip1")
 			if next == cur {
 				t.Fatalf("round %d: picked the finished album %d again", i, cur)
@@ -185,7 +188,7 @@ func TestRandomStartAndAdvanceAlbum(t *testing.T) {
 		st.UpsertDevice("ip1", "iPhone", "iOS", "")
 		st.DeleteCatalogItem("b")
 		for i := 0; i < 50; i++ {
-			st.AdvanceAlbum("ip1", "b", rng)
+			st.AdvanceAlbum("ip1", models.MediaItem{ID: "b"}, rng)
 			if got := albumIdx(t, st, "ip1"); got < 0 || got >= 2 {
 				t.Fatalf("index %d out of range for 2 albums", got)
 			}
@@ -222,7 +225,7 @@ func TestRandomStartAndAdvanceAlbum(t *testing.T) {
 		if got := albumIdx(t, st, "ip1"); got != 0 {
 			t.Fatalf("start moved to %d with the option off", got)
 		}
-		st.AdvanceAlbum("ip1", "a", rng)
+		st.AdvanceAlbum("ip1", models.MediaItem{ID: "a"}, rng)
 		if got := albumIdx(t, st, "ip1"); got != 1 {
 			t.Fatalf("after a want b (1) with the option off, got %d", got)
 		}

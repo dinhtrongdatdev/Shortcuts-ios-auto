@@ -398,9 +398,9 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		rule := item.Rule
 		rule.Normalize(item.Platform)
 
-		switch e.playAlbum(ctx, rng, deviceID, albumIdx, item, rule) {
+		switch e.playAlbum(ctx, rng, deviceID, item, rule) {
 		case albumDone:
-			e.store.AdvanceAlbum(deviceID, item.ID, rng)
+			e.store.AdvanceAlbum(deviceID, item, rng)
 			delay := randRange(rng, rule.SwitchDelayMinSec, rule.SwitchDelayMaxSec)
 			if delay > 0 {
 				e.setState(deviceID, fmt.Sprintf("Nghỉ trước album kế tiếp (%ds)", delay))
@@ -411,7 +411,7 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		case albumChanged:
 			e.setState(deviceID, "Danh sách album đã thay đổi — chuyển album")
 		case albumFailed:
-			e.handleFailure(deviceID, len(catalog))
+			e.store.RecordAlbumFailure(deviceID)
 			if !e.sleep(ctx, failureBackoffSec) {
 				return
 			}
@@ -421,7 +421,7 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	}
 }
 
-func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string, albumIdx int, item models.MediaItem, rule models.PlaybackRule) albumOutcome {
+func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string, item models.MediaItem, rule models.PlaybackRule) albumOutcome {
 	albumTask := fmt.Sprintf("task_%s_%d", item.ID, time.Now().UnixNano())
 	seq := 0
 	nextTaskID := func(action models.ActionType) string {
@@ -453,8 +453,10 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	}
 
 	tracks := randRange(rng, rule.MinTracks, rule.MaxTracks)
+	// By ID, not index: the list may have been replaced since runLoop read
+	// it, and an index from the old list would undo the new placement.
+	e.store.PointAtAlbum(deviceID, item.ID)
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
-		d.CurrentAlbumIdx = albumIdx
 		d.CurrentTrackNum = 1
 		d.CurrentTracks = tracks
 		d.CurrentTitle = item.Title
@@ -551,15 +553,4 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	e.logEvent(deviceID, albumTask, item.Platform, "ALBUM_COMPLETED", "OK",
 		fmt.Sprintf("Hoàn thành album '%s' (%d bài, %d bài nghe trọn)", item.Title, tracks, fullListens))
 	return albumDone
-}
-
-func (e *Engine) handleFailure(deviceID string, catalogLen int) {
-	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
-		d.ConsecutiveFails++
-		if d.ConsecutiveFails >= 3 && catalogLen > 0 {
-			d.CurrentAlbumIdx = (d.CurrentAlbumIdx + 1) % catalogLen
-			d.ConsecutiveFails = 0
-			d.CurrentState = "WatchdogSkippedAlbum"
-		}
-	})
 }

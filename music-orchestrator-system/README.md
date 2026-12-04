@@ -108,3 +108,28 @@ Gói JSON server gửi:
 | `zalo_group_id` | ID nhóm Zalo đặt trên Dashboard; workflow dùng làm `threadId` |
 | Header `X-Webhook-Secret` | Secret đặt trên Dashboard; node Check Secret so khớp |
 | `time` | Thời điểm gửi (RFC 3339) |
+
+## 7. Giả lập nhiều iPhone (kiểm thử tải)
+
+`cmd/simulator` giả lập app Swift (WebSocket, hàng đợi lệnh, vòng lặp Shortcuts, ACK, heartbeat) cho hàng trăm máy cùng lúc. Các máy được chia thành nhiều tình huống:
+- máy bình thường, máy chậm;
+- Shortcuts không chạy, ACK bị mất;
+- mạng chập chờn, máy chết hẳn;
+- app v3 cũ, hai máy trùng Device ID.
+
+Bộ giả lập còn thử token sai, gói rác, gói quá lớn và kết nối lại liên tục. Cuối cùng nó tự kiểm tra kết quả, và trả mã lỗi 1 nếu có phép kiểm tra không đạt.
+
+> **Chỉ chạy vào một server thử nghiệm với `DATA_FILE` riêng.** Bộ giả lập sẽ **thay danh sách album** và **đổi cài đặt** (cảnh báo, chu kỳ poll, giờ nghỉ) của server đích, nên bắt buộc phải có cờ `-reset-test-server`.
+
+Những gì lần giả lập 200 máy dẫn tới thay đổi:
+- **Lưu trạng thái gộp.** Trạng thái thiết bị, tiến độ và nhật ký được ghi xuống `state.json` **tối đa 1 lần/giây**; trước đó mỗi cập nhật ghi lại cả file, khoảng 100 lần/giây với 200 máy. Thao tác của người quản trị (mật khẩu, đăng nhập, cài đặt, danh mục) vẫn ghi ngay. Tắt server bằng Ctrl+C, `systemctl stop` hoặc `docker stop` sẽ ghi nốt phần còn chờ; nếu tắt cưỡng bức (kill -9, mất điện) có thể mất tối đa khoảng 1 giây cập nhật gần nhất.
+- **Nhật ký gọn hơn.** Không còn ghi từng `ACK_*` và từng lần đọc "Tap Play" thành công; ACK gần nhất vẫn hiện ở cột tiến trình của thiết bị. Các dòng quan trọng (`NO_ACK`, `ALERT_*`, `ASSISTIVE_SKIPPED`…) không bị đẩy khỏi nhật ký 1000 dòng nữa.
+- **Thay danh mục khi bật phát ngẫu nhiên:** mỗi máy được chia một album ngẫu nhiên, không cùng dồn về album đầu.
+- **Trùng Device ID:** khi hai máy dùng chung một Device ID và đá nhau liên tục, Nhật ký ghi `DUPLICATE_DEVICE_ID` (tối đa 1 lần mỗi 10 phút) và Dashboard hiện cảnh báo ở dòng thiết bị đó.
+
+```bash
+# Cửa sổ 1: server thử nghiệm
+SERVER_ADDR=127.0.0.1:18300 DATA_FILE=/tmp/mb-test/state.json go run ./cmd/server
+# Cửa sổ 2: 200 iPhone ảo trong 4 phút
+go run ./cmd/simulator -reset-test-server -server http://127.0.0.1:18300 -devices 200 -duration 4m -report report.json
+```

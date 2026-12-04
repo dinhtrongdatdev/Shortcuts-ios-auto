@@ -23,6 +23,7 @@ func TestAuthLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store init failed: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	mgr := auth.NewManager(st, 1)
 
 	// 1. Default credentials should succeed

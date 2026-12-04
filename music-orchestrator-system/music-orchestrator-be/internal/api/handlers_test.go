@@ -24,6 +24,7 @@ func TestUpdateSettingsKeepsFieldsLeftOut(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	h := &Handler{store: st}
 
 	put := func(body string) {
@@ -76,6 +77,7 @@ func TestUpdateSettingsAutoStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
+	t.Cleanup(func() { _ = st.Close() })
 	h := &Handler{store: st}
 	put := func(body string) {
 		t.Helper()
