@@ -50,6 +50,14 @@ struct StatusView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section(footer: Text("Bắt buộc thiết lập cả Apple Shortcuts: app chạy nền không tự mở được ứng dụng nhạc. Trong hướng dẫn có nút sao chép URL, tên phím tắt và các khoá cần gõ.")) {
+                    NavigationLink(destination: SetupGuideView(shortcutName: shortcutName,
+                                                               backendURL: backendURL,
+                                                               localServer: localServer)) {
+                        Label("Hướng dẫn thiết lập iPhone (4 bước)", systemImage: "list.number")
+                    }
+                }
+
                 Section(header: Text("Cấu hình Golang Backend")) {
                     TextField("Backend URL", text: $backendURL)
                         .autocapitalization(.none)
@@ -169,6 +177,9 @@ final class ShortcutWatchdog: ObservableObject {
     static let shortcutNameKey = "shortcut_name"
     static let autoRelaunchKey = "auto_relaunch_shortcut"
     static let defaultShortcutName = "MusicBridgeRunner"
+    /// The Shortcuts "Notification" automation filters on this exact text,
+    /// and the setup guide copies it, so both always match.
+    static let stalledPhrase = "Shortcuts đã dừng"
 
     @Published private(set) var stalled = false
 
@@ -251,10 +262,10 @@ final class ShortcutWatchdog: ObservableObject {
 
     private func notifyStalled() {
         let content = UNMutableNotificationContent()
-        // The Shortcuts "Notification" automation matches on this text (title
-        // and body both carry it), so keep "Shortcuts đã dừng" unchanged.
-        content.title = "MusicBridge: Shortcuts đã dừng"
-        content.body = "Shortcuts đã dừng: phím tắt \(shortcutName) không còn lấy lệnh. Chạm để mở app và chạy lại."
+        // The Shortcuts "Notification" automation matches on stalledPhrase;
+        // title and body both carry it so either filter works.
+        content.title = "MusicBridge: \(Self.stalledPhrase)"
+        content.body = "\(Self.stalledPhrase): phím tắt \(shortcutName) không còn lấy lệnh. Chạm để mở app và chạy lại."
         content.sound = .default
         let request = UNNotificationRequest(identifier: "shortcut-stalled", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)

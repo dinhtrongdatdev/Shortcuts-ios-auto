@@ -23,7 +23,12 @@ go run ./cmd/server
   ```
 - **Bọc SSL tự động với Caddy:** Cấu hình tên miền trong `deploy/Caddyfile` để kích hoạt `https://` và `wss://`.
 
-## 3. Định dạng danh sách album
+## 3. Thiết lập iPhone (bắt buộc cả App Swift lẫn Apple Shortcuts)
+App Swift chỉ nhận lệnh, giữ chạy nền và mở cổng `127.0.0.1:8080`. iOS không cho app chạy nền tự mở ứng dụng nhạc hay bấm Play/Next, nên phải có phím tắt `MusicBridgeRunner` để làm việc đó. Thiếu phím tắt, Dashboard báo *"Shortcuts: chưa chạy"* và server tạm dừng điều phối.
+
+Làm đủ 4 bước (tạo phím tắt 15 hành động, cấp quyền chạy khi khoá màn hình, Automation tự phục hồi, Voice Control) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (4 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
+
+## 4. Định dạng danh sách album
 
 **Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ (áp dụng cho cả *Đồng bộ URL*).
 ```
@@ -49,7 +54,7 @@ XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `f
 
 Album nhập từ bản v3 được tự điền giá trị mặc định khi server khởi động. Khi **ghi đè** danh sách, mọi thiết bị quay về album đầu tiên. Khi **xoá** một album, con trỏ của các thiết bị được dịch lại để vẫn trỏ đúng album kế tiếp.
 
-## 4. Thay đổi ở v4
+## 5. Thay đổi ở v4
 
 - **ACK thật từ iPhone:** khi Shortcuts lấy lệnh từ `127.0.0.1:8080`, App gửi `ACK_*` qua WebSocket. Server chỉ bắt đầu đếm thời gian nghe sau khi có ACK. Nếu quá ~30s không có ACK, server ghi `NO_ACK` và sau 3 lần sẽ bỏ qua album đó.
 - **Phát hiện Shortcuts dừng:** App gửi heartbeat mỗi khi Shortcuts poll. Nếu quá 45s không thấy poll, server tạm ngưng điều phối (`SHORTCUT_STALLED`), Dashboard hiện cảnh báo, và App tự mở lại phím tắt hoặc gửi thông báo cho bạn.

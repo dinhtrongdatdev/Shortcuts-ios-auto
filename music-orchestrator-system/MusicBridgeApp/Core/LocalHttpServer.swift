@@ -40,6 +40,9 @@ final class LocalHttpServer: ObservableObject {
     /// Seconds Shortcuts waits between polls (follows the dashboard setting).
     var pollIntervalSec: Int { commandQueue.pollSec }
 
+    /// The local port Shortcuts must call (shown in the setup guide).
+    var portNumber: UInt16 { port.rawValue }
+
     init(port: UInt16 = 8080, commandQueue: CommandQueue, speechTrigger: SpeechTrigger) {
         self.port = NWEndpoint.Port(rawValue: port) ?? 8080
         self.commandQueue = commandQueue

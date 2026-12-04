@@ -1,33 +1,34 @@
-# Hướng dẫn Thiết lập Apple Shortcuts (`MusicBridgeRunner`) — v4.1
+# Thiết lập iPhone: App MusicBridge + Apple Shortcuts (`MusicBridgeRunner`)
 
-## Vì sao phải làm lại phím tắt ở bản v4
+> Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập (4 bước)**. Mục này liệt kê đủ các bước dưới đây, kèm nút **sao chép** URL, tên phím tắt, tên biến, các khoá và giá trị cần gõ vào Phím tắt, để không phải gõ tay.
 
-Apple Shortcuts **không có khối try/catch**. Nếu hành động **Lấy nội dung của URL (Get Contents of URL)** gặp lỗi *"Could not connect to the server"*, ví dụ khi App MusicBridge vừa khởi động lại hoặc cổng `8080` chưa mở kịp, phím tắt sẽ **dừng hẳn**. Không có cách nào bắt lỗi này ngay bên trong phím tắt.
+## Vì sao bắt buộc phải chạy cả Apple Shortcuts
 
-Vì vậy bản v4 không cố "chống lỗi" bên trong phím tắt nữa, mà **tự khởi động lại phím tắt** bằng 3 lớp bảo vệ:
+**Phải thiết lập và chạy cả Apple Shortcuts. Chỉ chạy mỗi App Swift thì không đủ.**
 
-1. **Mã runner (`rid`):** mỗi lần chạy, phím tắt tự tạo một mã ngẫu nhiên. App chỉ giao lệnh cho **một** runner: **runner mới nhất thắng**. Khi có runner mới (do automation khởi chạy lại, hoặc do phím tắt tự gọi lại chính nó ở cuối vòng lặp), runner mới nhận lệnh ngay. Runner cũ nhận `exit` ở lần poll kế tiếp và tự dừng. Nhờ vậy có thể cài automation khởi chạy lại thoải mái mà không bị chạy trùng.
-2. **Personal Automation:** tự chạy `MusicBridgeRunner` khi App MusicBridge gửi thông báo *"Shortcuts đã dừng"*, khi mở App, và tuỳ chọn thêm theo giờ.
-3. **Watchdog trong App:** nếu không thấy phím tắt gọi `/next-action` trong 45 giây (hoặc `2 × chu kỳ poll + 20` giây nếu chu kỳ poll trên Dashboard dài hơn):
-   - app đang mở → tự mở lại phím tắt;
-   - app đang chạy nền → gửi thông báo *"MusicBridge: Shortcuts đã dừng"*. Automation A bên dưới bắt thông báo này và chạy lại phím tắt mà không cần bạn chạm.
+App Swift (`MusicBridgeApp`) chỉ làm ba việc:
+- nhận lệnh từ server Golang qua WebSocket;
+- giữ tiến trình nền bằng âm thanh tĩnh `0dB`;
+- mở cổng nội bộ `http://127.0.0.1:8080/next-action`.
 
-   Trên Web Dashboard, thiết bị cũng hiện *"Shortcuts: đã dừng?"* và server tạm ngưng điều phối cho tới khi phím tắt chạy lại.
+Do giới hạn sandbox của iOS, App Swift khi chạy nền **không thể** tự mở ứng dụng nhạc khác hay bấm điều khiển media của hệ thống. Apple Shortcuts chính là tầng làm việc đó: lấy lệnh từ `127.0.0.1:8080`, mở Universal Link (Apple Music, Amazon Music, Spotify, YouTube) và bấm `Play/Pause`, `Skip Forward`.
 
-> Tuỳ chọn *Allow Untrusted Shortcuts* không giúp gì ở đây. Nó chỉ dùng để nhập phím tắt do người khác chia sẻ, và đã bị bỏ từ iOS 15.
+Nếu thiếu Shortcuts, Web Dashboard sẽ hiện *"Shortcuts: chưa chạy"*, server ghi `SHORTCUT_STALLED` và **tạm dừng điều phối** cho tới khi phím tắt chạy.
+
+Để hệ thống chạy tự động hoàn toàn trên iPhone, hãy làm đủ **4 bước** dưới đây.
 
 ---
 
-## 1. Tạo phím tắt `MusicBridgeRunner`
+## Bước 1. Tạo phím tắt `MusicBridgeRunner` (15 hành động)
 
-Tạo phím tắt mới trong app **Phím tắt (Shortcuts)**, đặt tên đúng là **`MusicBridgeRunner`** (hoặc tên bạn nhập ở ô *Tên phím tắt* trong App MusicBridge).
+Trong ứng dụng **Phím tắt (Shortcuts)**, tạo phím tắt mới, đặt tên **chính xác** là `MusicBridgeRunner` (hoặc đúng tên bạn nhập ở ô *Tên phím tắt* trong App MusicBridge), với thứ tự các khối lệnh sau:
 
 | # | Hành động | Cấu hình |
 |---|---|---|
 | 1 | **Số ngẫu nhiên (Random Number)** | Từ `100000` đến `999999` |
 | 2 | **Đặt biến (Set Variable)** | Tên `RunnerID` = *Số ngẫu nhiên* |
 | 3 | **Lặp lại (Repeat)** | `100000` lần |
-| 4 | **Lấy nội dung của URL (Get Contents of URL)** | `http://127.0.0.1:8080/next-action?rid=`**`RunnerID`** (chèn biến `RunnerID` vào cuối URL), phương thức `GET` |
+| 4 | **Lấy nội dung của URL (Get Contents of URL)** | Phương thức `GET`, URL `http://127.0.0.1:8080/next-action?rid=` rồi chèn biến **`RunnerID`** vào cuối |
 | 5 | **Lấy từ điển từ đầu vào (Get Dictionary from Input)** | Đầu vào: *Nội dung của URL* |
 | 6 | **Lấy giá trị từ điển (Get Dictionary Value)** | Khoá `action` trong *Từ điển* → **Đặt biến** `CurrentAction` |
 | 7 | **Lấy giá trị từ điển** | Khoá `next_poll_sec` trong *Từ điển* → **Đặt biến** `PollSec` |
@@ -38,75 +39,96 @@ Tạo phím tắt mới trong app **Phím tắt (Shortcuts)**, đặt tên đún
 | 12 | **Nếu** `PollSec` **không có giá trị (does not have any value)** | → **Số (Number)** `6` → **Đặt biến** `PollSec` → **Kết thúc Nếu** |
 | 13 | **Chờ (Wait)** | `PollSec` giây |
 | 14 | **Kết thúc Lặp lại (End Repeat)** | |
-| 15 | **Chạy phím tắt (Run Shortcut)** | `MusicBridgeRunner` (chính nó). Tắt *Hiện khi chạy (Show While Running)* |
+| 15 | **Chạy phím tắt (Run Shortcut)** | `MusicBridgeRunner` (chính nó), tắt *Hiện khi chạy (Show While Running)*, để nối vòng vô hạn sau mỗi 100.000 nhịp |
+
+**Kiểm tra:** bấm chạy thử phím tắt khi App MusicBridge đang bật. Mục *Shortcuts poll gần nhất* trong app phải cập nhật thời gian vài giây một lần.
 
 Lưu ý:
-- Ở bước 6, 7 và 9, hãy chọn đúng biến **Từ điển** của bước 5 làm đầu vào. Nếu không, Shortcuts sẽ tự lấy kết quả của hành động ngay phía trên.
-- Bước 12 xử lý trường hợp phản hồi rỗng hoặc hỏng. Thiếu bước này thì `Chờ` sẽ nhận 0 giây và vòng lặp quay liên tục.
-- `next_poll_sec` lấy theo mục *Chu kỳ Polling mặc định* trên Dashboard. Đổi giá trị đó sẽ đổi nhịp chờ của phím tắt, cả khi đang rảnh, từ lệnh tiếp theo server gửi xuống.
+- Ở hành động 6, 7 và 9, hãy chọn đúng biến **Từ điển** của hành động 5 làm đầu vào. Nếu không, Phím tắt sẽ tự lấy kết quả của hành động ngay phía trên.
+- Hành động 12 xử lý trường hợp phản hồi rỗng hoặc hỏng. Thiếu nó thì `Chờ` nhận 0 giây và vòng lặp quay liên tục.
+- `next_poll_sec` lấy theo mục *Chu kỳ Polling mặc định* trên Dashboard.
 - Lệnh `wait` không cần nhánh `Nếu` riêng: không nhánh nào khớp, phím tắt chỉ chờ `PollSec` rồi hỏi lại.
-- Phím tắt cũ (không có `?rid=`) vẫn chạy được với app v4, nhưng sẽ không được chống chạy trùng.
-- **Bước 15 nối vòng vô hạn.** `Repeat 100000` với chu kỳ 6 giây chỉ kéo dài khoảng 6,9 ngày. Hết vòng, phím tắt gọi lại chính nó: bản con tạo `RunnerID` mới và được app nhận ngay (runner mới nhất thắng). Bản cha đứng chờ bản con nên không poll nữa. Nếu phím tắt dừng vì nhận `exit` ở bước 8, *Dừng phím tắt này* thoát hẳn nên không chạy tới bước 15.
-- App phải là **v4.1 trở lên** thì bước 15 mới chạy được. App v4 coi bản con là bản chạy trùng (vì bản cha vừa poll chưa tới 15 giây) và trả `exit`, làm cả chuỗi dừng theo.
+- **Nối vòng (hành động 15):** `Repeat 100000` với chu kỳ 6 giây kéo dài khoảng 6,9 ngày. Hết vòng, phím tắt gọi lại chính nó. Bản con tạo `RunnerID` mới và được app nhận ngay, vì app áp dụng luật *runner mới nhất thắng*: runner cũ nhận `exit` ở lần poll kế tiếp. Nếu phím tắt dừng vì nhận `exit` ở hành động 8, nó thoát hẳn và không chạy tới hành động 15.
+- App phải là **v4.1 trở lên** thì hành động 15 mới chạy được.
 
-## 2. Cài Personal Automation tự khởi chạy lại
+## Bước 2. Cấp quyền chạy khi khoá màn hình và kết nối nội bộ
 
-Vào app **Phím tắt → Tự động hoá (Automation) → + → Tạo mục tự động hoá cá nhân**:
+1. Mở phím tắt `MusicBridgeRunner` → chạm vào tên phím tắt (hoặc biểu tượng ⓘ) → **Chi tiết** → **Quyền riêng tư (Privacy)** → bật **Cho phép chạy khi bị khoá (Allow Running When Locked)**.
+   - Đây là công tắc riêng của từng phím tắt (có từ iOS 16.3), **không** nằm trong *Cài đặt → Phím tắt → Nâng cao*. Tên và vị trí mục có thể khác đôi chút giữa các bản iOS.
+2. Chạy thử phím tắt **một lần khi màn hình đang mở**. Khi iOS hỏi quyền kết nối tới `127.0.0.1`, chọn **Luôn cho phép (Always Allow)**. Nếu bỏ qua bước này, lần đầu chạy khi khoá màn hình, phím tắt sẽ dừng ở hộp thoại hỏi quyền.
 
-**A. Khi App MusicBridge báo "Shortcuts đã dừng" (khuyên dùng — tự phục hồi khi app chạy nền)**
+**Kiểm tra:** khoá màn hình iPhone trong 1 phút. Phím tắt vẫn tiếp tục gọi `/next-action` (mục *Shortcuts poll gần nhất* vẫn cập nhật khi mở lại app) mà không bị dừng bởi hộp thoại hỏi quyền.
 
-iOS không cho app đang chạy nền tự mở Shortcuts. Nhưng automation loại *Thông báo* thì chạy được ngay cả khi màn hình tắt.
-1. Chọn **Thông báo (Notification)** → **Ứng dụng**: chọn **MusicBridge**.
-2. Thêm bộ lọc theo **tiêu đề hoặc nội dung** chứa `Shortcuts đã dừng`. App đặt cụm này ở cả tiêu đề lẫn nội dung thông báo, nên lọc theo trường nào cũng được.
-3. Chọn **Chạy ngay lập tức (Run Immediately)** và tắt **Thông báo khi chạy (Notify When Run)**.
-4. Hành động: **Chạy phím tắt (Run Shortcut)** → `MusicBridgeRunner`.
+## Bước 3. Tạo Personal Automation tự phục hồi
 
-> Trigger *Thông báo* có trong ứng dụng Phím tắt của iOS 26 theo tài liệu của Apple. Tài liệu **không nói rõ** nó có cho chạy hoàn toàn tự động hay không: một số trigger như Email hay Tin nhắn luôn bắt bạn bấm xác nhận. Sau khi tạo xong, hãy kiểm tra xem có chọn được *Chạy ngay lập tức* không. Cách thử: trong App MusicBridge, bấm *1. Khởi chạy Bridge*, **không** chạy phím tắt, rồi khoá màn hình. Sau khoảng 45–60 giây, app sẽ gửi thông báo và phím tắt phải tự chạy. Nếu iOS chỉ cho chọn "Hỏi trước khi chạy", bạn vẫn phải chạm vào thông báo, giống bản v4.
+Vào **Phím tắt → Tự động hoá (Automation) → + → Tạo mục tự động hoá cá nhân** và tạo các mục sau. Mục nào cũng chọn **Chạy ngay lập tức (Run Immediately)** và tắt **Thông báo khi chạy (Notify When Run)**:
+
+**A. Khi mở App (bắt buộc)**
+Chọn **Ứng dụng (App)** → chọn **MusicBridge** → tích **Được mở (Is Opened)** → hành động **Chạy phím tắt** `MusicBridgeRunner`.
+
+**B. Khi có thông báo dừng (tự phục hồi khi app chạy nền)**
+Chọn **Thông báo (Notification)** → ứng dụng **MusicBridge** → lọc **tiêu đề hoặc nội dung** chứa `Shortcuts đã dừng` → hành động **Chạy phím tắt** `MusicBridgeRunner`.
+
+Cách mục B hoạt động: nếu quá 45 giây không thấy phím tắt gọi `/next-action` (lâu hơn nếu chu kỳ poll dài), watchdog trong app sẽ:
+- **khi app đang mở:** tự mở lại phím tắt;
+- **khi app chạy nền:** gửi thông báo *"MusicBridge: Shortcuts đã dừng"* (cụm này nằm ở cả tiêu đề lẫn nội dung). App chỉ gửi khi công tắc *"Tự chạy lại phím tắt khi bị dừng"* đang bật, và tối đa 5 phút một lần.
+
+> **Cần thử trên máy thật.** Trigger *Thông báo* có trong ứng dụng Phím tắt của iOS 26 theo tài liệu của Apple, nhưng tài liệu **không nói rõ** nó có cho chọn *Chạy ngay lập tức* hay không (một số trigger như Email, Tin nhắn luôn bắt bấm xác nhận).
 >
-> App chỉ gửi thông báo khi công tắc *"Tự chạy lại phím tắt khi bị dừng"* đang bật, và tối đa 5 phút một lần.
-
-**B. Khi mở App MusicBridge (bắt buộc)**
-1. Chọn **Ứng dụng (App)** → chọn **MusicBridge** → tích **Được mở (Is Opened)**.
-2. Chọn **Chạy ngay lập tức (Run Immediately)** và tắt **Thông báo khi chạy (Notify When Run)**.
-3. Hành động: **Chạy phím tắt (Run Shortcut)** → `MusicBridgeRunner`.
-
-Nếu automation A không chạy được, chạm vào thông báo → app mở → automation B chạy lại phím tắt. Nếu automation B chưa kịp chạy, watchdog cũng tự mở lại phím tắt.
+> Cách thử: trong app bấm *1. Khởi chạy Bridge*, **không** chạy phím tắt, rồi khoá màn hình. Sau khoảng 45–60 giây, app sẽ gửi thông báo và phím tắt phải tự chạy. Nếu iOS chỉ cho "Hỏi trước khi chạy", bạn chạm vào thông báo: app mở ra và mục A sẽ chạy phím tắt.
 
 **C. Theo giờ (tuỳ chọn, làm lưới an toàn)**
-Tạo vài automation **Thời gian trong ngày (Time of Day)**, ví dụ 08:00, 11:00, 14:00, 17:00, 20:00. Mỗi cái chọn *Chạy ngay lập tức* và hành động **Chạy phím tắt** `MusicBridgeRunner`. Nếu runner cũ còn sống, bản mới tiếp quản ngay, còn bản cũ nhận `exit` ở lần poll kế tiếp.
+Tạo vài mục **Thời gian trong ngày (Time of Day)**, ví dụ 08:00, 14:00, 20:00, chạy `MusicBridgeRunner`. Nếu runner cũ còn sống, bản mới tiếp quản ngay, còn bản cũ tự thoát.
 
-## 3. Cho phép chạy khi khoá màn hình
+**Kiểm tra:** khi mở App MusicBridge, phím tắt `MusicBridgeRunner` tự kích hoạt ngay mà không cần bấm tay.
 
-1. **Bật quyền chạy khi khoá cho chính phím tắt này.** Đây là công tắc riêng của từng phím tắt (có từ iOS 16.3), **không** nằm trong *Cài đặt → Phím tắt → Nâng cao*. Mở phím tắt `MusicBridgeRunner` → chạm vào tên phím tắt (hoặc nút ⓘ) → **Chi tiết** → **Quyền riêng tư (Privacy)** → bật **Cho phép chạy khi bị khoá (Allow Running When Locked)**. Tên và vị trí mục có thể khác đôi chút giữa các bản iOS.
-2. **Cấp quyền kết nối `127.0.0.1` trước.** Chạy `MusicBridgeRunner` thủ công một lần khi màn hình đang mở. Khi Phím tắt hỏi có cho phép kết nối tới `127.0.0.1` không, chọn **Luôn cho phép (Always Allow)**. Nếu bỏ qua bước này, lần đầu chạy khi khoá màn hình, phím tắt sẽ dừng ở hộp thoại hỏi quyền.
+## Bước 4. Bật Voice Control cho nút Play tự động
 
-## 4. Thiết lập Voice Control cho lệnh "Tap Play"
+Vào **Cài đặt → Trợ năng → Khẩu lệnh (Voice Control) → Bật**, đặt ngôn ngữ **English (United States)**. Giữ âm lượng media từ **50%** trở lên và dùng **loa ngoài iPhone** (không cắm tai nghe, không kết nối Bluetooth hay AirPlay). Khi đó App MusicBridge đọc *"Tap Play"* để Voice Control chạm nút Play đầu tiên trên Apple Music, Amazon Music và Spotify.
 
-Server gửi `trigger_assistive_play` theo từng album. Mặc định **bật cho Apple Music, Amazon Music và Spotify**, **tắt cho YouTube**. Bạn có thể đổi bằng cột `voice` (TXT) hoặc thuộc tính `assistive` (XML).
+**Kiểm tra:** khi server gửi lệnh mở album, loa iPhone đọc *"Tap Play"* sau khoảng 4.5 giây và ứng dụng nhạc bắt đầu phát.
 
-Khi phím tắt lấy lệnh `open_url`, App MusicBridge chờ vài giây (mặc định 4.5s, đổi được bằng `assistive_delay`) rồi đọc to câu lệnh qua loa để Voice Control bấm nút Play. Nếu lúc đó iOS chưa xác định được âm thanh đang ra loa nào (ví dụ vừa rút tai nghe), app cũng bỏ qua lần đó cho an toàn.
+Chi tiết thêm:
+- Mặc định đọc lệnh cho Apple Music, Amazon Music, Spotify; **không** đọc cho YouTube. Đổi theo từng album bằng cột `voice` (TXT) hoặc thuộc tính `assistive` (XML), hoặc bằng ô *Khẩu lệnh Voice Control* trong Preset ở tab 2 của Dashboard.
+- Nếu âm thanh đang ra tai nghe, Bluetooth, AirPlay, hoặc iOS chưa xác định được đường ra âm thanh, app **bỏ qua** lần đọc đó và ghi `ASSISTIVE_SKIPPED` lên Dashboard.
+- Câu lệnh phải khớp tên nút trên màn hình. Nếu iPhone dùng giao diện tiếng Việt, nút có thể tên là "Phát" thay vì "Play". Khi đó hãy đặt `assistive_phrase` (XML/JSON) cho phù hợp. Nói *"Show names"* với Voice Control để xem tên các nút.
+- Muốn giảm việc iOS hạ nhỏ nhạc (ducking): trên Dashboard, tab *4. Tài khoản & Cài đặt*, bật **Cho Voice Control "ngủ" sau khi bấm Play**. App sẽ đọc *"Wake up"* → chờ 2 giây → *"Tap Play"* → chờ 1.2 giây → *"Go to sleep"*.
 
-1. **Cài đặt → Trợ năng → Khẩu lệnh (Voice Control) → Bật.** Ngôn ngữ: *English (United States)*.
-2. **Phải dùng loa ngoài của iPhone.** Micro không nghe được âm thanh đi ra tai nghe, Bluetooth hay AirPlay. Trong trường hợp đó app sẽ **bỏ qua**, không đọc, và ghi log `ASSISTIVE_SKIPPED` lên Dashboard.
-3. Để âm lượng media khoảng 50% trở lên. Câu lệnh được đọc ở 80% âm lượng media.
-4. Câu lệnh phải khớp tên nút trên màn hình. Nếu iPhone dùng giao diện tiếng Việt, nút có thể tên là "Phát" thay vì "Play". Khi đó hãy đặt `assistive_phrase` (XML/JSON) thành câu phù hợp. Có thể nói *"Show names"* với Voice Control để xem tên các nút.
-5. **Giảm việc iOS hạ nhỏ nhạc (ducking):** trên Dashboard, tab *Tài khoản & Cài đặt*, bật **Cho Voice Control "ngủ" sau khi bấm Play**. App sẽ đọc *"Wake up"* → chờ 2 giây cho Voice Control mở micro → *"Tap Play"* → chờ 1.2 giây → *"Go to sleep"*.
+---
 
-## 5. Kiểm tra nhanh
+## Quy trình vận hành hằng ngày
 
-- Mở App MusicBridge → bấm **1. Khởi chạy Bridge** → mục *Local Server* phải hiện `Ready`. Nếu hiện `Lỗi`, app sẽ tự thử lại sau 1, 2, 4, 8… giây và ghi lý do ngay bên dưới.
-- Mục *Shortcuts poll gần nhất* phải cập nhật vài giây một lần khi phím tắt đang chạy.
-- Trên Dashboard, cột tiến trình của thiết bị phải hiện `Shortcuts: đang chạy` và `ACK …` sau mỗi lệnh.
+1. Mở App MusicBridge, nhập đúng **Backend URL** và **Device API Token** (lấy ở tab *4. Tài khoản & Cài đặt* trên Web Dashboard), rồi bấm **1. Khởi chạy Bridge & Kết nối Backend**.
+2. Bấm **2. Mở Apple Shortcuts (MusicBridgeRunner)**, hoặc để Automation tự chạy.
+3. Trên Web Dashboard (`/admin`), kiểm tra cột tiến trình của thiết bị hiển thị xanh **Shortcuts: đang chạy** và **ACK ACK_OPEN_URL** sau mỗi lệnh mở album.
 
-## 6. Kiểm thử nghiệm thu bản v4.1
+Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở tab 4 của Dashboard, máy tự chạy ngay khi bước 1 kết nối xong, không cần bấm *Start Auto*.
+
+## Xử lý sự cố nhanh
+
+| Dấu hiệu | Cách xử lý |
+|---|---|
+| *Local Server* trong app hiện `Lỗi` | App tự thử lại sau 1, 2, 4, 8… giây và ghi lý do ngay bên dưới. Đợi vài giây hoặc bấm lại nút 1. |
+| Dashboard hiện *Shortcuts: chưa chạy* / *đã dừng?* | Bấm nút 2 trong app, hoặc mở app để Automation A chạy phím tắt. |
+| Có `NO_ACK` trong Nhật ký | Phím tắt không lấy lệnh kịp. Kiểm tra phím tắt còn chạy và đã được cấp quyền *Luôn cho phép* (bước 2). |
+| Có `ASSISTIVE_SKIPPED` trong Nhật ký | Âm thanh đang ra tai nghe hoặc Bluetooth. Chuyển về loa ngoài (bước 4). |
+
+## Kiểm thử nghiệm thu (v4.1)
 
 | # | Thao tác | Đạt khi |
 |---|---|---|
 | 1 | **Cuộc gọi:** đang chạy Auto → gọi điện/FaceTime vào iPhone rồi cúp máy → khoá màn hình 5 phút. | Mục *Background Keep-Alive* trở lại `Active` sau khi cúp máy. Dashboard vẫn thấy `Shortcuts: đang chạy`. |
-| 2 | **Request bị chia nhỏ:** chạy app trong **iOS Simulator** trên máy Mac, rồi trên Terminal của Mac chạy:<br>`(printf "GET /health "; sleep 0.2; printf "HTTP/1.1\r\nHost: localhost\r\n\r\n") \| nc 127.0.0.1 8080` | Nhận `HTTP/1.1 200 OK` kèm `{"status":"ok",...}`. |
-| 3 | **Tự nối vòng:** tạo bản sao phím tắt, đặt `Repeat` = `3`, chạy thử. | Sau 3 nhịp, phím tắt tự gọi lại chính nó và tiếp tục chạy. *Shortcuts poll gần nhất* trong app không bị ngắt quá vài giây. |
-| 4 | **Khoá màn hình:** bật Auto, khoá iPhone, gửi lệnh từ Dashboard (hoặc chờ server gửi `open_url`). | Ứng dụng nhạc tự mở, Dashboard nhận `ACK_OPEN_URL`, không có hộp thoại hỏi quyền. |
+| 2 | **Request bị chia nhỏ:** chạy app trong **iOS Simulator** trên máy Mac, rồi chạy lệnh bên dưới trên Terminal của Mac. | Nhận `HTTP/1.1 200 OK` kèm `{"status":"ok",...}`. |
+| 3 | **Tự nối vòng:** tạo bản sao phím tắt, đặt `Repeat` = `3`, chạy thử. | Sau 3 nhịp, phím tắt tự gọi lại chính nó và tiếp tục chạy. *Shortcuts poll gần nhất* không bị ngắt quá vài giây. |
+| 4 | **Khoá màn hình:** bật Auto, khoá iPhone, chờ server gửi `open_url`. | Ứng dụng nhạc tự mở, Dashboard nhận `ACK_OPEN_URL`, không có hộp thoại hỏi quyền. |
+
+Lệnh cho test 2:
+```bash
+(printf "GET /health "; sleep 0.2; printf "HTTP/1.1\r\nHost: localhost\r\n\r\n") | nc 127.0.0.1 8080
+```
 
 Lưu ý cho test 2:
 - Server cục bộ chỉ nghe trên `127.0.0.1` **của chính thiết bị chạy app**. Terminal trên Mac chỉ với tới được app chạy trong Simulator, không với tới iPhone thật.
-- Dùng đường dẫn `/health` thay cho `/next-action?rid=999`. Gọi `/next-action` với một `rid` lạ sẽ được coi là runner mới nhất: nó **đá runner thật ra** (runner thật nhận `exit`) và lấy mất một lệnh trong hàng đợi.
+- Dùng đường dẫn `/health`, không dùng `/next-action?rid=999`. Gọi `/next-action` với một `rid` lạ sẽ được coi là runner mới nhất: nó **đá runner thật ra** và lấy mất một lệnh trong hàng đợi.
+
+> Tuỳ chọn *Allow Untrusted Shortcuts* không cần thiết. Nó chỉ dùng để nhập phím tắt do người khác chia sẻ, và đã bị bỏ từ iOS 15.
