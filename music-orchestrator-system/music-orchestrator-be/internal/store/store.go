@@ -296,9 +296,18 @@ func (s *Store) SetDeviceOnline(id string, online bool) {
 		}
 		dev.Online = online
 		dev.LastSeen = now
+		// WorkerRunning belongs to the scheduler: a worker survives a short
+		// drop (60s), so a drop alone must not show it as stopped.
 		if !online {
-			dev.WorkerRunning = false
 			dev.CurrentState = "Offline"
+		} else if dev.CurrentState == "Offline" {
+			// Back online: "Offline" would stay on the dashboard until a
+			// worker writes a new state, and forever when none runs.
+			if dev.WorkerRunning {
+				dev.CurrentState = "Đã kết nối lại"
+			} else {
+				dev.CurrentState = "Idle"
+			}
 		}
 		s.markDirtyLocked()
 	}

@@ -356,8 +356,11 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		if stillOwner {
 			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 				d.WorkerRunning = false
+				// The worker may have written a track state after the drop.
 				if d.Online {
 					d.CurrentState = "Idle"
+				} else {
+					d.CurrentState = "Offline"
 				}
 			})
 		}
@@ -385,7 +388,13 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 
 		dev, ok := e.store.GetDevice(deviceID)
-		if !ok || e.waitOnline(ctx, deviceID) != dispatchOK {
+		if !ok {
+			return
+		}
+		if res := e.waitOnline(ctx, deviceID); res != dispatchOK {
+			if res == dispatchOffline {
+				e.logStoppedOffline(deviceID)
+			}
 			return
 		}
 
@@ -416,9 +425,26 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 				return
 			}
 		case albumStopped:
+			// Not cancelled (Stop / restart), so the iPhone stayed offline.
+			if ctx.Err() == nil {
+				e.logStoppedOffline(deviceID)
+			}
 			return
 		}
 	}
+}
+
+// logStoppedOffline says why a worker ended on its own: the iPhone stayed
+// offline longer than offlineGraceSec. Without it the dashboard just showed
+// the worker off, with nothing in the log.
+func (e *Engine) logStoppedOffline(deviceID string) {
+	msg := fmt.Sprintf("iPhone mất kết nối quá %ds nên đã dừng điều phối máy này. ", offlineGraceSec)
+	if e.store.GetSettings().AutoStartDevices {
+		msg += "Máy sẽ tự chạy lại khi kết nối lại."
+	} else {
+		msg += "Khi máy kết nối lại, bấm Start (hoặc bật Tự động khởi chạy ở tab 4)."
+	}
+	e.logEvent(deviceID, "", "", "WORKER_STOPPED_OFFLINE", "WARN", msg)
 }
 
 func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string, item models.MediaItem, rule models.PlaybackRule) albumOutcome {

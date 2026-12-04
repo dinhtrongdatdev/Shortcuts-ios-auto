@@ -65,6 +65,7 @@ Album nhập từ bản v3 được tự điền giá trị mặc định khi se
 
 ### v4.3: Tự khởi chạy (tab *4. Tài khoản & Cài đặt*)
 - **Tự khởi chạy khi iPhone kết nối:** bật công tắc *Tự động khởi chạy Auto*. Máy rớt mạng rồi kết nối lại thì tiếp tục phiên đang chạy.
+- **Máy rớt mạng:** server giữ phiên của máy thêm **60 giây**. Kết nối lại trong 60 giây thì máy chạy tiếp, Dashboard vẫn hiện Worker đang chạy (trạng thái "Đã kết nối lại" cho tới bước kế tiếp). Quá 60 giây thì server dừng điều phối máy đó và ghi `WORKER_STOPPED_OFFLINE` vào Nhật ký; khi máy kết nối lại, dòng máy hiện "Idle". Nếu đang tắt *Tự động khởi chạy Auto* thì phải bấm Start lại, nên với máy hay rớt mạng hãy bật công tắc này.
 
 App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu cũ (chỉ đếm giờ, không có ACK). Hướng dẫn dựng lại phím tắt: `shortcuts/SHORTCUT_SETUP_GUIDE.md`.
 

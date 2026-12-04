@@ -123,6 +123,39 @@ func TestTelemetryKeepsNewest200(t *testing.T) {
 	}
 }
 
+// A drop does not touch worker_running (the scheduler owns it), and coming
+// back clears "Offline".
+func TestReconnectClearsOffline(t *testing.T) {
+	st := newRandomStore(t, false)
+	st.UpsertDevice("run", "run", "iOS", "")
+	st.UpsertDevice("idle", "idle", "iOS", "")
+	st.UpdateDeviceProgress("run", func(d *models.Device) { d.WorkerRunning = true })
+
+	for _, id := range []string{"run", "idle"} {
+		st.SetDeviceOnline(id, false)
+	}
+	if d, _ := st.GetDevice("run"); !d.WorkerRunning || d.CurrentState != "Offline" {
+		t.Fatalf("after a drop: worker_running=%v state=%q", d.WorkerRunning, d.CurrentState)
+	}
+
+	for _, id := range []string{"run", "idle"} {
+		st.SetDeviceOnline(id, true)
+	}
+	if d, _ := st.GetDevice("run"); d.CurrentState != "Đã kết nối lại" {
+		t.Fatalf("running device back online: state=%q", d.CurrentState)
+	}
+	if d, _ := st.GetDevice("idle"); d.CurrentState != "Idle" {
+		t.Fatalf("idle device back online: state=%q", d.CurrentState)
+	}
+
+	// A pong on a device that is already online keeps the worker's state.
+	st.UpdateDeviceProgress("run", func(d *models.Device) { d.CurrentState = "Playing Track 2/5" })
+	st.SetDeviceOnline("run", true)
+	if d, _ := st.GetDevice("run"); d.CurrentState != "Playing Track 2/5" {
+		t.Fatalf("pong overwrote the state: %q", d.CurrentState)
+	}
+}
+
 func newRandomStore(t *testing.T, random bool) *store.Store {
 	t.Helper()
 	st, err := store.New(&config.Config{
