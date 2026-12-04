@@ -174,7 +174,7 @@
             </select>
           </div>
         </div>
-        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong> chưa tự ghi thông số riêng. Dòng nào đã ghi cột riêng (ví dụ <code>|45|80|4-6</code>) thì giữ thông số của dòng đó. Preset được nhớ trên trình duyệt này.</div>
+        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong>. Preset được nhớ trên trình duyệt này.</div>
       </div>
 
       <div class="form-grid">
@@ -182,7 +182,7 @@
           <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
           <div class="actions" style="margin-bottom:10px;">
             <select id="importFormat">
-              <option value="txt">TXT (mỗi dòng 1 URL, hoặc platform|url|title|…)</option>
+              <option value="txt">TXT (mỗi dòng 1 link)</option>
               <option value="xml">XML</option>
               <option value="json">JSON</option>
             </select>
@@ -192,7 +192,7 @@
             </select>
             <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
           </div>
-          <textarea id="catalogTextarea" placeholder="Dán mỗi dòng 1 link album/playlist, không cần gõ platform|:
+          <textarea id="catalogTextarea" placeholder="Dán mỗi dòng 1 link album/playlist:
 https://music.apple.com/us/album/midnight-memories-deluxe/710688867
 https://music.amazon.com/albums/B08XYZ123
 https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
@@ -200,12 +200,7 @@ https://music.youtube.com/playlist?list=PL...
 
 Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện tự động từ link. Dòng không phải link hợp lệ sẽ bị bỏ qua."></textarea>
           <div class="hint">
-            <strong>Cách nhanh:</strong> mỗi dòng 1 link, thông số lấy theo Preset phía trên.<br>
-            <strong>Cách chi tiết</strong> (vẫn dùng được): <code>platform|url|title|min_giây|max_giây|số_bài|nghỉ_giây|tỷ_lệ_nghe_trọn|voice</code>. Chỉ bắt buộc cột url; để trống platform thì tự nhận diện từ link.<br>
-            • <code>số_bài</code>: <code>4-6</code> = ngẫu nhiên 4–6 bài; <code>5</code> = 4–6 bài; <code>5-5</code> = đúng 5 bài.<br>
-            • <code>nghỉ_giây</code>: nghỉ ngẫu nhiên trước khi mở album kế (mặc định <code>8-25</code>).<br>
-            • <code>tỷ_lệ_nghe_trọn</code>: 0–1, xác suất một bài được nghe 150–240s thay vì min–max (mặc định 0.15, <code>0</code> = tắt).<br>
-            • <code>voice</code>: <code>on</code>/<code>off</code>/để trống = tự động (bật cho Apple Music, Amazon Music, Spotify).
+            Mỗi dòng 1 link, thông số lấy theo Preset phía trên.
           </div>
         </div>
 
