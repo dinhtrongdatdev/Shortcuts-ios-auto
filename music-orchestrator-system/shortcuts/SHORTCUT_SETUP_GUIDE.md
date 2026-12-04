@@ -19,26 +19,27 @@ Nếu thiếu Shortcuts, Web Dashboard sẽ hiện *"Shortcuts: chưa chạy"*, 
 
 ---
 
-## Bước 1. Tạo phím tắt `MusicBridgeRunner` (7 hành động)
+## Bước 1. Tạo phím tắt `MusicBridgeRunner` (8 hành động)
 
-Trong ứng dụng **Phím tắt (Shortcuts)**, tạo phím tắt mới, đặt tên **chính xác** là `MusicBridgeRunner` (hoặc đúng tên bạn nhập ở ô *Tên phím tắt* trong App MusicBridge). Hướng dẫn viết theo giao diện tiếng Việt của iOS 16, kèm tên tiếng Anh.
+Trong ứng dụng **Phím tắt (Shortcuts)**, tạo phím tắt mới, đặt tên **chính xác** là `MusicBridgeRunner`. Hướng dẫn viết theo giao diện tiếng Việt của iOS 16, kèm tên tiếng Anh. Script `make_runner_shortcut.py` tạo đúng 8 hành động này nếu bạn muốn nhập file thay vì tạo tay.
 
 App trả về **một dòng chữ** thay vì JSON: link album khi cần mở album, hoặc một trong các từ `play_pause`, `next`, `exit`, `wait`. Khi chưa có lệnh, app **tự giữ yêu cầu** tối đa một chu kỳ poll rồi mới trả `wait`. Vì vậy phím tắt không cần Từ điển, không cần đặt biến, không cần hành động Chờ.
 
 | # | Hành động | Cấu hình |
 |---|---|---|
 | 1 | **Số ngẫu nhiên (Random Number)** | Tối thiểu `100000`, tối đa `999999`. Nằm ngoài vòng lặp. |
-| 2 | **Lặp lại (Repeat)** | `100000` lần. Hành động 3–7 nằm giữa *Lặp lại* và *Kết thúc lặp lại*. |
+| 2 | **Lặp lại (Repeat)** | `100000` lần. Hành động 3–8 nằm giữa *Lặp lại* và *Kết thúc lặp lại*. |
 | 3 | **Lấy nội dung của URL (Get Contents of URL)** | URL `http://127.0.0.1:8080/next?rid=` rồi chèn biến **Số ngẫu nhiên** vào cuối. Giữ mặc định `GET`. |
-| 4 | **Nếu (If)** *Nội dung của URL* **bắt đầu bằng (begins with)** `http` | → **Mở URL (Open URLs)** với đầu vào *Nội dung của URL* |
-| 5 | **Nếu** *Nội dung của URL* **là (is)** `play_pause` | → **Phát/Tạm dừng (Play/Pause)** |
-| 6 | **Nếu** *Nội dung của URL* **là** `next` | → **Bỏ qua tới (Skip Forward)** |
-| 7 | **Nếu** *Nội dung của URL* **là** `exit` | → **Dừng phím tắt này (Stop This Shortcut)** |
+| 4 | **Văn bản (Text)** | Nội dung là biến *Nội dung của URL*. Đổi câu trả lời thành chữ để *Nếu* so sánh đúng và *Mở URL* nhận đúng link album. |
+| 5 | **Nếu (If)** *Văn bản* **bắt đầu bằng (begins with)** `http` | → **Mở URL (Open URLs)** với đầu vào *Văn bản* |
+| 6 | **Nếu** *Văn bản* **là (is)** `play_pause` | → **Phát/Tạm dừng (Play/Pause)** |
+| 7 | **Nếu** *Văn bản* **là** `next` | → **Bỏ qua tới (Skip Forward)** |
+| 8 | **Nếu** *Văn bản* **là** `exit` | → **Dừng phím tắt này (Stop This Shortcut)** |
 
 Mẹo thao tác:
 - Chạm một hành động trong danh sách thì nó được thêm vào **cuối** phím tắt. Muốn đặt vào trong *Lặp lại* hoặc trong *Nếu*, hãy **giữ và kéo** hành động vào đúng chỗ.
 - Mỗi *Nếu* tự tạo thêm *Nếu không* và *Kết thúc nếu*. Đặt hành động vào giữa *Nếu* và *Nếu không*; nhánh *Nếu không* để trống.
-- Ở *Nếu* thứ 2, 3, 4, chạm ô đầu vào màu xanh → **Chọn biến (Select Variable)** → chạm *Nội dung của URL* ở hành động 3.
+- Ở *Nếu* thứ 2, 3, 4, chạm ô đầu vào màu xanh → **Chọn biến (Select Variable)** → chạm *Văn bản* ở hành động 4.
 - Không cần hành động *Chạy phím tắt* ở cuối: `Repeat 100000` kéo dài nhiều ngày, và Automation ở Bước 3 khởi động lại phím tắt.
 
 **Kiểm tra:** bấm chạy thử phím tắt khi App MusicBridge đang bật. Mục *Shortcuts poll gần nhất* trong app phải cập nhật liên tục.

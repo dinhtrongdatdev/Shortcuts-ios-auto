@@ -23,7 +23,7 @@ struct SetupGuideView: View {
                     .foregroundColor(.secondary)
             }
 
-            Section(header: Text("Bước 1 · Tạo phím tắt (7 hành động)"),
+            Section(header: Text("Bước 1 · Tạo phím tắt (8 hành động)"),
                     footer: Text("Không cần đặt biến hay dùng Từ điển. App tự chờ lệnh, nên phím tắt không cần hành động Chờ.")) {
                 CopyRow(label: "Tên phím tắt (đặt chính xác)", value: shortcutName)
                 ForEach(Self.buildTips) { tip in
@@ -95,33 +95,37 @@ struct SetupGuideView: View {
                   detail: "Chạm Thêm tác vụ (hoặc ô tìm kiếm ở dưới), gõ tên hành động. Chạm vào kết quả thì hành động được thêm vào CUỐI phím tắt; muốn đặt vào giữa (bên trong Lặp lại hoặc Nếu) thì giữ ngón tay trên kết quả và kéo thả vào đúng chỗ. Hành động đã thêm cũng kéo lên xuống được.",
                   copies: []),
         GuideStep(marker: "•", title: "Cách chọn đầu vào màu xanh",
-                  detail: "Chạm vào ô màu xanh nhạt (vd. \"Đầu vào\", \"URL\") → Chọn biến (Select Variable) → chạm vào ô Nội dung của URL ở hành động 3.",
+                  detail: "Chạm vào ô màu xanh nhạt (vd. \"Đầu vào\", \"URL\") → Chọn biến (Select Variable) → chạm vào ô Văn bản ở hành động 4 (riêng hành động 4 thì chạm ô Nội dung của URL ở hành động 3).",
                   copies: []),
     ]
 
-    /// The 7 actions of MusicBridgeRunner, in order.
+    /// The 8 actions of MusicBridgeRunner, in order (same as
+    /// shortcuts/make_runner_shortcut.py).
     static func shortcutActions(nextActionURL: String) -> [GuideStep] {
         [
             GuideStep(marker: "1", title: "Số ngẫu nhiên (Random Number)",
                       detail: "Nằm ngoài cùng, đầu phím tắt. Tối thiểu 100000, tối đa 999999.",
                       copies: ["100000", "999999"]),
             GuideStep(marker: "2", title: "Lặp lại (Repeat)",
-                      detail: "Chạm số lần và gõ 100000. Hành động 3–7 phải nằm giữa Lặp lại và Kết thúc lặp lại.",
+                      detail: "Chạm số lần và gõ 100000. Hành động 3–8 phải nằm giữa Lặp lại và Kết thúc lặp lại.",
                       copies: ["100000"]),
             GuideStep(marker: "3", title: "Lấy nội dung của URL (Get Contents of URL)",
                       detail: "Chạm ô URL, dán URL bên dưới, rồi chạm biến Số ngẫu nhiên trên thanh phía trên bàn phím để chèn ngay sau \"rid=\". Không cần mở Hiện thêm: mặc định GET là đúng.",
                       copies: [nextActionURL]),
-            GuideStep(marker: "4", title: "Nếu (If) · bắt đầu bằng · http",
-                      detail: "Đầu vào: Nội dung của URL. Điều kiện: bắt đầu bằng (begins with), gõ http. Kéo Mở URL (Open URLs) vào giữa Nếu và Nếu không; đầu vào của Mở URL cũng là Nội dung của URL.",
+            GuideStep(marker: "4", title: "Văn bản (Text)",
+                      detail: "Chạm vào ô văn bản, chọn biến Nội dung của URL trên thanh phía trên bàn phím. Bước này đổi câu trả lời thành chữ, để Nếu so sánh đúng và Mở URL nhận đúng link album.",
+                      copies: []),
+            GuideStep(marker: "5", title: "Nếu (If) · bắt đầu bằng · http",
+                      detail: "Đầu vào: Văn bản. Điều kiện: bắt đầu bằng (begins with), gõ http. Kéo Mở URL (Open URLs) vào giữa Nếu và Nếu không; đầu vào của Mở URL cũng là Văn bản.",
                       copies: ["http"]),
-            GuideStep(marker: "5", title: "Nếu · là · play_pause",
-                      detail: "Đầu vào: Nội dung của URL. Điều kiện: là (is). Kéo Phát/Tạm dừng (Play/Pause) vào trong Nếu.",
+            GuideStep(marker: "6", title: "Nếu · là · play_pause",
+                      detail: "Đầu vào: Văn bản. Điều kiện: là (is). Kéo Phát/Tạm dừng (Play/Pause) vào trong Nếu.",
                       copies: ["play_pause"]),
-            GuideStep(marker: "6", title: "Nếu · là · next",
-                      detail: "Đầu vào: Nội dung của URL. Điều kiện: là. Kéo Bỏ qua tới (Skip Forward) vào trong Nếu. Không thấy thì tìm \"bỏ qua\" hoặc \"skip\".",
+            GuideStep(marker: "7", title: "Nếu · là · next",
+                      detail: "Đầu vào: Văn bản. Điều kiện: là. Kéo Bỏ qua tới (Skip Forward) vào trong Nếu. Không thấy thì tìm \"bỏ qua\" hoặc \"skip\".",
                       copies: ["next"]),
-            GuideStep(marker: "7", title: "Nếu · là · exit",
-                      detail: "Đầu vào: Nội dung của URL. Điều kiện: là. Kéo Dừng phím tắt này (Stop This Shortcut) vào trong Nếu.",
+            GuideStep(marker: "8", title: "Nếu · là · exit",
+                      detail: "Đầu vào: Văn bản. Điều kiện: là. Kéo Dừng phím tắt này (Stop This Shortcut) vào trong Nếu.",
                       copies: ["exit"]),
         ]
     }

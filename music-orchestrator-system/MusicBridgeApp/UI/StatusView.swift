@@ -20,6 +20,7 @@ struct StatusView: View {
     @AppStorage(ShortcutWatchdog.autoRelaunchKey) private var autoRelaunch = true
     @State private var checking = false
     @State private var checkResult: (ok: Bool, message: String)?
+    @State private var confirmNewDeviceID = false
 
     init() {
         let queue = CommandQueue()
@@ -169,8 +170,33 @@ struct StatusView: View {
                     }
                 }
 
+                // The ID is kept in the app's settings, which a backup
+                // carries: phones set up from one backup share it, and the
+                // dashboard then asks to change it on one of them.
+                Section(header: Text("Thiết bị"),
+                        footer: Text("Chỉ tạo ID mới khi Dashboard báo hai iPhone dùng chung Device ID (thường do cài máy từ cùng một bản sao lưu).")) {
+                    HStack {
+                        Text("Device ID")
+                        Spacer()
+                        Text(deviceID)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .textSelection(.enabled)
+                    }
+                    Button("Tạo Device ID mới") {
+                        confirmNewDeviceID = true
+                    }
+                }
             }
             .navigationTitle("MusicBridge Client")
+            .alert("Tạo Device ID mới?", isPresented: $confirmNewDeviceID) {
+                Button("Tạo mới", role: .destructive, action: renewDeviceID)
+                Button("Huỷ", role: .cancel) {}
+            } message: {
+                Text("Dashboard sẽ thấy máy này là một thiết bị mới; dòng của ID cũ còn lại ở trạng thái offline.")
+            }
         }
         .onChange(of: scenePhase) { phase in
             // Opening the app (e.g. from the "Shortcuts stopped" notification)
@@ -311,6 +337,16 @@ extension StatusView {
             }
             .buttonStyle(.borderedProminent)
             .tint(.blue)
+        }
+    }
+
+    /// Gives this phone a fresh ID and, when connected, reconnects with it
+    /// (connect replaces the open socket).
+    private func renewDeviceID() {
+        deviceID = UUID().uuidString
+        checkResult = nil
+        if wsManager.wantsConnection {
+            wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
         }
     }
 

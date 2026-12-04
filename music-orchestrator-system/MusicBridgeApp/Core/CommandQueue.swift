@@ -61,4 +61,21 @@ final class CommandQueue: ObservableObject {
         }
         return item
     }
+
+    /// Puts back, at the front, a command that could not be handed to
+    /// Shortcuts (its request was gone). Dropped instead when a newer album
+    /// or a stop is already queued, since those replace everything before.
+    func putBack(_ command: ActionPayload) {
+        lock.lock()
+        let superseded = queue.contains { $0.action == "open_url" || $0.action == "stop" }
+        if !superseded {
+            queue.insert(command, at: 0)
+        }
+        let count = queue.count
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.pendingCount = count
+        }
+    }
 }

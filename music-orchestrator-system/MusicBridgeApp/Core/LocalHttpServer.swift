@@ -199,9 +199,13 @@ final class LocalHttpServer: ObservableObject {
         }
     }
 
-    private func respond(_ body: String, contentType: String, on connection: NWConnection) {
+    /// Sends the answer and closes the connection. `sent` gets whether the
+    /// send went through (false when the client had already gone away).
+    private func respond(_ body: String, contentType: String, on connection: NWConnection,
+                         sent: ((Bool) -> Void)? = nil) {
         let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType); charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
-        connection.send(content: Data((header + body).utf8), completion: .contentProcessed { _ in
+        connection.send(content: Data((header + body).utf8), completion: .contentProcessed { error in
+            sent?(error == nil)
             connection.cancel()
         })
     }
@@ -222,24 +226,70 @@ final class LocalHttpServer: ObservableObject {
         }
         notePoll()
         let deadline = Date().addingTimeInterval(TimeInterval(commandQueue.pollSec))
-        holdForCommand(rid: rid, until: deadline, on: connection)
+        let held = HeldRequest()
+        watchForClose(connection, held: held)
+        holdForCommand(rid: rid, until: deadline, held: held, on: connection)
     }
 
-    private func holdForCommand(rid: String?, until deadline: Date, on connection: NWConnection) {
+    /// Whether the client closed a held request. A closed socket does not
+    /// change NWConnection.state by itself; only a pending receive sees it.
+    private final class HeldRequest {
+        private let lock = NSLock()
+        private var closed = false
+
+        var isClosed: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return closed
+        }
+
+        func markClosed() {
+            lock.lock()
+            closed = true
+            lock.unlock()
+        }
+    }
+
+    /// Shortcuts sends nothing after its GET, so the next receive only ends
+    /// when the shortcut stops or is killed (end of stream or an error).
+    private func watchForClose(_ connection: NWConnection, held: HeldRequest) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] data, _, isComplete, error in
+            if isComplete || error != nil {
+                held.markClosed()
+            } else if data != nil {
+                self?.watchForClose(connection, held: held)
+            }
+        }
+    }
+
+    private func holdForCommand(rid: String?, until deadline: Date, held: HeldRequest, on connection: NWConnection) {
         switch connection.state {
         case .cancelled, .failed:
-            // Shortcuts gave up on this request: leave the queue untouched.
             return
         default:
             break
+        }
+        if held.isClosed {
+            // The shortcut stopped while waiting. Leave the queue untouched:
+            // taking a command now would report it as delivered (ACK) while
+            // nobody runs it.
+            connection.cancel()
+            return
         }
         if let rid = rid, !isActiveRunner(rid) {
             respond("exit", contentType: "text/plain", on: connection)
             return
         }
         if let command = commandQueue.dequeueIfAvailable() {
-            dispatch(command)
-            respond(Self.textLine(for: command), contentType: "text/plain", on: connection)
+            respond(Self.textLine(for: command), contentType: "text/plain", on: connection) { [weak self] delivered in
+                guard let self = self else { return }
+                if delivered {
+                    // ACK and "Tap Play" only once Shortcuts has the command.
+                    self.dispatch(command)
+                } else {
+                    self.commandQueue.putBack(command)
+                }
+            }
             return
         }
         if Date() >= deadline {
@@ -247,7 +297,7 @@ final class LocalHttpServer: ObservableObject {
             return
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.holdForCommand(rid: rid, until: deadline, on: connection)
+            self?.holdForCommand(rid: rid, until: deadline, held: held, on: connection)
         }
     }
 
