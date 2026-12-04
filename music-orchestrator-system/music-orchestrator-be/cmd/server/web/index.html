@@ -46,6 +46,9 @@
     .btn.danger { background: var(--danger); color: #fff; }
     .btn.secondary { background: #334155; color: var(--text); }
     .btn.sm { padding: 5px 10px; font-size: 0.8rem; }
+    .btn:disabled { opacity: 0.4; cursor: default; }
+    .pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+    .pager .count { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
     .tab-pane { display: none; }
     .tab-pane.active { display: block; }
     table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
@@ -250,7 +253,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
         <div class="card-header">
           <h2>Nhật Ký Vận Hành Hệ Thống</h2>
           <div class="actions">
-            <input id="logFilterInput" type="text" placeholder="Lọc theo Device ID hoặc nền tảng..." oninput="renderTelemetry()" />
+            <input id="logFilterInput" type="text" placeholder="Lọc theo Device ID hoặc nền tảng..." oninput="setLogPage(1)" />
             <a class="btn secondary sm" href="/api/v1/admin/telemetry/export.csv" style="text-decoration:none;">Xuất CSV</a>
           </div>
         </div>
@@ -268,6 +271,8 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
             <tbody id="telemetryTableBody"></tbody>
           </table>
         </div>
+        <div class="pager" id="telemetryPager"></div>
+        <div class="hint">Chỉ giữ 200 dòng mới nhất, dòng cũ hơn tự xoá.</div>
       </div>
     </div>
 

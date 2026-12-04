@@ -123,7 +123,8 @@ Bộ giả lập còn thử token sai, gói rác, gói quá lớn và kết nố
 
 Những gì lần giả lập 200 máy dẫn tới thay đổi:
 - **Lưu trạng thái gộp.** Trạng thái thiết bị, tiến độ và nhật ký được ghi xuống `state.json` **tối đa 1 lần/giây**; trước đó mỗi cập nhật ghi lại cả file, khoảng 100 lần/giây với 200 máy. Thao tác của người quản trị (mật khẩu, đăng nhập, cài đặt, danh mục) vẫn ghi ngay. Tắt server bằng Ctrl+C, `systemctl stop` hoặc `docker stop` sẽ ghi nốt phần còn chờ; nếu tắt cưỡng bức (kill -9, mất điện) có thể mất tối đa khoảng 1 giây cập nhật gần nhất.
-- **Nhật ký gọn hơn.** Không còn ghi từng `ACK_*` và từng lần đọc "Tap Play" thành công; ACK gần nhất vẫn hiện ở cột tiến trình của thiết bị. Các dòng quan trọng (`NO_ACK`, `ALERT_*`, `ASSISTIVE_SKIPPED`…) không bị đẩy khỏi nhật ký 1000 dòng nữa.
+- **Nhật ký gọn hơn.** Không còn ghi từng `ACK_*` và từng lần đọc "Tap Play" thành công; ACK gần nhất vẫn hiện ở cột tiến trình của thiết bị. Các dòng quan trọng (`NO_ACK`, `ALERT_*`, `ASSISTIVE_SKIPPED`…) không bị đẩy khỏi nhật ký nhanh như trước.
+- **Nhật ký giữ 200 dòng.** Server chỉ giữ 200 dòng mới nhất; dòng cũ hơn tự xoá khi có dòng mới (file `state.json` cũ có nhiều hơn cũng được cắt còn 200 khi khởi động). Tab *3. Nhật ký Hoạt động* chia trang, 20 dòng mỗi trang; ô lọc tìm trên cả 200 dòng. *Xuất CSV* cũng xuất 200 dòng này.
 - **Thay danh mục khi bật phát ngẫu nhiên:** mỗi máy được chia một album ngẫu nhiên, không cùng dồn về album đầu.
 - **Trùng Device ID:** khi hai máy dùng chung một Device ID và đá nhau liên tục, Nhật ký ghi `DUPLICATE_DEVICE_ID` (tối đa 1 lần mỗi 10 phút) và Dashboard hiện cảnh báo ở dòng thiết bị đó.
 

@@ -283,6 +283,14 @@ async function loadTelemetry() {
   renderTelemetry();
 }
 
+const LOG_PAGE_SIZE = 20;
+let logPage = 1;
+
+function setLogPage(p) {
+  logPage = p;
+  renderTelemetry();
+}
+
 function renderTelemetry() {
   const kw = (document.getElementById("logFilterInput").value || "").toLowerCase();
   const filtered = cachedTelemetry.filter(l =>
@@ -290,7 +298,12 @@ function renderTelemetry() {
     (l.platform || "").toLowerCase().includes(kw) ||
     (l.message || "").toLowerCase().includes(kw)
   );
-  document.getElementById("telemetryTableBody").innerHTML = filtered.map(l => `
+  const pages = Math.max(1, Math.ceil(filtered.length / LOG_PAGE_SIZE));
+  logPage = Math.min(Math.max(1, logPage), pages);
+  const start = (logPage - 1) * LOG_PAGE_SIZE;
+  const rows = filtered.slice(start, start + LOG_PAGE_SIZE);
+
+  document.getElementById("telemetryTableBody").innerHTML = rows.length ? rows.map(l => `
     <tr>
       <td><small>${new Date(l.created_at).toLocaleString()}</small></td>
       <td><strong>${escapeHtml(l.device_id)}</strong></td>
@@ -298,7 +311,16 @@ function renderTelemetry() {
       <td>${escapeHtml(l.action)}</td>
       <td>${escapeHtml(l.message)}</td>
     </tr>
-  `).join("");
+  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">${kw ? "Không có dòng nào khớp bộ lọc." : "Chưa có nhật ký."}</td></tr>`;
+
+  let pager = `<button class="btn secondary sm" ${logPage <= 1 ? "disabled" : ""} onclick="setLogPage(${logPage - 1})">‹ Trước</button>`;
+  for (let p = 1; p <= pages; p++) {
+    pager += `<button class="btn sm ${p === logPage ? "" : "secondary"}" onclick="setLogPage(${p})">${p}</button>`;
+  }
+  pager += `<button class="btn secondary sm" ${logPage >= pages ? "disabled" : ""} onclick="setLogPage(${logPage + 1})">Sau ›</button>`;
+  const shown = rows.length ? `${start + 1}–${start + rows.length}` : "0";
+  pager += `<span class="count">${shown} / ${filtered.length} dòng</span>`;
+  document.getElementById("telemetryPager").innerHTML = pager;
 }
 
 document.getElementById("changePassForm").addEventListener("submit", async (e) => {

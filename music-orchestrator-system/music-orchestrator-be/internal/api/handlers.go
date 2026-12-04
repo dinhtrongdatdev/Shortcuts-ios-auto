@@ -481,11 +481,11 @@ func (h *Handler) PostTelemetry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListTelemetry(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, h.store.ListTelemetry(200))
+	writeJSON(w, http.StatusOK, h.store.ListTelemetry(0))
 }
 
 func (h *Handler) ExportTelemetryCSV(w http.ResponseWriter, r *http.Request) {
-	logs := h.store.ListTelemetry(1000)
+	logs := h.store.ListTelemetry(0)
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=telemetry_export.csv")
 	writer := csv.NewWriter(w)

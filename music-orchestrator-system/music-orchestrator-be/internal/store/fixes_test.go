@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -72,6 +74,52 @@ func TestDeviceTokenIsAlwaysTheConfiguredOne(t *testing.T) {
 	t.Cleanup(func() { _ = again.Close() })
 	if got := again.GetSettings().DeviceAPIToken; got != "dev-token-2026-change-me" {
 		t.Fatalf("device token after restart = %q, want the configured one", got)
+	}
+}
+
+// Only the newest 200 log lines are kept, also from an older state.json
+// that kept up to 1000.
+func TestTelemetryKeepsNewest200(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	cfg := &config.Config{DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123", DataFile: path}
+	st, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 250; i++ {
+		st.AddTelemetry(models.TelemetryLog{ID: fmt.Sprintf("t%d", i), Action: "X"})
+	}
+	logs := st.ListTelemetry(0)
+	if len(logs) != store.MaxTelemetry || logs[0].ID != "t249" || logs[len(logs)-1].ID != "t50" {
+		t.Fatalf("kept %d lines, first %s, last %s; want 200 lines t249..t50", len(logs), logs[0].ID, logs[len(logs)-1].ID)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A state.json written by an older version with 1000 lines.
+	raw, _ := os.ReadFile(path)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	old := make([]map[string]any, 1000)
+	for i := range old {
+		old[i] = map[string]any{"id": fmt.Sprintf("old%d", i), "action": "X"}
+	}
+	doc["telemetry"] = old
+	raw, _ = json.Marshal(doc)
+	if err := os.WriteFile(path, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	again, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = again.Close() })
+	logs = again.ListTelemetry(0)
+	if len(logs) != store.MaxTelemetry || logs[0].ID != "old0" {
+		t.Fatalf("after loading 1000 old lines kept %d, first %s; want 200 from old0", len(logs), logs[0].ID)
 	}
 }
 

@@ -148,6 +148,10 @@ func (s *Store) load(cfg *config.Config) error {
 	// The device token is fixed (internal use): always the configured one,
 	// even if an older version saved a rotated token in state.json.
 	s.data.Settings.DeviceAPIToken = cfg.DefaultDeviceTok
+	// Older versions kept up to 1000 log lines.
+	if len(s.data.Telemetry) > MaxTelemetry {
+		s.data.Telemetry = s.data.Telemetry[:MaxTelemetry]
+	}
 
 	for _, d := range s.data.Devices {
 		d.Online = false
@@ -630,16 +634,23 @@ func (s *Store) GetCatalog() []models.MediaItem {
 
 // --- Telemetry Methods ---
 
+// MaxTelemetry is how many log lines are kept, newest first; older lines
+// are deleted as new ones arrive.
+const MaxTelemetry = 200
+
 func (s *Store) AddTelemetry(entry models.TelemetryLog) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if entry.CreatedAt.IsZero() {
 		entry.CreatedAt = time.Now()
 	}
-	s.data.Telemetry = append([]models.TelemetryLog{entry}, s.data.Telemetry...)
-	if len(s.data.Telemetry) > 1000 {
-		s.data.Telemetry = s.data.Telemetry[:1000]
+	n := len(s.data.Telemetry)
+	if n >= MaxTelemetry {
+		n = MaxTelemetry - 1
 	}
+	logs := make([]models.TelemetryLog, 0, n+1)
+	logs = append(logs, entry)
+	s.data.Telemetry = append(logs, s.data.Telemetry[:n]...)
 	s.markDirtyLocked()
 }
 
