@@ -48,6 +48,11 @@ struct SetupGuideView: View {
                     title: "Chạy khi khoá màn hình (nếu có)",
                     detail: "Trong phím tắt, chạm ⓘ ở thanh dưới → nếu thấy Cho phép chạy khi bị khoá (Allow Running When Locked) thì bật. Một số bản iOS 16 không có mục này: bỏ qua bước này.",
                     copies: []))
+                StepRow(step: GuideStep(
+                    marker: "3",
+                    title: "Cho app tự phát album (Apple Music)",
+                    detail: "Lần đầu bấm Kết nối, app hỏi quyền truy cập Apple Music: chọn OK. Phím tắt chỉ mở trang album; app dùng quyền này để bấm phát đúng album đó. Nếu lỡ chọn Không cho phép: Cài đặt → MusicBridgeApp → bật Phương tiện & Apple Music.",
+                    copies: []))
                 VerifyRow(text: "Khoá màn hình 1 phút rồi mở app: \"Shortcuts poll gần nhất\" vẫn mới.")
             }
 

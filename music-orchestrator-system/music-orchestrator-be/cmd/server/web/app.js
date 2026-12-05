@@ -86,6 +86,7 @@ async function loadDevices() {
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
+        ${stoppedHtml(d)}
         ${shortcutStatusHtml(d)}
       </td>
       <td><div class="actions">
@@ -433,8 +434,11 @@ async function deviceWorker(id, action) {
   const res = await apiFetch(`/api/v1/admin/devices/${id}/${action}`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) showToast("Lỗi: " + data.error);
+  else if (action === "stop") showToast(`Đã dừng ${id}: máy giữ trạng thái dừng tới khi bấm Start Auto`);
   else showToast(`Đã gửi lệnh ${action.toUpperCase()} tới ${id}`);
   loadDevices();
+  refreshDevicesSoon();
+  loadTelemetry();
 }
 
 async function sendDeviceCmd(id, action) {
@@ -468,11 +472,17 @@ async function batchAction(action) {
   if (res.ok) {
     const data = await res.json();
     let msg = `Đã thực thi lệnh hàng loạt: ${action}`;
-    if (data.sent !== undefined) msg = `Đã gửi ${action} tới ${data.sent} máy`;
-    if (data.skipped) msg += ` (bỏ qua ${data.skipped} máy dùng app iOS cũ, không biết đang phát hay dừng)`;
+    if (action === "stop_all") {
+      msg = `Đã dừng ${data.stopped} máy`;
+      if (data.offline > 0) msg += ` (${data.offline} máy offline sẽ dừng khi kết nối lại)`;
+    } else if (data.sent !== undefined) {
+      msg = `Đã gửi ${action} tới ${data.sent} máy`;
+      if (data.skipped) msg += ` (bỏ qua ${data.skipped} máy dùng app iOS cũ, không biết đang phát hay dừng)`;
+    }
     showToast(msg);
     loadDevices();
     refreshDevicesSoon();
+    loadTelemetry();
   }
 }
 
@@ -633,6 +643,14 @@ function fmtAgo(sec) {
 }
 
 // What the iPhone itself reports, as opposed to the server's own timers.
+// A phone stopped from the dashboard stays stopped (auto-start skips it)
+// until Start is pressed.
+function stoppedHtml(d) {
+  if (!d.stopped_by_user) return "";
+  const pending = d.stop_undelivered ? " Lệnh dừng sẽ gửi khi iPhone kết nối lại." : "";
+  return `<span class="sub warn-text">Đã dừng bằng tay: không tự chạy lại cho tới khi bấm Start Auto.${pending}</span>`;
+}
+
 function shortcutStatusHtml(d) {
   if (!d.supports_ack) {
     return `<span class="sub warn-text">App iOS bản cũ: chưa có xác nhận từ Shortcuts</span>`;

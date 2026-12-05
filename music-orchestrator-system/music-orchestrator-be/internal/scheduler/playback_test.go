@@ -89,11 +89,34 @@ func TestStopPausesMusicOnlyWhenTheAppKnowsTheState(t *testing.T) {
 		t.Fatalf("Stop toggled the old app %d times: it could start paused music", n)
 	}
 
-	// Stop with no worker running still pauses the music.
+	// Stop with no worker running still stops and pauses the music: it may
+	// still be playing after a server restart.
 	h.engine.StopDeviceWorker("new")
-	waitFor(t, "second pause", func() bool { return newApp.count(models.ActionPause) == 2 })
-	if newApp.count(models.ActionStop) != 1 {
-		t.Fatalf("no worker to stop, but stop was sent again")
+	waitFor(t, "second stop + pause", func() bool {
+		return newApp.count(models.ActionStop) == 2 && newApp.count(models.ActionPause) == 2
+	})
+}
+
+// A Stop pressed while the phone was offline also pauses the music once it
+// reconnects, on an app that reports its playback state.
+func TestMissedStopPausesOnReconnect(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "album opened", func() bool { return dev.count(models.ActionOpenURL) >= 1 })
+	dev.drop()
+	waitFor(t, "device offline", func() bool { return !h.hub.IsOnline("ip1") })
+	h.engine.StopDeviceWorker("ip1")
+
+	dev2 := h.connect("ip1", "ack,heartbeat,playback", true, true)
+	waitFor(t, "stop + pause after reconnect", func() bool {
+		return dev2.count(models.ActionStop) == 1 && dev2.count(models.ActionPause) == 1
+	})
+	time.Sleep(20 * testUnit)
+	if n := dev2.count(models.ActionOpenURL); n != 0 {
+		t.Fatalf("stopped phone got %d open_url after reconnecting", n)
 	}
 }
 

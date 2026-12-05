@@ -256,6 +256,12 @@ type Device struct {
 	OfflineSince time.Time `json:"offline_since"`
 	// Last time connections were seen replacing each other under this ID.
 	DuplicateSuspectedAt time.Time `json:"duplicate_suspected_at"`
+	// Set by Stop / Stop All on the dashboard and cleared by Start: while
+	// set, auto-start on connect leaves this phone stopped.
+	StoppedByUser bool `json:"stopped_by_user"`
+	// A Stop that found the phone offline; it is sent when the phone
+	// reconnects.
+	StopUndelivered bool `json:"stop_undelivered"`
 }
 
 type TelemetryLog struct {

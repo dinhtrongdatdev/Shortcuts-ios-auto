@@ -26,7 +26,7 @@ go run ./cmd/server
 ## 3. Thiết lập iPhone (bắt buộc cả App Swift lẫn Apple Shortcuts)
 App Swift chỉ nhận lệnh, giữ chạy nền và mở cổng `127.0.0.1:8080`. iOS không cho app chạy nền tự mở ứng dụng nhạc hay bấm Play/Next, nên phải có phím tắt `MusicBridgeRunner` để làm việc đó. Thiếu phím tắt, Dashboard báo *"Shortcuts: chưa chạy"* và server tạm dừng điều phối.
 
-Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền chạy khi khoá màn hình, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (3 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
+Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1, chạy khi khoá và Apple Music, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (3 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
 
 ## 4. Định dạng danh sách album
 
@@ -60,6 +60,8 @@ Album nhập từ bản v3 được tự điền giá trị mặc định khi se
 ## 5. Thay đổi ở v4
 
 - **Đã gỡ giờ nghỉ (Quiet Hours) và Voice Control (12/2026).** Server điều phối suốt ngày đêm, không còn trạng thái `QuietHoursRest`. App không còn đọc "Tap Play"; server không còn gửi các trường `trigger_assistive_play`, `assistive_*`, `voice_control_sleep`.
+- **Stop / Stop All dừng ngay và giữ trạng thái dừng (app 4.3, 12/2026).** Bấm Stop luôn gửi lệnh `stop` tới iPhone, kể cả khi máy không có worker đang chạy (ví dụ sau khi server khởi động lại). App 4.3 dừng Apple Music ngay khi nhận lệnh qua WebSocket, không chờ phím tắt. App báo được trạng thái nhạc (v4.2 trở lên) còn nhận thêm `pause`, để Shortcuts dừng cả Spotify, Amazon, YouTube Music nếu đang phát; khi app vừa tự dừng Apple Music thì `pause` này không bấm Play/Pause nữa (bấm sẽ làm nhạc phát lại). Máy đã Stop không bị *Tự động khởi chạy* bật lại khi kết nối lại hay khi server khởi động lại, cho tới khi bấm **Start Auto** / **Start All**. Máy đang offline lúc bấm Stop sẽ nhận lệnh dừng khi kết nối lại (`STOP_DELIVERED` trong Nhật ký). Stop All ghi một dòng `STOP_ALL` và báo số máy đã dừng, số máy đang offline. App 4.1 trở xuống chỉ dừng điều phối, nhạc trên iPhone vẫn phát tiếp.
+- **Tự phát album Apple Music (app 4.3, 12/2026).** Mở link album chỉ hiện trang album chứ không phát. Sau khi phím tắt mở link, App MusicBridge bảo ứng dụng Music phát đúng album/playlist đó theo mã trong link (cần cho phép quyền Apple Music một lần). Nếu sau vài giây Music vẫn không phát, App gửi `AUTOPLAY_FAILED` kèm lý do vào Nhật ký. Các nền tảng khác chưa có bước này.
 - **ACK thật từ iPhone:** khi Shortcuts lấy lệnh từ `127.0.0.1:8080`, App gửi `ACK_*` qua WebSocket. Server chỉ bắt đầu đếm thời gian nghe sau khi có ACK. Nếu quá ~30s không có ACK, server ghi `NO_ACK` và sau 3 lần sẽ bỏ qua album đó.
 - **Phát hiện Shortcuts dừng:** App gửi heartbeat mỗi khi Shortcuts poll. Nếu quá 45s không thấy poll, server tạm ngưng điều phối (`SHORTCUT_STALLED`), Dashboard hiện cảnh báo, và App tự mở lại phím tắt hoặc gửi thông báo cho bạn.
 - **Ngẫu nhiên hoá:** số bài, nghe ngắn hay nghe trọn, khoảng nghỉ giữa album đều ngẫu nhiên theo quy tắc của từng album.
@@ -87,11 +89,11 @@ App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu 
 - Khi đã biết tổng số bài, kiểu nhập số bài cũng không phát quá số bài thật của album (album 5 bài với quy tắc 4–6 bài sẽ phát 4–5 bài).
 - Nhập lại một album đã có (cùng link) thì giữ tổng số bài đã biết.
 
-**Biết iPhone đang phát hay dừng** (cần app iOS **v4.2**):
+**Biết iPhone đang phát hay dừng** (cần app iOS **v4.2** trở lên):
 - App đọc trạng thái âm thanh của máy mỗi giây và báo về server khi đổi. Ứng dụng nhạc nào đang phát (Apple Music, Spotify, Amazon, YouTube Music) cũng nhận được. Ứng dụng nhạc đã dừng hoặc hết album đều tính là "đang dừng".
 - Dashboard, cột *Trạng thái*: `▶ Đang phát nhạc` hoặc `⏸ Nhạc đang dừng`. Cột *Lệnh tức thời* chỉ hiện nút đúng với trạng thái: đang phát thì có **⏸ Pause**, đang dừng thì có **▶ Play**.
 - Server có hai lệnh mới `play` và `pause` thay cho `play_pause` mù. App chỉ bấm Play/Pause trong Shortcuts khi cần (đang dừng mà nhận `pause` thì không làm gì), nên bấm nhầm hay lệnh bị trễ không còn làm đảo ngược trạng thái. Lượt tạm dừng giữa bài của Auto cũng dùng `pause` rồi `play`.
-- **Stop** (và Stop All, Xoá thiết bị) giờ vừa dừng Auto vừa tạm dừng nhạc nếu đang phát. Khởi động lại Auto (bấm Start khi đang chạy) không dừng nhạc.
+- **Stop** (và Stop All, Xoá thiết bị) giờ vừa dừng Auto vừa tạm dừng nhạc nếu đang phát, và máy giữ trạng thái dừng tới khi bấm Start (xem mục Stop ở trên). Khởi động lại Auto (bấm Start khi đang chạy) không dừng nhạc.
 - Nút **⏸ Pause tất cả / ▶ Play tất cả** chỉ gửi tới máy báo được trạng thái.
 - **Không cần sửa phím tắt** `MusicBridgeRunner`: app vẫn chỉ đưa cho Shortcuts chữ `play_pause` như cũ.
 - App iOS cũ (v4.1 trở xuống) vẫn chạy: server đổi `play`/`pause` thành `play_pause` cho các máy này, Dashboard hiện *"không rõ đang phát hay dừng"* và giữ nút Play/Pause cũ. Stop không gửi lệnh tạm dừng tới app cũ, vì lệnh đảo có thể làm nhạc đang dừng phát lên.

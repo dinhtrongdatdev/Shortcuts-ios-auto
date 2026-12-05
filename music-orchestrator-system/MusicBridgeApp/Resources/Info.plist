@@ -27,6 +27,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Ứng dụng cần quyền Apple Music để tự phát album hoặc playlist mà máy chủ điều phối gửi tới.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Ứng dụng cần quyền mạng cục bộ để giao tiếp với Apple Shortcuts và máy chủ điều phối.</string>
 </dict>

@@ -10,6 +10,7 @@ struct StatusView: View {
     @StateObject private var playback: PlaybackMonitor
     @StateObject private var watchdog = ShortcutWatchdog()
     @StateObject private var networkAlert = NetworkAlert()
+    @StateObject private var musicStarter: AppleMusicStarter
     @Environment(\.scenePhase) private var scenePhase
 
     /// Fixed internal backend: the app is only used inside our own setup,
@@ -28,13 +29,28 @@ struct StatusView: View {
         let server = LocalHttpServer(port: 8080, commandQueue: queue)
         let socket = WebSocketManager(commandQueue: queue)
         let monitor = PlaybackMonitor()
+        let starter = AppleMusicStarter()
 
         // Report what really happens on the iPhone back to the backend.
         server.onPoll = { [weak socket] in
             socket?.sendHeartbeatIfDue()
         }
-        server.onDispatch = { [weak socket] cmd in
+        server.onDispatch = { [weak socket, weak starter] cmd in
             socket?.sendAck(for: cmd)
+            // The shortcut only opens the album page; press Play for it.
+            starter?.startSoon(cmd) { message in
+                socket?.sendAutoplayFailure(for: cmd, message: message)
+            }
+        }
+        // Stop must not wait for the shortcut's next poll (or for a shortcut
+        // that has stopped): pause Music as soon as the command arrives.
+        socket.onCommand = { [weak starter, weak monitor] cmd in
+            guard cmd.action == "stop", let starter = starter else { return }
+            if starter.stopNow() {
+                // The server's "pause" follows the stop: Music is being
+                // paused already, so it must not toggle it back on.
+                monitor?.expect(false, for: 8)
+            }
         }
         // Whether music is playing: shown on the dashboard, and used to
         // press Play/Pause only when "play" or "pause" needs it.
@@ -52,6 +68,7 @@ struct StatusView: View {
         _localServer = StateObject(wrappedValue: server)
         _wsManager = StateObject(wrappedValue: socket)
         _playback = StateObject(wrappedValue: monitor)
+        _musicStarter = StateObject(wrappedValue: starter)
     }
 
     var body: some View {
@@ -152,6 +169,8 @@ struct StatusView: View {
                             .foregroundColor(.red)
                     }
 
+                    musicAccessRow
+
                     HStack {
                         Text("Background Keep-Alive")
                         Spacer()
@@ -212,6 +231,7 @@ struct StatusView: View {
             if phase == .active {
                 watchdog.check()
                 networkAlert.check()
+                musicStarter.refreshAuthorization()
             }
         }
     }
@@ -374,8 +394,47 @@ extension StatusView {
         }
     }
 
+    /// Apple Music access, which the app needs to press Play on the album
+    /// the shortcut opened.
+    @ViewBuilder
+    private var musicAccessRow: some View {
+        let status = musicStarter.authorization
+        HStack {
+            Text("Quyền Apple Music")
+            Spacer()
+            switch status {
+            case .authorized:
+                Text("Đã cho phép").foregroundColor(.green)
+            case .notDetermined:
+                Text("Chưa cấp").foregroundColor(.orange)
+            default:
+                Text("Bị từ chối").foregroundColor(.red)
+            }
+        }
+        switch status {
+        case .authorized:
+            EmptyView()
+        case .notDetermined:
+            Button("Cho phép app tự phát album") {
+                musicStarter.requestAuthorizationIfNeeded()
+            }
+        default:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Thiếu quyền này, album chỉ mở ra mà không phát. Bật lại: Cài đặt → MusicBridgeApp → Phương tiện & Apple Music.")
+                    .font(.caption)
+                    .foregroundColor(.red)
+                Button("Mở Cài đặt") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+            }
+        }
+    }
+
     private func startServices() {
         checkResult = nil
+        musicStarter.requestAuthorizationIfNeeded()
         keepAlive.start()
         // After keepAlive: the reading needs our audio session active.
         playback.start()

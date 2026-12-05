@@ -305,8 +305,8 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 		count := h.engine.StartAllOnline()
 		writeJSON(w, http.StatusOK, map[string]any{"started": count})
 	case "stop_all":
-		h.engine.StopAll()
-		writeJSON(w, http.StatusOK, map[string]any{"stopped": true})
+		stopped, offline := h.engine.StopAll()
+		writeJSON(w, http.StatusOK, map[string]any{"stopped": stopped, "offline": offline})
 	case "play", "pause", "play_pause", "next":
 		sent, skipped := 0, 0
 		pollSec := h.store.GetSettings().DefaultPollSec

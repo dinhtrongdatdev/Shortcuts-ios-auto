@@ -48,6 +48,7 @@ Mẹo thao tác:
 
 1. Lần chạy thử đầu tiên, khi iOS hỏi quyền kết nối tới `127.0.0.1`, chọn **Luôn cho phép (Always Allow)**. Lần đầu mở link album cũng có thể bị hỏi: chọn **Luôn cho phép**.
 2. Trong phím tắt, chạm ⓘ ở thanh dưới. Nếu có **Cho phép chạy khi bị khoá (Allow Running When Locked)** thì bật. Một số bản iOS 16 không có mục này: bỏ qua.
+3. Lần đầu bấm **Kết nối** trong App MusicBridge, app hỏi quyền truy cập **Apple Music**: chọn **OK**. Phím tắt chỉ mở trang album; app (từ bản 4.3) dùng quyền này để bấm phát đúng album/playlist đó. Lỡ chọn *Không cho phép*: **Cài đặt → MusicBridgeApp → bật Phương tiện & Apple Music**.
 
 **Kiểm tra:** khoá màn hình iPhone 1 phút rồi mở app: *Shortcuts poll gần nhất* vẫn mới.
 
@@ -86,6 +87,7 @@ Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở ta
 |---|---|
 | *Local Server* trong app hiện `Lỗi` | App tự thử lại sau 1, 2, 4, 8… giây và ghi lý do ngay bên dưới. Đợi vài giây hoặc bấm lại nút 1. |
 | Dashboard hiện *Shortcuts: chưa chạy* / *đã dừng?* | Bấm nút 2 trong app, hoặc mở app để Automation A chạy phím tắt. |
+| Album Apple Music mở ra nhưng không phát, Nhật ký có `AUTOPLAY_FAILED` | Xem lời nhắn đi kèm. *Chưa cấp quyền Apple Music*: mở app và cho phép (bước 2, mục 3). Các lỗi khác: kiểm tra tài khoản còn gói Apple Music và mạng tải được nhạc (thử phát tay một bài). |
 | Có `NO_ACK` trong Nhật ký | Phím tắt không lấy lệnh kịp. Kiểm tra phím tắt còn chạy và đã được cấp quyền *Luôn cho phép* (bước 2). |
 | Dải đỏ nhấp nháy *"Mất kết nối máy chủ"* trong app | iPhone không tới được server quá 20 giây. Kiểm tra Wi-Fi/4G, Backend URL, và server còn chạy. App tự thử kết nối lại; khi được, dải đỏ biến mất và có thông báo "Đã kết nối lại máy chủ". |
 
@@ -97,7 +99,7 @@ Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở ta
 | 2 | **Request bị chia nhỏ:** chạy app trong **iOS Simulator** trên máy Mac, rồi chạy lệnh bên dưới trên Terminal của Mac. | Nhận `HTTP/1.1 200 OK` kèm `{"status":"ok",...}`. |
 | 3 | **Tự nối vòng:** tạo bản sao phím tắt, đặt `Repeat` = `3`, chạy thử. | Sau 3 nhịp, phím tắt tự gọi lại chính nó và tiếp tục chạy. *Shortcuts poll gần nhất* không bị ngắt quá vài giây. |
 | 4 | **Khoá màn hình:** bật Auto, khoá iPhone, chờ server gửi `open_url`. | Ứng dụng nhạc tự mở, Dashboard nhận `ACK_OPEN_URL`, không có hộp thoại hỏi quyền. |
-| 5 | **Trạng thái nhạc (app v4.2):** bấm Play/Pause trên màn hình khoá rồi xem mục *Nhạc trên máy* trong app và cột *Trạng thái* trên Dashboard. | Cả hai đổi giữa `Đang phát` và `Đang dừng` trong vòng vài giây. Bấm **⏸ Pause** trên Dashboard khi nhạc đang dừng thì không có gì xảy ra; khi đang phát thì nhạc dừng. |
+| 5 | **Trạng thái nhạc (app v4.2 trở lên):** bấm Play/Pause trên màn hình khoá rồi xem mục *Nhạc trên máy* trong app và cột *Trạng thái* trên Dashboard. | Cả hai đổi giữa `Đang phát` và `Đang dừng` trong vòng vài giây. Bấm **⏸ Pause** trên Dashboard khi nhạc đang dừng thì không có gì xảy ra; khi đang phát thì nhạc dừng. |
 
 Lệnh cho test 2:
 ```bash

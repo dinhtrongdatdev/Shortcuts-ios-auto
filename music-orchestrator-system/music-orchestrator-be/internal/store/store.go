@@ -156,6 +156,10 @@ func (s *Store) load(cfg *config.Config) error {
 		d.WorkerRunning = false
 		d.CurrentState = "Idle"
 		d.PlaybackState = ""
+		if d.StoppedByUser {
+			// A Stop outlives a server restart.
+			d.CurrentState = "Stopped"
+		}
 	}
 	// Fill v4 rule fields (track range, switch delay, full listen) for
 	// albums imported by older versions.
@@ -302,9 +306,12 @@ func (s *Store) SetDeviceOnline(id string, online bool) {
 		} else if dev.CurrentState == "Offline" {
 			// Back online: "Offline" would stay on the dashboard until a
 			// worker writes a new state, and forever when none runs.
-			if dev.WorkerRunning {
+			switch {
+			case dev.WorkerRunning:
 				dev.CurrentState = "Đã kết nối lại"
-			} else {
+			case dev.StoppedByUser:
+				dev.CurrentState = "Stopped"
+			default:
 				dev.CurrentState = "Idle"
 			}
 		}

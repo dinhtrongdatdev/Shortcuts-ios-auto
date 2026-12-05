@@ -61,9 +61,10 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 		return fmt.Errorf("danh sách album đang trống")
 	}
 
-	// A restart: the new worker opens an album right away, so the music is
-	// left playing.
-	e.stopWorker(deviceID, false)
+	// A restart: the new album's open_url replaces whatever the phone still
+	// had queued, so the old worker ends without a stop to the phone and the
+	// music is left playing.
+	e.cancelWorker(deviceID)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
@@ -76,61 +77,97 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 		d.WorkerRunning = true
 		d.CurrentState = "Starting"
 		d.ConsecutiveFails = 0
+		d.StoppedByUser = false
+		d.StopUndelivered = false
 	})
 
 	go e.runLoop(ctx, deviceID, w.id)
 	return nil
 }
 
-// StopDeviceWorker stops a device's worker (Stop on the dashboard) and
-// pauses the music on the iPhone if it is playing.
-func (e *Engine) StopDeviceWorker(deviceID string) {
-	e.stopWorker(deviceID, true)
-}
-
-// stopWorker cancels the worker of a device and clears the commands still
-// queued on the iPhone. With pauseMusic, an iPhone that reports its playback
-// state (app v4.2+) also gets "pause", which it only acts on while music is
-// playing; older apps can only toggle, which could start the music, so they
-// get nothing.
-func (e *Engine) stopWorker(deviceID string, pauseMusic bool) {
+// cancelWorker ends the device's worker, if it has one, without telling the
+// phone anything.
+func (e *Engine) cancelWorker(deviceID string) {
 	e.mu.Lock()
 	w, ok := e.workers[deviceID]
 	if ok {
 		delete(e.workers, deviceID)
 	}
 	e.mu.Unlock()
-
-	pollSec := e.store.GetSettings().DefaultPollSec
-	now := time.Now().UnixMilli()
 	if ok {
 		w.cancel()
-		_ = e.hub.SendCommand(deviceID, models.CommandPayload{
-			TaskID:      fmt.Sprintf("stop_%d", now),
-			Action:      models.ActionStop,
-			NextPollSec: pollSec,
-		})
-		e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
-			d.WorkerRunning = false
-			d.CurrentState = "Stopped"
-		})
 	}
-	if !pauseMusic {
-		return
+}
+
+// sendStop tells the phone to stop: "stop" clears the commands still queued
+// on it (app v4.3+ also pauses Apple Music the moment it arrives), and an
+// app that reports its playback state (v4.2+) also gets "pause", which it
+// only acts on while music is playing. Older apps can only toggle, which
+// could start paused music, so they get no pause. It reports whether the
+// phone got the stop.
+func (e *Engine) sendStop(deviceID string) bool {
+	pollSec := e.store.GetSettings().DefaultPollSec
+	now := time.Now().UnixMilli()
+	if e.hub.SendCommand(deviceID, models.CommandPayload{
+		TaskID:      fmt.Sprintf("stop_%d", now),
+		Action:      models.ActionStop,
+		NextPollSec: pollSec,
+	}) != nil {
+		return false
 	}
-	if dev, found := e.store.GetDevice(deviceID); found && dev.SupportsPlayback && e.hub.IsOnline(deviceID) {
+	if dev, ok := e.store.GetDevice(deviceID); ok && dev.SupportsPlayback {
 		_ = e.hub.SendCommand(deviceID, models.CommandPayload{
 			TaskID:      fmt.Sprintf("stop_pause_%d", now),
 			Action:      models.ActionPause,
 			NextPollSec: pollSec,
 		})
 	}
+	return true
 }
 
-// AutoStartOnConnect starts the worker of a device that just connected, when
-// AutoStartDevices is on and there is something to play. A device that comes
-// back after a short drop keeps its running worker instead of restarting.
+// stopDevice is the dashboard's Stop for one phone: end its worker, tell the
+// phone to stop the music now, and keep it stopped, across reconnects and
+// auto-start, until Start is pressed. It reports whether the phone got the
+// stop; an offline phone gets it when it reconnects. It sends the stop
+// whether or not a worker was running, since the music may still be playing
+// after a server restart or a worker that ended on its own.
+func (e *Engine) stopDevice(deviceID string) (delivered bool) {
+	e.cancelWorker(deviceID)
+	delivered = e.sendStop(deviceID)
+	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+		d.WorkerRunning = false
+		d.CurrentState = "Stopped"
+		d.StoppedByUser = true
+		d.StopUndelivered = !delivered
+	})
+	return delivered
+}
+
+// StopDeviceWorker is the Stop button of one phone (also used when a device
+// is deleted).
+func (e *Engine) StopDeviceWorker(deviceID string) {
+	if e.stopDevice(deviceID) {
+		e.logEvent(deviceID, "", "", "STOPPED", "OK", "Đã dừng: lệnh dừng nhạc đã gửi tới iPhone. Máy giữ trạng thái dừng cho tới khi bấm Start.")
+	} else {
+		e.logEvent(deviceID, "", "", "STOPPED", "WARN", "Đã dừng điều phối, nhưng iPhone đang offline: lệnh dừng nhạc sẽ gửi khi máy kết nối lại.")
+	}
+}
+
+// AutoStartOnConnect runs when a device connects. A phone stopped from the
+// dashboard stays stopped (and gets a stop it missed while offline).
+// Otherwise it starts the worker when AutoStartDevices is on and there is
+// something to play; a device that comes back after a short drop keeps its
+// running worker instead of restarting.
 func (e *Engine) AutoStartOnConnect(deviceID string) {
+	if dev, ok := e.store.GetDevice(deviceID); ok && dev.StoppedByUser {
+		if dev.StopUndelivered && e.sendStop(deviceID) {
+			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+				d.StopUndelivered = false
+			})
+			e.logEvent(deviceID, "", "", "STOP_DELIVERED", "OK", "iPhone đã kết nối lại và nhận lệnh dừng nhạc.")
+		}
+		return
+	}
 	if !e.store.GetSettings().AutoStartDevices || len(e.store.GetCatalog()) == 0 {
 		return
 	}
@@ -157,10 +194,24 @@ func (e *Engine) StartAllOnline() int {
 	return started
 }
 
-func (e *Engine) StopAll() {
+// StopAll is Stop for every known phone, logged as one line. It returns how
+// many phones were stopped and how many of them were offline (they get the
+// stop when they reconnect).
+func (e *Engine) StopAll() (stopped, offline int) {
 	for _, d := range e.store.ListDevices() {
-		e.StopDeviceWorker(d.ID)
+		stopped++
+		if !e.stopDevice(d.ID) {
+			offline++
+		}
 	}
+	if stopped > 0 {
+		msg := fmt.Sprintf("Stop All: đã dừng %d máy.", stopped)
+		if offline > 0 {
+			msg += fmt.Sprintf(" %d máy đang offline sẽ nhận lệnh dừng khi kết nối lại.", offline)
+		}
+		e.logEvent("", "", "", "STOP_ALL", "OK", msg)
+	}
+	return stopped, offline
 }
 
 func (e *Engine) sleep(ctx context.Context, sec float64) bool {
@@ -367,8 +418,11 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		if stillOwner {
 			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 				d.WorkerRunning = false
-				// The worker may have written a track state after the drop.
-				if d.Online {
+				// The worker may have written a track state after the drop
+				// or the Stop.
+				if d.StoppedByUser {
+					d.CurrentState = "Stopped"
+				} else if d.Online {
 					d.CurrentState = "Idle"
 				} else {
 					d.CurrentState = "Offline"

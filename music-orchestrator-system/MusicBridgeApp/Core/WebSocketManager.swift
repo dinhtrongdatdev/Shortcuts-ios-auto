@@ -3,10 +3,12 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.2"
+    static let appVersion = "4.3"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
-    static let capabilities = "ack,heartbeat,playback"
+    /// "autoplay": it presses Play for Apple Music albums itself and pauses
+    /// Music the moment a "stop" arrives.
+    static let capabilities = "ack,heartbeat,playback,autoplay"
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
@@ -15,6 +17,10 @@ final class WebSocketManager: ObservableObject {
     /// When the backend became unreachable while a connection was wanted;
     /// nil while connected (main thread).
     @Published private(set) var disconnectedSince: Date?
+
+    /// Every command as it arrives from the backend, before Shortcuts picks
+    /// it up; used to stop the music at once on "stop". Set before connect.
+    var onCommand: ((ActionPayload) -> Void)?
 
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
@@ -92,6 +98,17 @@ final class WebSocketManager: ObservableObject {
             "action": "ACK_" + cmd.action.uppercased(),
             "status": "OK",
             "message": "Shortcuts đã lấy lệnh \(cmd.action)",
+        ], keepIfOffline: true)
+    }
+
+    /// Logs on the dashboard that an album opened but did not start playing.
+    func sendAutoplayFailure(for cmd: ActionPayload, message: String) {
+        send([
+            "task_id": cmd.taskId,
+            "platform": cmd.platform ?? "",
+            "action": "AUTOPLAY_FAILED",
+            "status": "WARN",
+            "message": message,
         ], keepIfOffline: true)
     }
 
@@ -222,6 +239,7 @@ final class WebSocketManager: ObservableObject {
                 }
                 if let data = data, let cmd = try? JSONDecoder().decode(ActionPayload.self, from: data) {
                     self.commandQueue.enqueue(cmd)
+                    self.onCommand?(cmd)
                 }
                 self.receiveLoop(task: task, generation: myGeneration)
 
