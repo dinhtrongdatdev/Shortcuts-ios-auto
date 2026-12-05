@@ -148,6 +148,18 @@ Từ iOS 16 tên máy thường chỉ là "iPhone", nên nhiều máy trùng tê
 - Xoá thiết bị khỏi danh sách thì tên hiển thị cũng mất.
 - API: `PUT /api/v1/admin/devices/{id}` với `{"display_name": "Máy 01"}` (chuỗi rỗng để bỏ tên).
 
+### App iOS 4.4: kết nối lại ngay khi có mạng
+
+Trước đây app thử kết nối lại sau 2, 4, 8, 16 rồi cứ **30 giây** một lần. Máy mất mạng lâu hơn nửa phút thì khi có mạng lại, server phải chờ thêm tới 30 giây mới thấy máy online.
+
+App 4.4 theo dõi Wi-Fi/4G của máy, không cần thao tác gì:
+- **Có mạng lại** (bật lại Wi-Fi, tắt Chế độ máy bay, đổi giữa Wi-Fi và 4G): app kết nối lại sau khoảng **1 giây**, bỏ qua thời gian chờ. Server thấy máy online sau khoảng 1–3 giây. Dashboard tự làm mới mỗi 5 giây, nên dòng máy chuyển online sau tối đa khoảng 8 giây. Tin Telegram "đã kết nối lại" (nếu bật) đi ở lượt kiểm tra cảnh báo kế tiếp, thêm tối đa 10 giây.
+- **Có mạng nhưng không tới được server** (server tắt, sai Backend URL): vẫn thử lại sau 2, 4, 8, 16 rồi 30 giây một lần, để không dội liên tục vào server.
+- **Một lần kết nối treo** (Wi-Fi không có internet): bỏ sau **15 giây** và thử lại, thay vì treo tới 60 giây.
+- **Kết nối chết lặng lẽ:** app ping server mỗi 25 giây; không có phản hồi trong 10 giây thì kết nối lại. Khi máy đổi giữa Wi-Fi và 4G, app ping ngay để kiểm tra.
+
+Chỉ cần cài lại app trên iPhone; server và phím tắt không đổi.
+
 ## 6. Cảnh báo mạng iPhone qua Telegram
 
 Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc chat riêng của bạn (Telegram Bot API `sendMessage`), không cần n8n hay dịch vụ trung gian. Cảnh báo về Zalo qua n8n đã được gỡ.
@@ -178,7 +190,7 @@ Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc c
   Kiểm tra Wi-Fi/4G của các máy và app MusicBridge.
   ```
 
-**Trên iPhone:** nếu app không kết nối được tới server quá 20 giây, màn hình chính hiện **dải đỏ nhấp nháy "Mất kết nối máy chủ"** và gửi thông báo. Thông báo được nhắc lại mỗi 10 phút; khi kết nối lại thì có thông báo "Đã kết nối lại máy chủ".
+**Trên iPhone:** nếu app không kết nối được tới server quá 20 giây, màn hình chính hiện **dải đỏ nhấp nháy "Mất kết nối máy chủ"** và gửi thông báo. Thông báo được nhắc lại mỗi 10 phút; khi kết nối lại thì có thông báo "Đã kết nối lại máy chủ". Từ app 4.4, máy kết nối lại trong vài giây sau khi có mạng lại (xem mục *App iOS 4.4* ở trên).
 
 **Cài đặt** (một lần), ở tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo mạng iPhone qua Telegram*:
 1. **Tạo bot:** trong Telegram mở **@BotFather**, gõ `/newbot`, đặt tên. BotFather trả về **bot token** dạng `123456789:AAH...`. Dán token vào ô *Bot token*.
