@@ -18,6 +18,9 @@ const (
 	launchSettleSec   = 7  // wait after open_url before the first track counts
 	switchPauseSec    = 2  // after pausing the old platform, before opening the new one
 	afterPlaySec      = 2  // after pressing Play on a freshly opened album
+	reopenAfterSec    = 25 // music paused on its own this long mid-album: open the album again
+	reopenCheckSec    = 5  // how often a listen looks at the playback state
+	maxReopens        = 2  // reopens per album before giving up on it
 	afterNextSec      = 2  // gap after a "next" before the next track counts
 	failureBackoffSec = 5  // wait before retrying after a failed album start
 	offlineGraceSec   = 60 // how long a worker survives a WebSocket drop
@@ -217,7 +220,11 @@ func (e *Engine) StopAll() (stopped, offline int) {
 }
 
 func (e *Engine) sleep(ctx context.Context, sec float64) bool {
-	timer := time.NewTimer(e.secs(sec))
+	return e.sleepFor(ctx, e.secs(sec))
+}
+
+func (e *Engine) sleepFor(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -506,6 +513,129 @@ func (e *Engine) logStoppedOffline(deviceID string) {
 	e.logEvent(deviceID, "", "", "WORKER_STOPPED_OFFLINE", "WARN", msg)
 }
 
+// albumRun is one album being played on one phone.
+type albumRun struct {
+	item       models.MediaItem
+	task       string
+	nextTaskID func(models.ActionType) string
+	// When the album was opened: a pause pressed on the dashboard after it
+	// keeps the engine from reopening the album.
+	openedAt time.Time
+	// When the engine last did something meant to leave music playing
+	// (opened the album, pressed Play). Music paused since then, for
+	// longer than reopenAfterSec, stopped on its own.
+	wantPlayingSince time.Time
+	reopens          int
+	gaveUp           bool
+}
+
+// pressPlay starts an album the iOS app cannot start itself. The link only
+// shows the album page: the app (v4.3+) starts Apple Music albums itself,
+// while Spotify, Amazon Music and YouTube Music need Play, which the app
+// presses only while nothing is playing. Apps that cannot report the
+// playback state would get a blind toggle, so they get nothing.
+func (e *Engine) pressPlay(ctx context.Context, deviceID string, run *albumRun, supportsPlayback bool) (albumOutcome, bool) {
+	if run.item.Platform == models.PlatformAppleMusic || !supportsPlayback {
+		return 0, true
+	}
+	e.setState(deviceID, fmt.Sprintf("Bấm Play (%s)", run.item.Platform))
+	if res := e.dispatch(ctx, deviceID, models.CommandPayload{
+		TaskID:      run.nextTaskID(models.ActionPlay),
+		Action:      models.ActionPlay,
+		Platform:    run.item.Platform,
+		NextPollSec: e.pollSec(),
+	}); res != dispatchOK {
+		return outcomeOf(res), false
+	}
+	if !e.sleep(ctx, afterPlaySec) {
+		return albumStopped, false
+	}
+	return 0, true
+}
+
+// stoppedFor is how long the music has been paused on its own: 0 while it
+// plays, while the state is unknown (older app, phone offline) and after a
+// pause pressed on the dashboard during this album.
+func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok || !dev.Online || !dev.SupportsPlayback || dev.PlaybackState != models.PlaybackPaused {
+		return 0
+	}
+	if dev.ManualPauseAt.After(run.openedAt) {
+		return 0
+	}
+	since := dev.PlaybackStateAt
+	if run.wantPlayingSince.After(since) {
+		since = run.wantPlayingSince
+	}
+	return time.Since(since)
+}
+
+// reopen opens the album again after the music stopped on its own: a music
+// app closed from the app switcher, a phone call, an album that played out.
+// Opening the link starts the music app again even when it was closed, and
+// Apple Music (app v4.3+) plays the album from the start.
+func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pausedFor time.Duration) (albumOutcome, bool) {
+	run.reopens++
+	e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_REOPENED", "WARN",
+		fmt.Sprintf("Nhạc dừng ngoài ý muốn %ds (app nhạc bị tắt, cuộc gọi, hết album...): mở lại album '%s' (lần %d/%d).",
+			int(pausedFor/e.unit), run.item.Title, run.reopens, maxReopens))
+	e.setState(deviceID, fmt.Sprintf("Nhạc dừng: mở lại album (lần %d/%d)", run.reopens, maxReopens))
+	if res := e.dispatch(ctx, deviceID, models.CommandPayload{
+		TaskID:      run.nextTaskID(models.ActionOpenURL),
+		Action:      models.ActionOpenURL,
+		Platform:    run.item.Platform,
+		URL:         run.item.AlbumURL,
+		NextPollSec: e.pollSec(),
+	}); res != dispatchOK {
+		return outcomeOf(res), false
+	}
+	if !e.sleep(ctx, launchSettleSec) {
+		return albumStopped, false
+	}
+	if out, ok := e.pressPlay(ctx, deviceID, run, true); !ok {
+		return out, false
+	}
+	run.wantPlayingSince = time.Now()
+	return 0, true
+}
+
+// listen lets the music play for sec. When the app reports the playback
+// state, music paused on its own for reopenAfterSec gets the album opened
+// again (at most maxReopens times per album) and the time starts over;
+// state is the dashboard line to show again afterwards.
+func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec int, state string) (albumOutcome, bool) {
+	end := time.Now().Add(e.secs(float64(sec)))
+	for {
+		left := time.Until(end)
+		if left <= 0 {
+			return 0, true
+		}
+		if !e.sleepFor(ctx, min(left, e.secs(reopenCheckSec))) {
+			return albumStopped, false
+		}
+		if run.gaveUp {
+			continue
+		}
+		paused := e.stoppedFor(deviceID, run)
+		if paused < e.secs(reopenAfterSec) {
+			continue
+		}
+		if run.reopens >= maxReopens {
+			run.gaveUp = true
+			e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_STILL_STOPPED", "WARN",
+				fmt.Sprintf("Nhạc vẫn dừng sau %d lần mở lại album '%s'. Không mở lại nữa cho tới album kế tiếp: kiểm tra iPhone (app nhạc, tài khoản, mạng).",
+					maxReopens, run.item.Title))
+			continue
+		}
+		if out, ok := e.reopen(ctx, deviceID, run, paused); !ok {
+			return out, false
+		}
+		e.setState(deviceID, state)
+		end = time.Now().Add(e.secs(float64(sec)))
+	}
+}
+
 func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string, item models.MediaItem, rule models.PlaybackRule) albumOutcome {
 	albumTask := fmt.Sprintf("task_%s_%d", item.ID, time.Now().UnixNano())
 	seq := 0
@@ -513,6 +643,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		seq++
 		return fmt.Sprintf("%s_%s_%d", albumTask, action, seq)
 	}
+	run := &albumRun{item: item, task: albumTask, nextTaskID: nextTaskID}
 
 	openCmd := models.CommandPayload{
 		TaskID:      nextTaskID(models.ActionOpenURL),
@@ -554,6 +685,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	if res := e.dispatch(ctx, deviceID, openCmd); res != dispatchOK {
 		return outcomeOf(res)
 	}
+	run.openedAt = time.Now()
 
 	minTracks, maxTracks := rule.TrackRange(item.TotalTracks)
 	tracks := randRange(rng, minTracks, maxTracks)
@@ -573,23 +705,10 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return albumStopped
 	}
 
-	// The link only shows the album page. The iOS app (v4.3+) starts Apple
-	// Music albums itself; Spotify, Amazon Music and YouTube Music need
-	// Play, which the app presses only while nothing is playing.
-	if item.Platform != models.PlatformAppleMusic && dev.SupportsPlayback {
-		e.setState(deviceID, fmt.Sprintf("Bấm Play (%s)", item.Platform))
-		if res := e.dispatch(ctx, deviceID, models.CommandPayload{
-			TaskID:      nextTaskID(models.ActionPlay),
-			Action:      models.ActionPlay,
-			Platform:    item.Platform,
-			NextPollSec: e.pollSec(),
-		}); res != dispatchOK {
-			return outcomeOf(res)
-		}
-		if !e.sleep(ctx, afterPlaySec) {
-			return albumStopped
-		}
+	if out, ok := e.pressPlay(ctx, deviceID, run, dev.SupportsPlayback); !ok {
+		return out
 	}
+	run.wantPlayingSince = time.Now()
 
 	fullListens := 0
 	for t := 1; t <= tracks; t++ {
@@ -608,15 +727,16 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 			listenSec = randRange(rng, rule.MinListenSec, rule.MaxListenSec)
 		}
 
+		playingState := fmt.Sprintf("Playing Track %d/%d (%ds%s)", t, tracks, listenSec, label)
 		e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 			d.CurrentTrackNum = t
-			d.CurrentState = fmt.Sprintf("Playing Track %d/%d (%ds%s)", t, tracks, listenSec, label)
+			d.CurrentState = playingState
 		})
 
 		if rng.Float64() < rule.PauseProbability && listenSec > 20 {
 			firstHalf := listenSec / 2
-			if !e.sleep(ctx, float64(firstHalf)) {
-				return albumStopped
+			if out, ok := e.listen(ctx, deviceID, run, firstHalf, playingState); !ok {
+				return out
 			}
 			// Explicit pause/play: an app that knows the playback state only
 			// presses Play/Pause when needed, so a missed toggle cannot leave
@@ -644,13 +764,15 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 			}); res != dispatchOK {
 				return outcomeOf(res)
 			}
-			e.setState(deviceID, fmt.Sprintf("Resumed Track %d/%d", t, tracks))
+			run.wantPlayingSince = time.Now()
+			resumedState := fmt.Sprintf("Resumed Track %d/%d", t, tracks)
+			e.setState(deviceID, resumedState)
 
-			if !e.sleep(ctx, float64(listenSec-firstHalf)) {
-				return albumStopped
+			if out, ok := e.listen(ctx, deviceID, run, listenSec-firstHalf, resumedState); !ok {
+				return out
 			}
-		} else if !e.sleep(ctx, float64(listenSec)) {
-			return albumStopped
+		} else if out, ok := e.listen(ctx, deviceID, run, listenSec, playingState); !ok {
+			return out
 		}
 
 		if t < tracks {

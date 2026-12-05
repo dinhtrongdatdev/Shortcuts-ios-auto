@@ -360,6 +360,18 @@ func (s *Store) SetPlaybackState(id, state string, at time.Time) {
 	}
 }
 
+// SetManualPause records a pause pressed on the dashboard; a zero time
+// (Play pressed) clears it. Unlike UpdateDeviceProgress it leaves LastSeen
+// alone: the phone did nothing.
+func (s *Store) SetManualPause(id string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dev, ok := s.data.Devices[id]; ok {
+		dev.ManualPauseAt = at
+		s.markDirtyLocked()
+	}
+}
+
 // TouchShortcutPoll notes that Shortcuts just polled the iPhone's local
 // server. It is kept in memory only: heartbeats are too frequent to rewrite
 // state.json for each one, and the next save persists the value anyway.
