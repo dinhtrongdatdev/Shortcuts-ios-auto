@@ -29,7 +29,7 @@ App trả về **một dòng chữ** thay vì JSON: link album khi cần mở al
 | 2 | **Lặp lại (Repeat)** | `100000` lần. Hành động 3–8 nằm giữa *Lặp lại* và *Kết thúc lặp lại*. |
 | 3 | **Lấy nội dung của URL (Get Contents of URL)** | URL `http://127.0.0.1:8080/next?rid=` rồi chèn biến **Số ngẫu nhiên** vào cuối. Giữ mặc định `GET`. |
 | 4 | **Văn bản (Text)** | Nội dung là biến *Nội dung của URL*. Đổi câu trả lời thành chữ để *Nếu* so sánh đúng và *Mở URL* nhận đúng link album. |
-| 5 | **Nếu (If)** *Văn bản* **bắt đầu bằng (begins with)** `http` | → **Mở URL (Open URLs)** với đầu vào *Văn bản* |
+| 5 | **Nếu (If)** *Văn bản* **chứa (contains)** `://` | → **Mở URL (Open URLs)** với đầu vào *Văn bản*. Bắt cả link `https://` lẫn link app `amznmp3://` của Amazon Music. |
 | 6 | **Nếu** *Văn bản* **là (is)** `play_pause` | → **Phát/Tạm dừng (Play/Pause)** |
 | 7 | **Nếu** *Văn bản* **là** `next` | → **Bỏ qua tới (Skip Forward)** |
 | 8 | **Nếu** *Văn bản* **là** `exit` | → **Dừng phím tắt này (Stop This Shortcut)** |
@@ -38,6 +38,7 @@ Mẹo thao tác:
 - Chạm một hành động trong danh sách thì nó được thêm vào **cuối** phím tắt. Muốn đặt vào trong *Lặp lại* hoặc trong *Nếu*, hãy **giữ và kéo** hành động vào đúng chỗ.
 - Mỗi *Nếu* tự tạo thêm *Nếu không* và *Kết thúc nếu*. Đặt hành động vào giữa *Nếu* và *Nếu không*; nhánh *Nếu không* để trống.
 - Ở *Nếu* thứ 2, 3, 4, chạm ô đầu vào màu xanh → **Chọn biến (Select Variable)** → chạm *Văn bản* ở hành động 4.
+- Ở *Nếu* thứ nhất có **hai ô riêng**: chạm chữ phép so sánh màu xanh (mặc định *là*/*bắt đầu bằng*) để chọn **chứa (contains)**, rồi gõ `://` vào ô giá trị. Đừng gõ chữ "contains" vào ô giá trị.
 - Không cần hành động *Chạy phím tắt* ở cuối: `Repeat 100000` kéo dài nhiều ngày, và Automation ở Bước 3 khởi động lại phím tắt.
 
 **Kiểm tra:** bấm chạy thử phím tắt khi App MusicBridge đang bật. Mục *Shortcuts poll gần nhất* trong app phải cập nhật liên tục.
@@ -45,6 +46,7 @@ Mẹo thao tác:
 ## Bước 2. Cấp quyền một lần
 
 1. Lần chạy thử đầu tiên, khi iOS hỏi quyền kết nối tới `127.0.0.1`, chọn **Luôn cho phép (Always Allow)**. Lần đầu mở link album cũng có thể bị hỏi: chọn **Luôn cho phép**.
+   Album Amazon Music đầu tiên mở bằng link `amznmp3://`, iOS hỏi **"Allow MusicBridgeRunner to open Amazon Music?"**: chọn **Allow**. Chưa ai bấm thì phím tắt đứng chờ ở câu hỏi đó và máy không phát gì. Muốn cấp trước: bật một album Amazon Music cho máy đó trên Dashboard khi đang cầm máy.
 2. Trong phím tắt, chạm ⓘ ở thanh dưới. Nếu có **Cho phép chạy khi bị khoá (Allow Running When Locked)** thì bật. Một số bản iOS 16 không có mục này: bỏ qua.
 3. Lần đầu bấm **Kết nối** trong App MusicBridge, app hỏi quyền truy cập **Apple Music**: chọn **OK**. Phím tắt chỉ mở trang album; app (từ bản 4.3) dùng quyền này để bấm phát đúng album/playlist đó. Lỡ chọn *Không cho phép*: **Cài đặt → MusicBridgeApp → bật Phương tiện & Apple Music**.
 

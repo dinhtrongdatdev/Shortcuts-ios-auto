@@ -657,12 +657,13 @@ type albumRun struct {
 }
 
 // pressPlay starts an album the iOS app cannot start itself. The link only
-// shows the album page: the app (v4.3+) starts Apple Music albums itself,
-// while Spotify, Amazon Music and YouTube Music need Play, which the app
-// presses only while nothing is playing. Apps that cannot report the
+// shows the album page for Spotify, YouTube Music and Amazon links that are
+// no app link: they need Play, which the app presses only while nothing is
+// playing. Apple Music albums (the app, v4.3+) and Amazon Music app links
+// start by themselves (models.PlaysOnOpen). Apps that cannot report the
 // playback state would get a blind toggle, so they get nothing.
 func (e *Engine) pressPlay(ctx context.Context, deviceID string, run *albumRun, supportsPlayback bool) (albumOutcome, bool) {
-	if run.item.Platform == models.PlatformAppleMusic || !supportsPlayback {
+	if models.PlaysOnOpen(run.item.Platform, run.item.AlbumURL) || !supportsPlayback {
 		return 0, true
 	}
 	e.setState(deviceID, fmt.Sprintf("Bấm Play (%s)", run.item.Platform))

@@ -229,25 +229,38 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 	}
 }
 
+// Amazon Music albums go out as the app's own link, which plays the album;
+// a Play after it would go to the app that played last (Apple Music after a
+// switch), so the album gets none. Spotify after it still gets its Play.
 func TestEngineOpensAmazonAlbumsInTheApp(t *testing.T) {
-	item := fastItem("az", models.PlatformAmazonMusic)
-	item.AlbumURL = "https://www.amazon.com/music/player/albums/B08XYZ123"
-	h := newHarness(t, []models.MediaItem{item})
-	dev := h.connect("ip1", "ack,heartbeat", true, true)
+	az := fastItem("az", models.PlatformAmazonMusic)
+	az.AlbumURL = "https://www.amazon.com/music/player/albums/B08XYZ123"
+	h := newHarness(t, []models.MediaItem{az, fastItem("sp", models.PlatformSpotify)})
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
 
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	waitFor(t, "open_url", func() bool { return dev.count(models.ActionOpenURL) >= 1 })
+	waitFor(t, "Spotify's play", func() bool { return dev.count(models.ActionPlay) >= 1 })
 	h.engine.StopDeviceWorker("ip1")
 
+	opened := false
 	for _, c := range dev.commands() {
-		if c.Action == models.ActionOpenURL {
-			if want := "https://music.amazon.com/albums/B08XYZ123?do=play"; c.URL != want {
+		if c.Platform != models.PlatformAmazonMusic {
+			continue
+		}
+		switch c.Action {
+		case models.ActionOpenURL:
+			opened = true
+			if want := "amznmp3://albums/B08XYZ123?do=play"; c.URL != want {
 				t.Fatalf("open_url sent %q, want the app link %q", c.URL, want)
 			}
-			return
+		case models.ActionPlay:
+			t.Fatalf("Amazon album got a Play after its app link")
 		}
+	}
+	if !opened {
+		t.Fatalf("Amazon album never opened")
 	}
 }
 
