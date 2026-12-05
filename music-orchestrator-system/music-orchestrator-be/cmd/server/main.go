@@ -56,6 +56,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to load embedded web UI: %v", err)
 	}
+	ui, err := loadAdminUI(subFS)
+	if err != nil {
+		log.Fatalf("failed to load embedded web UI: %v", err)
+	}
 
 	mux := http.NewServeMux()
 
@@ -97,21 +101,15 @@ func main() {
 			http.Redirect(w, r, "/admin", http.StatusFound)
 			return
 		}
-		data, _ := fs.ReadFile(subFS, "login.html")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(data)
+		writeUIFile(w, "text/html; charset=utf-8", ui.login)
 	})
 
 	mux.HandleFunc("GET /admin", authMgr.RequireAdminPage(func(w http.ResponseWriter, r *http.Request) {
-		data, _ := fs.ReadFile(subFS, "index.html")
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(data)
+		writeUIFile(w, "text/html; charset=utf-8", ui.index)
 	}))
 
 	mux.HandleFunc("GET /admin/app.js", authMgr.RequireAdminPage(func(w http.ResponseWriter, r *http.Request) {
-		data, _ := fs.ReadFile(subFS, "app.js")
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		_, _ = w.Write(data)
+		writeUIFile(w, "application/javascript; charset=utf-8", ui.appJS)
 	}))
 
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
