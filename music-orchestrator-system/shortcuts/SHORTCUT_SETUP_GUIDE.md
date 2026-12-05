@@ -1,7 +1,5 @@
 # Thiết lập iPhone: App MusicBridge + Apple Shortcuts (`MusicBridgeRunner`)
 
-> Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập**. Mục này liệt kê đủ các bước dưới đây, kèm nút **sao chép** URL, tên phím tắt và các giá trị cần gõ vào Phím tắt, để không phải gõ tay.
-
 ## Vì sao bắt buộc phải chạy cả Apple Shortcuts
 
 **Phải thiết lập và chạy cả Apple Shortcuts. Chỉ chạy mỗi App Swift thì không đủ.**
@@ -64,7 +62,7 @@ Vào **Phím tắt → Tự động hoá (Automation) → Tạo mục tự độ
 **B. Khi có thông báo dừng (chỉ iOS mới có trigger Thông báo)**
 Nếu danh sách có **Thông báo (Notification)**: chọn ứng dụng **MusicBridgeApp**, lọc nội dung chứa `Shortcuts đã dừng` → **Chạy phím tắt** `MusicBridgeRunner`. iOS 16 không có trigger này: bỏ qua, mục A và C đã đủ.
 
-Khi quá 45 giây không thấy phím tắt gọi app (lâu hơn nếu chu kỳ poll dài), watchdog trong app tự mở lại phím tắt nếu app đang mở, hoặc gửi thông báo *"MusicBridge: Shortcuts đã dừng"* nếu app chạy nền (tối đa 5 phút một lần, khi công tắc *"Tự chạy lại phím tắt khi bị dừng"* đang bật).
+Khi quá 45 giây không thấy phím tắt gọi app (lâu hơn nếu chu kỳ poll dài), watchdog trong app tự mở lại phím tắt nếu app đang mở, hoặc gửi thông báo *"MusicBridge: Shortcuts đã dừng"* nếu app chạy nền (tối đa 5 phút một lần). Việc tự chạy lại luôn bật, không có công tắc trong app.
 
 **C. Theo giờ (tuỳ chọn, làm lưới an toàn)**
 **Thời gian trong ngày (Time of Day)**, ví dụ 08:00, 14:00, 20:00, lặp **Hằng ngày** → **Chạy phím tắt** `MusicBridgeRunner`. Nếu bản cũ còn chạy, bản mới tiếp quản ngay, bản cũ nhận `exit` và tự thoát.
