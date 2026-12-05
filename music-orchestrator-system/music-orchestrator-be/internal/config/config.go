@@ -13,6 +13,10 @@ type Config struct {
 	DataFile         string
 	DefaultPollSec   int
 	SessionTTLHours  int
+	// TelegramAPIURL is the Telegram Bot API the alerts go through: the
+	// public one unless TELEGRAM_API_URL points elsewhere (a local Bot API
+	// server, or the load simulator's fake one).
+	TelegramAPIURL string
 }
 
 func Load() *Config {
@@ -24,6 +28,7 @@ func Load() *Config {
 		DataFile:         getEnv("DATA_FILE", "data/state.json"),
 		DefaultPollSec:   getEnvInt("DEFAULT_POLL_SEC", 6),
 		SessionTTLHours:  getEnvInt("SESSION_TTL_HOURS", 24),
+		TelegramAPIURL:   getEnv("TELEGRAM_API_URL", "https://api.telegram.org"),
 	}
 }
 

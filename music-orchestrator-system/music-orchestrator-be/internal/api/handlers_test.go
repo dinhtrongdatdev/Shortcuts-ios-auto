@@ -90,7 +90,7 @@ func TestAlwaysOnSettingsAndHiddenToken(t *testing.T) {
 	if !got.AutoStartDevices || !got.RandomAlbumOrder || got.DefaultPollSec != 8 {
 		t.Fatalf("always-on settings turned off, or the poll interval not saved: %+v", got)
 	}
-	if strings.Contains(body, "tok") || strings.Contains(body, "device_api_token") {
+	if strings.Contains(body, `"tok"`) || strings.Contains(body, "device_api_token") {
 		t.Fatalf("PUT answer carries the device token: %s", body)
 	}
 

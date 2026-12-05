@@ -2,10 +2,8 @@ package alert
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,29 +15,37 @@ import (
 	"music-orchestrator-be/internal/store"
 )
 
+const testToken = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+
 type recorder struct {
 	mu   sync.Mutex
-	sent []Payload
-	fail int // fail this many calls first
+	sent []Message
+	at   []time.Time
+	// errs are returned, in order, before sends start to succeed.
+	errs []error
 }
 
-func (r *recorder) post(_ context.Context, _ Target, p Payload) error {
+func (r *recorder) send(_ context.Context, _ Target, msg Message) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fail > 0 {
-		r.fail--
-		return errors.New("boom")
+	if len(r.errs) > 0 {
+		err := r.errs[0]
+		r.errs = r.errs[1:]
+		r.at = append(r.at, time.Now())
+		return err
 	}
-	r.sent = append(r.sent, p)
+	r.sent = append(r.sent, msg)
+	r.at = append(r.at, time.Now())
 	return nil
 }
 
+// events lists what was sent as "event:id,id".
 func (r *recorder) events() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []string
-	for _, p := range r.sent {
-		out = append(out, p.Event+":"+p.DeviceID)
+	for _, m := range r.sent {
+		out = append(out, m.Event+":"+strings.Join(m.DeviceIDs, ","))
 	}
 	return out
 }
@@ -55,11 +61,12 @@ func setup(t *testing.T) (*store.Store, *Monitor, *recorder) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	st.UpdateSettings(func(s *models.SystemSettings) {
-		s.AlertEnabled, s.AlertWebhookURL, s.AlertOfflineAfterSec, s.AlertOnRecovery = true, "https://n8n.example/webhook/x", 60, true
+		s.AlertEnabled, s.AlertOfflineAfterSec, s.AlertOnRecovery = true, 60, true
+		s.TelegramBotToken, s.TelegramChatID = testToken, "-1001234567890"
 	})
 	rec := &recorder{}
-	m := NewMonitor(st)
-	m.post = rec.post
+	m := NewMonitor(st, Telegram{})
+	m.send = rec.send
 	m.retryAfter = time.Millisecond
 	return st, m, rec
 }
@@ -87,10 +94,11 @@ func TestMonitorOfflineThenRecovery(t *testing.T) {
 	if got := rec.events(); len(got) != 1 || got[0] != "device_offline:ip1" {
 		t.Fatalf("want one offline alert, got %v", got)
 	}
-	p := rec.sent[0]
-	if p.RemoteIP != "192.168.1.23" || p.OfflineSeconds != 95 ||
-		!strings.Contains(p.Text, "iPhone Tuấn") || !strings.Contains(p.Text, "1 phút 35 giây") {
-		t.Fatalf("offline payload: %+v", p)
+	text := rec.sent[0].Text
+	for _, want := range []string{"⚠️", "iPhone Tuấn", "1 phút 35 giây", "IP cuối: 192.168.1.23"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("offline text lacks %q: %q", want, text)
+		}
 	}
 
 	st.SetDeviceOnline("ip1", true)
@@ -113,8 +121,8 @@ func TestMonitorQuietCases(t *testing.T) {
 	st.SetDeviceOnline("old", false)
 	dev, _ := st.GetDevice("old")
 	time.Sleep(2 * time.Millisecond) // Windows clocks are coarse
-	m := NewMonitor(st)              // starts after that drop
-	m.post = rec.post
+	m := NewMonitor(st, Telegram{})  // starts after that drop
+	m.send = rec.send
 	m.check(ctx, dev.OfflineSince.Add(time.Hour))
 
 	// Alerts turned off: nothing is sent either.
@@ -125,6 +133,10 @@ func TestMonitorQuietCases(t *testing.T) {
 	st.SetDeviceOnline("ip2", false)
 	dev, _ = st.GetDevice("ip2")
 	m.check(ctx, dev.OfflineSince.Add(time.Hour))
+
+	// On, but no chat to post to (an old setup that used Zalo): nothing.
+	st.UpdateSettings(func(s *models.SystemSettings) { s.AlertEnabled, s.TelegramChatID = true, "" })
+	m.check(ctx, dev.OfflineSince.Add(2*time.Hour))
 	m.wait()
 	if got := rec.events(); len(got) != 0 {
 		t.Fatalf("expected no alerts, got %v", got)
@@ -166,15 +178,105 @@ func TestMonitorFlapBetweenChecks(t *testing.T) {
 	m.check(ctx, second.OfflineSince.Add(61*time.Second))
 	m.wait()
 	want := []string{"device_offline:ip1", "device_online:ip1", "device_offline:ip1"}
-	if got := rec.events(); strings.Join(got, ",") != strings.Join(want, ",") {
+	if got := rec.events(); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+// Phones that drop together (the shop's Wi-Fi went down) share one message,
+// and so do their recoveries.
+func TestMonitorGroupsPhonesDroppedTogether(t *testing.T) {
+	st, m, rec := setup(t)
+	ctx := context.Background()
+	ids := []string{"ip1", "ip2", "ip3"}
+	for _, id := range ids {
+		st.UpsertDevice(id, "iPhone", "iOS", "10.0.0.5:4000")
+		st.SetDeviceOnline(id, true)
+	}
+	m.check(ctx, time.Now())
+	for _, id := range ids {
+		st.SetDeviceOnline(id, false)
+	}
+	m.check(ctx, time.Now().Add(2*time.Minute))
+	m.wait()
+	if got := rec.events(); len(got) != 1 || !strings.HasPrefix(got[0], "device_offline:") || !sameIDs(rec.sent[0].DeviceIDs, ids) {
+		t.Fatalf("want one grouped offline message, got %v", got)
+	}
+	text := rec.sent[0].Text
+	if !strings.Contains(text, "3 iPhone mất kết nối") || strings.Count(text, "\n• ") != 3 {
+		t.Fatalf("grouped text: %q", text)
+	}
+
+	for _, id := range ids {
+		st.SetDeviceOnline(id, true)
+	}
+	m.check(ctx, time.Now().Add(3*time.Minute))
+	m.wait()
+	if got := rec.events(); len(got) != 2 || !strings.HasPrefix(got[1], "device_online:") || !sameIDs(rec.sent[1].DeviceIDs, ids) {
+		t.Fatalf("want one grouped recovery message, got %v", got)
+	}
+	if !strings.Contains(rec.sent[1].Text, "3 iPhone đã kết nối lại") {
+		t.Fatalf("grouped recovery text: %q", rec.sent[1].Text)
+	}
+}
+
+func sameIDs(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range got {
+		seen[id] = true
+	}
+	for _, id := range want {
+		if !seen[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// A list too long for one Telegram message is split, every phone once.
+func TestGroupedMessagesStayUnderTelegramLimit(t *testing.T) {
+	now := time.Now()
+	var devs []*models.Device
+	for i := 0; i < 200; i++ {
+		devs = append(devs, &models.Device{
+			ID: fmt.Sprintf("%08d-aaaa-bbbb-cccc-dddddddddddd", i), Name: "iPhone",
+			DisplayName: fmt.Sprintf("Máy %03d - Kệ hàng dài dài ở góc cửa hàng", i),
+			RemoteIP:    "192.168.100.200:5000", OfflineSince: now.Add(-2 * time.Minute),
+		})
+	}
+	msgs := offlineMessages(devs, now)
+	if len(msgs) < 2 {
+		t.Fatalf("200 phones fit in %d message(s): the list was not split", len(msgs))
+	}
+	seen := map[string]int{}
+	for i, msg := range msgs {
+		if n := len([]rune(msg.Text)); n > 4096 {
+			t.Fatalf("message %d has %d characters, over Telegram's 4096", i, n)
+		}
+		if !strings.Contains(msg.Text, fmt.Sprintf("(phần %d/%d)", i+1, len(msgs))) {
+			t.Fatalf("message %d lacks its part number: %.80q", i, msg.Text)
+		}
+		for _, id := range msg.DeviceIDs {
+			seen[id]++
+		}
+	}
+	if len(seen) != 200 {
+		t.Fatalf("%d phones reported, want 200", len(seen))
+	}
+	for id, n := range seen {
+		if n != 1 {
+			t.Fatalf("phone %s reported %d times", id, n)
+		}
 	}
 }
 
 func TestMonitorRetriesAndLogs(t *testing.T) {
 	st, m, rec := setup(t)
 	ctx := context.Background()
-	rec.fail = 1 // first try fails, the retry succeeds
+	rec.errs = []error{errors.New("boom")} // first try fails, the retry succeeds
 	st.UpsertDevice("ip1", "", "iOS", "")
 	st.SetDeviceOnline("ip1", true)
 	m.check(ctx, time.Now())
@@ -196,34 +298,23 @@ func TestMonitorRetriesAndLogs(t *testing.T) {
 	}
 }
 
-func TestPostSendsJSONAndReportsErrors(t *testing.T) {
-	var got Payload
-	var gotSecret string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSecret = r.Header.Get("X-Webhook-Secret")
-		if r.URL.Path == "/fail" {
-			http.Error(w, "workflow not active", http.StatusNotFound)
-			return
-		}
-		if ct := r.Header.Get("Content-Type"); ct != "application/json" {
-			t.Errorf("content-type %q", ct)
-		}
-		_ = json.NewDecoder(r.Body).Decode(&got)
-	}))
-	defer srv.Close()
-
-	if err := Post(context.Background(), Target{URL: srv.URL + "/ok", Secret: "s3cret", GroupID: "123456"}, TestPayload(time.Now())); err != nil {
-		t.Fatalf("post: %v", err)
+// "Too Many Requests": the retry waits what Telegram asks, not the default.
+func TestMonitorWaitsForTelegramRetryAfter(t *testing.T) {
+	st, m, rec := setup(t)
+	ctx := context.Background()
+	rec.errs = []error{&SendError{Code: 429, Description: "Too Many Requests: retry after 1", RetryAfter: 80 * time.Millisecond}}
+	st.UpsertDevice("ip1", "", "iOS", "")
+	st.SetDeviceOnline("ip1", true)
+	m.check(ctx, time.Now())
+	st.SetDeviceOnline("ip1", false)
+	dev, _ := st.GetDevice("ip1")
+	m.check(ctx, dev.OfflineSince.Add(2*time.Minute))
+	m.wait()
+	if len(rec.sent) != 1 || len(rec.at) != 2 {
+		t.Fatalf("want a failed try then a sent message, got %d tries, %d sent", len(rec.at), len(rec.sent))
 	}
-	if got.Event != EventTest || !strings.Contains(got.Text, "tin nhắn thử") || got.ZaloGroupID != "123456" {
-		t.Fatalf("received %+v", got)
-	}
-	if gotSecret != "s3cret" {
-		t.Fatalf("X-Webhook-Secret header = %q", gotSecret)
-	}
-	err := Post(context.Background(), Target{URL: srv.URL + "/fail"}, TestPayload(time.Now()))
-	if err == nil || !strings.Contains(err.Error(), "404") || !strings.Contains(err.Error(), "workflow not active") {
-		t.Fatalf("want a 404 error with the body, got %v", err)
+	if waited := rec.at[1].Sub(rec.at[0]); waited < 80*time.Millisecond {
+		t.Fatalf("retried after %v, want at least Telegram's 80ms", waited)
 	}
 }
 

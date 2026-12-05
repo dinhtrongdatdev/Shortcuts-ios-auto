@@ -63,18 +63,23 @@ type SystemSettings struct {
 	// dashboard On as soon as it connects. Always on in the server
 	// (PinAlwaysOn); off only in tests.
 	AutoStartDevices bool `json:"auto_start_devices"`
-	// Network alerts: POST to AlertWebhookURL (e.g. an n8n workflow that
-	// forwards to a Zalo group) when a device stays disconnected longer than
-	// AlertOfflineAfterSec, and optionally again when it comes back.
-	AlertEnabled         bool   `json:"alert_enabled"`
-	AlertWebhookURL      string `json:"alert_webhook_url"`
-	AlertOfflineAfterSec int    `json:"alert_offline_after_sec"`
-	AlertOnRecovery      bool   `json:"alert_on_recovery"`
-	// Sent as the X-Webhook-Secret header; the n8n workflow drops calls
-	// without it.
-	AlertWebhookSecret string `json:"alert_webhook_secret"`
-	// Zalo group (thread) the n8n workflow posts to, sent as zalo_group_id.
-	AlertZaloGroupID string `json:"alert_zalo_group_id"`
+	// Network alerts: a Telegram bot posts to TelegramChatID when a device
+	// stays disconnected longer than AlertOfflineAfterSec, and optionally
+	// again when it comes back.
+	AlertEnabled         bool `json:"alert_enabled"`
+	AlertOfflineAfterSec int  `json:"alert_offline_after_sec"`
+	AlertOnRecovery      bool `json:"alert_on_recovery"`
+	// Token of the bot from @BotFather. Kept in state.json; never sent to
+	// the dashboard, which only learns whether one is saved.
+	TelegramBotToken string `json:"telegram_bot_token,omitempty"`
+	// Group, channel or person the bot posts to: a numeric ID (groups are
+	// negative, supergroups start with -100) or a public @channelname.
+	TelegramChatID string `json:"telegram_chat_id"`
+}
+
+// TelegramReady reports whether alerts have a bot and a chat to post to.
+func (s SystemSettings) TelegramReady() bool {
+	return s.TelegramBotToken != "" && s.TelegramChatID != ""
 }
 
 // DefaultAlertOfflineAfterSec applies when AlertOfflineAfterSec is unset.

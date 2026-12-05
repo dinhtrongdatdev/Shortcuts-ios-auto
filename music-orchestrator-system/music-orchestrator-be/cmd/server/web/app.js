@@ -7,11 +7,15 @@ function shortcutStaleSec() {
   return Math.max(45, 2 * defaultPollSec + 20);
 }
 
-function showToast(msg) {
+let toastTimer = null;
+
+// ms: how long to show it; longer for errors that explain what to do.
+function showToast(msg, ms = 3000) {
   const el = document.getElementById("toast");
   el.innerText = msg;
   el.style.display = "block";
-  setTimeout(() => { el.style.display = "none"; }, 3000);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = "none"; }, ms);
 }
 
 function switchTab(tabName, btnEl) {
@@ -51,11 +55,17 @@ async function loadSettings() {
   if (!document.getElementById("settingsForm").contains(document.activeElement)) {
     document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
     document.getElementById("alertEnabled").checked = !!data.settings.alert_enabled;
-    document.getElementById("alertWebhookUrl").value = data.settings.alert_webhook_url || "";
     document.getElementById("alertOfflineAfter").value = data.settings.alert_offline_after_sec || 90;
     document.getElementById("alertOnRecovery").checked = !!data.settings.alert_on_recovery;
-    document.getElementById("alertWebhookSecret").value = data.settings.alert_webhook_secret || "";
-    document.getElementById("alertZaloGroupId").value = data.settings.alert_zalo_group_id || "";
+    document.getElementById("telegramChatId").value = data.settings.telegram_chat_id || "";
+    // The saved bot token is never sent back: the box stays empty and an
+    // empty box keeps it.
+    const token = document.getElementById("telegramBotToken");
+    token.value = "";
+    token.placeholder = data.settings.telegram_bot_token_set ? "•••••••• đã lưu (để trống để giữ nguyên)" : "123456789:AAH...";
+    document.getElementById("telegramTokenHint").innerText = data.settings.telegram_bot_token_set
+      ? "Đã lưu một bot token. Chỉ nhập khi muốn đổi sang bot khác."
+      : "";
   }
 }
 
@@ -621,11 +631,10 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
     body: JSON.stringify({
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
       alert_enabled: document.getElementById("alertEnabled").checked,
-      alert_webhook_url: document.getElementById("alertWebhookUrl").value.trim(),
       alert_offline_after_sec: parseInt(document.getElementById("alertOfflineAfter").value, 10) || 90,
       alert_on_recovery: document.getElementById("alertOnRecovery").checked,
-      alert_webhook_secret: document.getElementById("alertWebhookSecret").value.trim(),
-      alert_zalo_group_id: document.getElementById("alertZaloGroupId").value.trim()
+      telegram_bot_token: document.getElementById("telegramBotToken").value.trim(),
+      telegram_chat_id: document.getElementById("telegramChatId").value.trim()
     })
   });
   const data = await res.json();
@@ -654,24 +663,52 @@ function offlineForHtml(d) {
   return sec === null ? "" : `<span class="sub bad-text">Mất kết nối ${fmtAgo(sec)}</span>`;
 }
 
-// Sends a test message through the webhook in the form (saved or not), so
-// the n8n → Zalo side can be checked before relying on it.
+// Sends a test message through the Telegram bot, so the setup can be
+// checked before relying on it. Test and chat lookup use what is typed in
+// the form, saved or not; an empty box falls back to the saved value.
 async function testAlert() {
-  const webhook_url = document.getElementById("alertWebhookUrl").value.trim();
-  if (!webhook_url) return showToast("Hãy nhập URL webhook n8n trước");
-  const zalo_group_id = document.getElementById("alertZaloGroupId").value.trim();
-  if (!zalo_group_id) return showToast("Hãy nhập ID nhóm Zalo trước");
   const res = await apiFetch("/api/v1/admin/alert/test", {
     method: "POST",
     body: JSON.stringify({
-      webhook_url,
-      secret: document.getElementById("alertWebhookSecret").value.trim(),
-      zalo_group_id
+      telegram_bot_token: document.getElementById("telegramBotToken").value.trim(),
+      telegram_chat_id: document.getElementById("telegramChatId").value.trim()
     })
   });
   const data = await res.json();
-  if (res.ok) showToast("Đã gửi tin nhắn thử. Kiểm tra nhóm Zalo.");
-  else showToast("Lỗi: " + (data.error || "Không gửi được"));
+  if (res.ok) showToast("Đã gửi tin nhắn thử. Kiểm tra nhóm Telegram.");
+  else showToast("Lỗi: " + (data.error || "Không gửi được"), 8000);
+}
+
+async function findTelegramChats() {
+  const res = await apiFetch("/api/v1/admin/alert/telegram-chats", {
+    method: "POST",
+    body: JSON.stringify({ telegram_bot_token: document.getElementById("telegramBotToken").value.trim() })
+  });
+  const data = await res.json();
+  const list = document.getElementById("telegramChatList");
+  if (!res.ok) {
+    list.style.display = "none";
+    return showToast("Lỗi: " + (data.error || "Không tìm được chat"), 8000);
+  }
+  if (!data.chats.length) {
+    list.style.display = "none";
+    return showToast("Bot chưa thấy chat nào. Thêm bot vào nhóm, gửi một tin trong nhóm rồi bấm Tìm chat lại.", 8000);
+  }
+  const kinds = { group: "nhóm", supergroup: "nhóm", channel: "kênh", private: "chat riêng" };
+  list.innerHTML = `<option value="">Chọn chat (${data.chats.length})…</option>` + data.chats.map(c =>
+    `<option value="${escapeHtml(c.id)}">${escapeHtml(c.title || "(không tên)")} — ${kinds[c.type] || c.type} — ${escapeHtml(c.id)}</option>`
+  ).join("");
+  list.style.display = "block";
+  if (data.chats.length === 1) {
+    list.value = data.chats[0].id;
+    pickTelegramChat(list);
+  }
+}
+
+function pickTelegramChat(select) {
+  if (!select.value) return;
+  document.getElementById("telegramChatId").value = select.value;
+  showToast("Đã chọn chat " + select.value + ". Bấm Lưu Cấu Hình Hệ Thống để lưu.");
 }
 
 async function logout() {

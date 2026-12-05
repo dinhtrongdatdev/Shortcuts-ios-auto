@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -29,10 +28,12 @@ type Handler struct {
 	engine  *scheduler.Engine
 	// tracks looks up album track totals after the list changes (may be nil).
 	tracks *trackcount.Filler
+	// telegram sends the dashboard's test alert and finds chats for a bot.
+	telegram alert.Telegram
 }
 
-func NewHandler(st *store.Store, am *auth.Manager, hub *ws.Hub, eng *scheduler.Engine, tracks *trackcount.Filler) *Handler {
-	return &Handler{store: st, authMgr: am, hub: hub, engine: eng, tracks: tracks}
+func NewHandler(st *store.Store, am *auth.Manager, hub *ws.Hub, eng *scheduler.Engine, tracks *trackcount.Filler, tg alert.Telegram) *Handler {
+	return &Handler{store: st, authMgr: am, hub: hub, engine: eng, tracks: tracks, telegram: tg}
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -102,12 +103,21 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": true})
 }
 
-// dashboardSettings is the settings as the dashboard gets them. The device
-// token is left out: it is fixed by the server's DEVICE_API_TOKEN and built
-// into the iPhone app, so the dashboard neither shows nor changes it.
-func dashboardSettings(st models.SystemSettings) models.SystemSettings {
-	st.DeviceAPIToken = ""
-	return st
+// settingsView is the settings as the dashboard gets them, without secrets.
+// The device token is fixed by the server's DEVICE_API_TOKEN and built into
+// the iPhone app, so the dashboard neither shows nor changes it. The
+// Telegram bot token can be replaced but is never read back: the dashboard
+// only learns whether one is saved.
+type settingsView struct {
+	models.SystemSettings
+	TelegramBotTokenSet bool `json:"telegram_bot_token_set"`
+}
+
+func dashboardSettings(st models.SystemSettings) settingsView {
+	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != ""}
+	v.DeviceAPIToken = ""
+	v.TelegramBotToken = ""
+	return v
 }
 
 func (h *Handler) GetAdminProfileAndSettings(w http.ResponseWriter, r *http.Request) {
@@ -129,13 +139,13 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// (SystemSettings.PinAlwaysOn): an old dashboard sending them is ignored.
 	var req struct {
 		DefaultPollSec *int `json:"default_poll_sec"`
-		// Network alerts to a webhook (n8n → Zalo).
+		// Network alerts through a Telegram bot. An empty or missing token
+		// keeps the saved one (the dashboard never gets it back to resend).
 		AlertEnabled         *bool   `json:"alert_enabled"`
-		AlertWebhookURL      *string `json:"alert_webhook_url"`
 		AlertOfflineAfterSec *int    `json:"alert_offline_after_sec"`
 		AlertOnRecovery      *bool   `json:"alert_on_recovery"`
-		AlertWebhookSecret   *string `json:"alert_webhook_secret"`
-		AlertZaloGroupID     *string `json:"alert_zalo_group_id"`
+		TelegramBotToken     *string `json:"telegram_bot_token"`
+		TelegramChatID       *string `json:"telegram_chat_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -145,19 +155,28 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Validate the alert fields against the saved values before changing
 	// anything, so a bad request leaves the settings as they were.
 	current := h.store.GetSettings()
-	alertURL, alertEnabled := current.AlertWebhookURL, current.AlertEnabled
-	if req.AlertWebhookURL != nil {
-		alertURL = strings.TrimSpace(*req.AlertWebhookURL)
-		if alertURL != "" && !validWebhookURL(alertURL) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL webhook phải bắt đầu bằng http:// hoặc https://"})
+	botToken, chatID, alertEnabled := current.TelegramBotToken, current.TelegramChatID, current.AlertEnabled
+	if req.TelegramBotToken != nil {
+		if t := strings.TrimSpace(*req.TelegramBotToken); t != "" {
+			if !alert.ValidBotToken(t) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bot token Telegram không đúng dạng (ví dụ 123456789:AAH...). Lấy token ở @BotFather."})
+				return
+			}
+			botToken = t
+		}
+	}
+	if req.TelegramChatID != nil {
+		chatID = strings.TrimSpace(*req.TelegramChatID)
+		if chatID != "" && !alert.ValidChatID(chatID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chat ID Telegram không đúng dạng: một số (nhóm bắt đầu bằng -100…) hoặc @tenkenh"})
 			return
 		}
 	}
 	if req.AlertEnabled != nil {
 		alertEnabled = *req.AlertEnabled
 	}
-	if alertEnabled && alertURL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cần nhập URL webhook (n8n) để bật cảnh báo"})
+	if alertEnabled && (botToken == "" || chatID == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cần bot token và Chat ID Telegram để bật cảnh báo"})
 		return
 	}
 	if req.AlertOfflineAfterSec != nil && (*req.AlertOfflineAfterSec < 30 || *req.AlertOfflineAfterSec > 3600) {
@@ -166,18 +185,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
-		st.AlertWebhookURL, st.AlertEnabled = alertURL, alertEnabled
+		st.TelegramBotToken, st.TelegramChatID, st.AlertEnabled = botToken, chatID, alertEnabled
 		if req.AlertOfflineAfterSec != nil {
 			st.AlertOfflineAfterSec = *req.AlertOfflineAfterSec
 		}
 		if req.AlertOnRecovery != nil {
 			st.AlertOnRecovery = *req.AlertOnRecovery
-		}
-		if req.AlertWebhookSecret != nil {
-			st.AlertWebhookSecret = strings.TrimSpace(*req.AlertWebhookSecret)
-		}
-		if req.AlertZaloGroupID != nil {
-			st.AlertZaloGroupID = strings.TrimSpace(*req.AlertZaloGroupID)
 		}
 		if req.DefaultPollSec != nil && *req.DefaultPollSec >= 2 && *req.DefaultPollSec <= 60 {
 			st.DefaultPollSec = *req.DefaultPollSec
@@ -186,49 +199,85 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, dashboardSettings(updated))
 }
 
-func validWebhookURL(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
+// alertTarget is the bot and chat for a test or a chat lookup: values typed
+// in the form and not saved yet win over the saved ones.
+func (h *Handler) alertTarget(token, chatID *string) alert.Target {
+	t := alert.TargetFromSettings(h.store.GetSettings())
+	if token != nil {
+		if v := strings.TrimSpace(*token); v != "" {
+			t.BotToken = v
+		}
+	}
+	if chatID != nil {
+		if v := strings.TrimSpace(*chatID); v != "" {
+			t.ChatID = v
+		}
+	}
+	return t
 }
 
-// TestAlert sends a test message to the alert webhook, so the n8n/Zalo side
-// can be checked before relying on it. The body may carry form values not
-// saved yet (webhook_url, secret, zalo_group_id); what it leaves out comes
-// from the saved settings.
+// TestAlert sends a test message through the Telegram bot, so the setup can
+// be checked before an iPhone actually drops.
 func (h *Handler) TestAlert(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		WebhookURL  string  `json:"webhook_url"`
-		Secret      *string `json:"secret"`
-		ZaloGroupID *string `json:"zalo_group_id"`
+		TelegramBotToken *string `json:"telegram_bot_token"`
+		TelegramChatID   *string `json:"telegram_chat_id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
-	target := alert.TargetFromSettings(h.store.GetSettings())
-	if u := strings.TrimSpace(req.WebhookURL); u != "" {
-		target.URL = u
-	}
-	if req.Secret != nil {
-		target.Secret = strings.TrimSpace(*req.Secret)
-	}
-	if req.ZaloGroupID != nil {
-		target.GroupID = strings.TrimSpace(*req.ZaloGroupID)
-	}
-	if !validWebhookURL(target.URL) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chưa có URL webhook hợp lệ (http:// hoặc https://)"})
+	target := h.alertTarget(req.TelegramBotToken, req.TelegramChatID)
+	switch {
+	case target.BotToken == "":
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chưa có bot token Telegram"})
+		return
+	case !alert.ValidBotToken(target.BotToken):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Bot token Telegram không đúng dạng (ví dụ 123456789:AAH...)"})
+		return
+	case target.ChatID == "":
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chưa có Chat ID Telegram: bấm Tìm chat hoặc nhập tay"})
+		return
+	case !alert.ValidChatID(target.ChatID):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Chat ID Telegram không đúng dạng: một số (nhóm bắt đầu bằng -100…) hoặc @tenkenh"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := alert.Post(ctx, target, alert.TestPayload(time.Now())); err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Gửi thử thất bại: " + err.Error()})
+	if err := h.telegram.Send(ctx, target, alert.TestMessage(time.Now()).Text); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Gửi thử thất bại: " + alert.Explain(err)})
 		return
 	}
 	h.store.AddTelemetry(models.TelemetryLog{
 		ID:      fmt.Sprintf("alert_%d", time.Now().UnixNano()),
 		Action:  "ALERT_TEST",
 		Status:  "OK",
-		Message: "Đã gửi tin nhắn thử tới webhook cảnh báo",
+		Message: "Đã gửi tin nhắn thử qua bot Telegram tới chat " + target.ChatID,
 	})
 	writeJSON(w, http.StatusOK, map[string]bool{"sent": true})
+}
+
+// TelegramChats lists the chats the bot heard from recently, so the Chat ID
+// can be picked instead of looked up by hand: add the bot to the group, send
+// any message there, then ask.
+func (h *Handler) TelegramChats(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TelegramBotToken *string `json:"telegram_bot_token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	token := h.alertTarget(req.TelegramBotToken, nil).BotToken
+	if !alert.ValidBotToken(token) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nhập bot token Telegram (ví dụ 123456789:AAH...) trước"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	chats, err := h.telegram.Chats(ctx, token)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Không đọc được chat của bot: " + alert.Explain(err)})
+		return
+	}
+	if chats == nil {
+		chats = []alert.Chat{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"chats": chats})
 }
 
 // --- Device & Scheduler Endpoints ---

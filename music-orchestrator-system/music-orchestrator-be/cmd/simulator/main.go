@@ -14,8 +14,10 @@
 // Phones are split into profiles (normal, slow, stalled, ackloss, flaky,
 // dead, legacy, dup). The admin side logs in, configures the server, imports
 // albums, polls the dashboard APIs and changes the catalog mid-run. A fake
-// webhook stands in for n8n. At the end the run is checked against what the
-// server should have done, and the program exits 1 if a check fails.
+// Telegram Bot API receives the alerts: start the server with
+// TELEGRAM_API_URL pointing at it (-hook). At the end the run is checked
+// against what the server should have done, and the program exits 1 if a
+// check fails.
 package main
 
 import (
@@ -64,9 +66,9 @@ var profileShare = map[profile]float64{
 }
 
 const (
-	webhookSecret = "sim-secret"
-	webhookGroup  = "sim-group-123"
-	offlineAfter  = 30 // seconds, the smallest the server allows
+	simBotToken  = "123456789:SIMULATOR-bot-token-for-load-tests"
+	simChatID    = "-1009999999999"
+	offlineAfter = 30 // seconds, the smallest the server allows
 )
 
 // ---------- run-wide state ----------
@@ -77,7 +79,8 @@ type runner struct {
 	token    string
 	start    time.Time
 	duration time.Duration
-	hookURL  string
+	// hookURL is the fake Telegram Bot API the server must be pointed at.
+	hookURL string
 
 	sims []*sim
 
@@ -98,10 +101,13 @@ type runner struct {
 	checks []check
 }
 
+// alertSeen is one Telegram message the server sent. Phones that drop or
+// come back together share a message, one line each.
 type alertSeen struct {
 	At     time.Time
-	Secret string
-	Body   map[string]any
+	Token  string
+	ChatID string
+	Text   string
 }
 
 type check struct {
@@ -524,12 +530,20 @@ func (r *runner) setupServer(a *admin, user, pass string) error {
 	}
 	settings := map[string]any{
 		"default_poll_sec": 2, "random_album_order": true, "auto_start_devices": true,
-		"alert_enabled": true, "alert_webhook_url": r.hookURL, "alert_offline_after_sec": offlineAfter,
-		"alert_on_recovery": true, "alert_webhook_secret": webhookSecret, "alert_zalo_group_id": webhookGroup,
+		"alert_enabled": true, "alert_offline_after_sec": offlineAfter, "alert_on_recovery": true,
+		"telegram_bot_token": simBotToken, "telegram_chat_id": simChatID,
 	}
 	if _, _, err := a.call("PUT", "/api/v1/admin/settings", settings, nil); err != nil {
 		return fmt.Errorf("settings: %w", err)
 	}
+	// The server sends alerts to TELEGRAM_API_URL, which this run cannot
+	// set: check that it points at the fake Bot API before relying on it.
+	if _, _, err := a.call("POST", "/api/v1/admin/alert/test", map[string]any{}, nil); err != nil || r.alertCount() == 0 {
+		return fmt.Errorf("alerts do not reach the fake Telegram API at %s: start the server with TELEGRAM_API_URL=%s (test send: %v)", r.hookURL, r.hookURL, err)
+	}
+	r.alertsMu.Lock()
+	r.alerts = nil // the test message is not an alert
+	r.alertsMu.Unlock()
 	raw := strings.Join(albumURLs("seed", 20), "\n")
 	var res map[string]any
 	if _, _, err := a.call("POST", "/api/v1/admin/catalog/import", map[string]any{
@@ -623,24 +637,38 @@ func stateKind(s string) string {
 	}
 }
 
-// ---------- fake n8n webhook ----------
+// ---------- fake Telegram Bot API ----------
 
 func (r *runner) startHook(addr string) (*http.Server, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	r.hookURL = "http://" + ln.Addr().String() + "/webhook/musicbridge-alert"
+	r.hookURL = "http://" + ln.Addr().String()
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body map[string]any
+		// POST /bot<token>/sendMessage {"chat_id": ..., "text": ...}
+		token, method, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/bot"), "/")
+		var body struct {
+			ChatID string `json:"chat_id"`
+			Text   string `json:"text"`
+		}
 		_ = json.NewDecoder(req.Body).Decode(&body)
-		r.alertsMu.Lock()
-		r.alerts = append(r.alerts, alertSeen{At: time.Now(), Secret: req.Header.Get("X-Webhook-Secret"), Body: body})
-		r.alertsMu.Unlock()
-		_, _ = w.Write([]byte(`{"message":"Workflow was started"}`))
+		if method == "sendMessage" {
+			r.alertsMu.Lock()
+			r.alerts = append(r.alerts, alertSeen{At: time.Now(), Token: token, ChatID: body.ChatID, Text: body.Text})
+			r.alertsMu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	return srv, nil
+}
+
+func (r *runner) alertCount() int {
+	r.alertsMu.Lock()
+	defer r.alertsMu.Unlock()
+	return len(r.alerts)
 }
 
 // ---------- chaos probes ----------
@@ -796,7 +824,7 @@ func main() {
 	pass := flag.String("pass", "admin123", "admin password")
 	devices := flag.Int("devices", 200, "number of virtual iPhones")
 	duration := flag.Duration("duration", 4*time.Minute, "how long to run")
-	hookAddr := flag.String("hook", "127.0.0.1:0", "listen address of the fake n8n webhook")
+	hookAddr := flag.String("hook", "127.0.0.1:18399", "listen address of the fake Telegram Bot API; start the server with TELEGRAM_API_URL=http://<this address>")
 	report := flag.String("report", "", "write a JSON report here")
 	resetOK := flag.Bool("reset-test-server", false, "required: the run REPLACES the album list and changes settings (alerts, poll interval) of the target server")
 	flag.Parse()
@@ -818,7 +846,7 @@ func main() {
 
 	hook, err := r.startHook(*hookAddr)
 	if err != nil {
-		fmt.Println("webhook:", err)
+		fmt.Println("fake Telegram API:", err)
 		os.Exit(2)
 	}
 	defer hook.Close()

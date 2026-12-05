@@ -33,8 +33,15 @@ func main() {
 	}
 
 	// Random album order and auto start are no longer settings: always on,
-	// also for a state.json saved with them off.
-	st.UpdateSettings(func(s *models.SystemSettings) { s.PinAlwaysOn() })
+	// also for a state.json saved with them off. Alerts used to go to an n8n
+	// webhook (Zalo); they now need a Telegram bot, so alerts saved as on
+	// without one are turned off until a bot is set.
+	st.UpdateSettings(func(s *models.SystemSettings) {
+		s.PinAlwaysOn()
+		if !s.TelegramReady() {
+			s.AlertEnabled = false
+		}
+	})
 
 	// Frequent updates are written once a second; save what is pending
 	// when the server is stopped (Ctrl+C, systemd/docker stop).
@@ -52,14 +59,14 @@ func main() {
 	engine := scheduler.NewEngine(st, hub)
 	// Auto-pilot: a phone that connects plays, unless it was turned Off.
 	hub.OnDeviceConnected = engine.AutoStartOnConnect
-	// Network alerts: report phones that stay disconnected to the webhook
-	// set on the dashboard (n8n → Zalo group).
-	go alert.NewMonitor(st).Run(context.Background())
+	// Network alerts: a Telegram bot reports phones that stay disconnected.
+	telegram := alert.Telegram{BaseURL: cfg.TelegramAPIURL}
+	go alert.NewMonitor(st, telegram).Run(context.Background())
 	// Track totals of Apple Music albums, for track counts in percent:
 	// looked up now for albums that lack one, and after each import or edit.
 	tracks := trackcount.NewFiller(st, trackcount.Apple{})
 	tracks.Kick()
-	h := api.NewHandler(st, authMgr, hub, engine, tracks)
+	h := api.NewHandler(st, authMgr, hub, engine, tracks, telegram)
 
 	subFS, err := fs.Sub(webAssets, "web")
 	if err != nil {
@@ -88,6 +95,7 @@ func main() {
 	mux.HandleFunc("GET /api/v1/admin/settings", authMgr.RequireAdminAPI(h.GetAdminProfileAndSettings))
 	mux.HandleFunc("PUT /api/v1/admin/settings", authMgr.RequireAdminAPI(h.UpdateSettings))
 	mux.HandleFunc("POST /api/v1/admin/alert/test", authMgr.RequireAdminAPI(h.TestAlert))
+	mux.HandleFunc("POST /api/v1/admin/alert/telegram-chats", authMgr.RequireAdminAPI(h.TelegramChats))
 
 	mux.HandleFunc("GET /api/v1/admin/devices", authMgr.RequireAdminAPI(h.ListDevices))
 	mux.HandleFunc("PUT /api/v1/admin/devices/{id}", authMgr.RequireAdminAPI(h.UpdateDevice))

@@ -144,51 +144,59 @@ Từ iOS 16 tên máy thường chỉ là "iPhone", nên nhiều máy trùng tê
 - Để trống, hoặc bấm **Dùng tên iPhone**, để quay về tên gốc. Tối đa 60 ký tự.
 - Tên chỉ đổi trên server, không đổi gì trên iPhone và không cần cập nhật app.
 - Bảng thiết bị xếp theo tên hiển thị, so số theo giá trị (`Máy 2` đứng trước `Máy 10`). Nhật ký hiện tên máy kèm ID, ô lọc tìm được theo tên, file CSV có thêm cột `DeviceName` ở cuối.
-- Tin cảnh báo Zalo ghi tên hiển thị kèm tên iPhone và ID, ví dụ `"Máy 01" (iPhone "iPhone", ID 3F2A9C1B)`. Webhook gửi thêm trường `display_name`.
+- Tin cảnh báo Telegram gọi máy bằng tên hiển thị ngay đầu tin, ví dụ `⚠️ Máy 01 mất kết nối với server…`; tên iPhone gốc và ID ở cuối tin (xem mục 6).
 - Xoá thiết bị khỏi danh sách thì tên hiển thị cũng mất.
 - API: `PUT /api/v1/admin/devices/{id}` với `{"display_name": "Máy 01"}` (chuỗi rỗng để bỏ tên).
 
-## 6. Cảnh báo mạng iPhone về nhóm Zalo (qua n8n)
+## 6. Cảnh báo mạng iPhone qua Telegram
+
+Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc chat riêng của bạn (Telegram Bot API `sendMessage`), không cần n8n hay dịch vụ trung gian. Cảnh báo về Zalo qua n8n đã được gỡ.
 
 **Trên server:**
 - Server nhận ra một iPhone mất kết nối khi WebSocket bị ngắt. Nếu mạng chết lặng lẽ (không đóng kết nối), mất tối đa khoảng 60 giây (thời gian chờ ping).
-- Nếu máy vẫn chưa kết nối lại sau **N giây** (mặc định 90, chỉnh được 30–3600), server **POST** một gói JSON tới webhook n8n.
-- Tuỳ chọn gửi thêm một tin khi máy kết nối lại.
-- Mỗi lần mất kết nối chỉ báo một lần. Tin được gửi tuần tự, có thử lại một lần nếu lỗi. Kết quả ghi `ALERT_SENT` hoặc `ALERT_FAILED` vào Nhật ký.
-- Máy đã mất kết nối từ trước khi server khởi động sẽ không bị báo lại.
+- Nếu máy vẫn chưa kết nối lại sau **N giây** (mặc định 90, chỉnh được 30–3600), bot gửi tin cảnh báo. Tuỳ chọn gửi thêm một tin khi máy kết nối lại.
+- Mỗi lần mất kết nối chỉ báo một lần. Máy đã mất kết nối từ trước khi server khởi động sẽ không bị báo lại.
+- **Nhiều máy cùng lúc được gộp vào một tin**, mỗi máy một dòng, ví dụ khi Wi-Fi cả cửa hàng mất. Danh sách quá dài (giới hạn 4096 ký tự của Telegram) thì chia thành "phần 1/2", "phần 2/2". Nhờ vậy nhóm không bị dồn tin, và server không vượt giới hạn khoảng 20 tin/phút cho mỗi nhóm của Telegram.
+- Tin được gửi lần lượt và có thử lại một lần nếu lỗi. Nếu Telegram báo gửi quá nhanh (lỗi 429), server chờ đúng thời gian Telegram yêu cầu (tối đa 1 phút) rồi mới thử lại. Kết quả ghi `ALERT_SENT` hoặc `ALERT_FAILED` vào Nhật ký, kèm câu giải thích lỗi.
+- Tin gửi dạng văn bản thường, nên tên máy có ký tự đặc biệt vẫn hiện đúng.
+- **Máy được gọi bằng "Tên hiển thị trên dashboard"** (đặt bằng nút ✏️ ở bảng thiết bị), ngay đầu tin. Tên iPhone gốc và ID ở cuối tin, để tìm đúng máy và phân biệt hai máy trùng tên. Máy chưa đặt tên thì gọi bằng tên iPhone gốc, và tin ghi thêm "chưa đặt tên trên dashboard". Ví dụ:
+  ```
+  ⚠️ Máy 01 mất kết nối với server từ 15:04:05 05/12 (đã 1 phút 35 giây). IP cuối: 192.168.1.23.
+  Kiểm tra Wi-Fi/4G của máy và app MusicBridge.
+  (iPhone "iPhone", ID 3F2A9C1B)
+  ```
+  ```
+  ✅ Máy 01 đã kết nối lại lúc 15:10:40 05/12, sau 6 phút 35 giây mất kết nối.
+  (iPhone "iPhone", ID 3F2A9C1B)
+  ```
+  Trong tin gộp nhiều máy, mỗi máy một dòng, xếp theo tên (`Máy 2` trước `Máy 10`):
+  ```
+  ⚠️ 3 iPhone mất kết nối với server:
+  • iPhone của Tuấn từ 15:04:06 05/12 (đã 2 phút) (chưa đặt tên trên dashboard, ID 91D2B6F0)
+  • Kho từ 15:04:05 05/12 (đã 2 phút), IP cuối 192.168.1.30 (ID 7C1E04AA)
+  • Máy 01 từ 15:04:06 05/12 (đã 2 phút), IP cuối 192.168.1.23 (iPhone "iPhone", ID 3F2A9C1B)
+  Kiểm tra Wi-Fi/4G của các máy và app MusicBridge.
+  ```
 
 **Trên iPhone:** nếu app không kết nối được tới server quá 20 giây, màn hình chính hiện **dải đỏ nhấp nháy "Mất kết nối máy chủ"** và gửi thông báo. Thông báo được nhắc lại mỗi 10 phút; khi kết nối lại thì có thông báo "Đã kết nối lại máy chủ".
 
-**Workflow n8n** (dựng một lần), gồm 3 node:
-1. **Webhook**: HTTP Method `POST`, Path `musicbridge-alert`, Respond *Immediately*.
-2. **Check Secret** (node If): `{{ $json.headers['x-webhook-secret'] }}` *is equal to* `<secret>`. Request không có đúng secret sẽ dừng ở đây.
-3. **Send Zalo** (HTTP Request): `POST` tới cổng Zalo nội bộ (`/api/send`), body JSON:
-   ```
-   { "threadId": "{{ $json.body.zalo_group_id }}", "message": {{ JSON.stringify($json.body.text || '') }}, "type": 1 }
-   ```
-   Không đặt nhóm mặc định, để cảnh báo không bao giờ lọt vào nhóm khác.
+**Cài đặt** (một lần), ở tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo mạng iPhone qua Telegram*:
+1. **Tạo bot:** trong Telegram mở **@BotFather**, gõ `/newbot`, đặt tên. BotFather trả về **bot token** dạng `123456789:AAH...`. Dán token vào ô *Bot token*.
+2. **Thêm bot vào nhóm** nhận cảnh báo, rồi gửi một tin bất kỳ trong nhóm. Với kênh, thêm bot làm quản trị viên có quyền đăng tin. Với chat riêng, mở bot và bấm **Start**.
+3. Bấm **Tìm chat**: server hỏi Telegram những chat bot vừa thấy (trong 24 giờ gần nhất) và hiện danh sách. Chọn nhóm cần nhận, Chat ID được điền sẵn. Chat ID của nhóm bắt đầu bằng `-100`; có thể nhập tay, hoặc dùng `@tenkenh` với kênh công khai.
+4. Tích *Gửi cảnh báo khi một iPhone mất kết nối*, bấm **Lưu Cấu Hình Hệ Thống**, rồi bấm **Gửi thử tin nhắn Telegram**.
 
-Sau đó **Publish** workflow và copy **Production URL** của node Webhook (dạng `https://<n8n>/webhook/musicbridge-alert`, không phải URL `webhook-test`).
+Gửi thử và Tìm chat dùng giá trị đang gõ trong form, chưa cần lưu. Khi Telegram từ chối, Dashboard hiện lời Telegram kèm cách sửa, ví dụ *"chat not found: kiểm tra Chat ID và đã thêm bot vào nhóm chưa"*, hay *bot token sai*, *bot bị xoá khỏi nhóm*, *nhóm đã nâng cấp thành supergroup*.
 
-**Trên Dashboard**, tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo mạng iPhone về Zalo*:
-1. Nhập **URL webhook**, **Secret** (trùng với node Check Secret) và **ID nhóm Zalo**.
-2. Bật cảnh báo, bấm **Lưu Cấu Hình Hệ Thống**.
-3. Bấm **Gửi thử tin nhắn về Zalo** để kiểm tra.
+**Bảo mật bot token:**
+- Token lưu trong `state.json` trên server và **không bao giờ gửi về trình duyệt**. Dashboard chỉ biết đã có token hay chưa.
+- Ô token để trống khi lưu thì giữ nguyên token cũ; chỉ nhập khi muốn đổi bot.
+- Token cũng không xuất hiện trong thông báo lỗi hay Nhật ký.
+- Ai có token thì điều khiển được bot. Nếu lộ token, vào @BotFather dùng `/revoke` rồi nhập token mới.
 
-Đổi nhóm nhận cảnh báo chỉ cần sửa ID nhóm trên Dashboard, không phải sửa n8n.
+**Nâng cấp từ bản dùng Zalo:** URL webhook, secret và ID nhóm Zalo cũ bị bỏ qua. Nếu cảnh báo đang bật mà chưa có bot Telegram, server tự tắt cảnh báo khi khởi động, cho tới khi bạn nhập bot và Chat ID.
 
-Gói JSON server gửi:
-
-| Trường | Ý nghĩa |
-|---|---|
-| `event` | `device_offline`, `device_online` hoặc `test` |
-| `text` | Câu cảnh báo tiếng Việt viết sẵn, chuyển thẳng vào Zalo |
-| `device_id`, `device_name`, `remote_ip` | Máy nào (`device_name` là tên gốc iPhone), IP cuối cùng server thấy |
-| `display_name` | Tên hiển thị đặt trên Dashboard; không có nếu chưa đặt |
-| `offline_since`, `offline_seconds` | Mất kết nối từ lúc nào, bao lâu |
-| `zalo_group_id` | ID nhóm Zalo đặt trên Dashboard; workflow dùng làm `threadId` |
-| Header `X-Webhook-Secret` | Secret đặt trên Dashboard; node Check Secret so khớp |
-| `time` | Thời điểm gửi (RFC 3339) |
+**Máy chủ không vào được api.telegram.org:** đặt biến môi trường `TELEGRAM_API_URL` trỏ tới một [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api) tự chạy, hoặc một proxy chuyển tiếp nguyên đường dẫn `/bot<token>/<method>`.
 
 ## 7. Giả lập nhiều iPhone (kiểm thử tải)
 
@@ -210,8 +218,10 @@ Những gì lần giả lập 200 máy dẫn tới thay đổi:
 - **Trùng Device ID:** khi hai máy dùng chung một Device ID và đá nhau liên tục, Nhật ký ghi `DUPLICATE_DEVICE_ID` (tối đa 1 lần mỗi 10 phút) và Dashboard hiện cảnh báo ở dòng thiết bị đó.
 
 ```bash
-# Cửa sổ 1: server thử nghiệm
-SERVER_ADDR=127.0.0.1:18300 DATA_FILE=/tmp/mb-test/state.json go run ./cmd/server
+# Cửa sổ 1: server thử nghiệm, gửi cảnh báo tới Telegram giả của bộ giả lập
+SERVER_ADDR=127.0.0.1:18300 DATA_FILE=/tmp/mb-test/state.json TELEGRAM_API_URL=http://127.0.0.1:18399 go run ./cmd/server
 # Cửa sổ 2: 200 iPhone ảo trong 4 phút
 go run ./cmd/simulator -reset-test-server -server http://127.0.0.1:18300 -devices 200 -duration 4m -report report.json
 ```
+
+Bộ giả lập tự dựng một Telegram Bot API giả ở `127.0.0.1:18399` (đổi bằng `-hook`) và kiểm tra cảnh báo qua đó. Nếu server không đặt `TELEGRAM_API_URL` trỏ tới địa chỉ này, bộ giả lập dừng ngay từ đầu và báo cách sửa.

@@ -82,13 +82,17 @@ func (r *runner) collect() map[profile]*profileStats {
 	return out
 }
 
-// alertsFor returns the alerts of one device and event, in order.
+// alertsFor returns the alerts of one device and event, in order. A message
+// is an offline alert when it starts with ⚠️ and a recovery when it starts
+// with ✅; it is about every phone whose "ID <id>)" it names (the server
+// shows short IDs, like the simulator's, whole).
 func (r *runner) alertsFor(id, event string) []alertSeen {
+	prefix := map[string]string{"device_offline": "⚠️", "device_online": "✅"}[event]
 	r.alertsMu.Lock()
 	defer r.alertsMu.Unlock()
 	var out []alertSeen
 	for _, a := range r.alerts {
-		if a.Body["device_id"] == id && a.Body["event"] == event {
+		if strings.HasPrefix(a.Text, prefix) && strings.Contains(a.Text, "ID "+id+")") {
 			out = append(out, a)
 		}
 	}
@@ -258,17 +262,17 @@ func (r *runner) evaluate(a *admin, counts map[profile]int) bool {
 	r.addCheck("alerts: no alert for phones that never lost the network", healthyAlerted == 0,
 		"%d phones wrongly reported", healthyAlerted)
 
-	badHeader := 0
+	badTarget := 0
 	r.alertsMu.Lock()
 	totalAlerts := len(r.alerts)
 	for _, al := range r.alerts {
-		if al.Secret != webhookSecret || al.Body["zalo_group_id"] != webhookGroup {
-			badHeader++
+		if al.Token != simBotToken || al.ChatID != simChatID {
+			badTarget++
 		}
 	}
 	r.alertsMu.Unlock()
-	r.addCheck("alerts: secret header and Zalo group on every message", badHeader == 0,
-		"%d of %d messages wrong", badHeader, totalAlerts)
+	r.addCheck("alerts: bot token and chat ID on every Telegram message", badTarget == 0,
+		"%d of %d messages wrong", badTarget, totalAlerts)
 
 	// --- duplicate IDs ---
 	if st := stats[pDup]; st != nil {
@@ -351,7 +355,7 @@ func (r *runner) evaluate(a *admin, counts map[profile]int) bool {
 	for _, k := range keys {
 		fmt.Printf("  %-26s %d\n", k, kinds[k])
 	}
-	fmt.Printf("Cảnh báo webhook nhận được: %d\n", totalAlerts)
+	fmt.Printf("Tin cảnh báo Telegram nhận được: %d\n", totalAlerts)
 
 	fmt.Println()
 	fmt.Println("==================== KIỂM TRA ====================")
@@ -391,7 +395,7 @@ func (r *runner) writeReport(path string, counts map[profile]int) {
 	r.alertsMu.Lock()
 	alerts := make([]map[string]any, 0, len(r.alerts))
 	for _, a := range r.alerts {
-		alerts = append(alerts, map[string]any{"at": a.At.Format(time.RFC3339), "event": a.Body["event"], "device": a.Body["device_id"], "text": a.Body["text"]})
+		alerts = append(alerts, map[string]any{"at": a.At.Format(time.RFC3339), "chat_id": a.ChatID, "text": a.Text})
 	}
 	r.alertsMu.Unlock()
 	r.dashMu.Lock()

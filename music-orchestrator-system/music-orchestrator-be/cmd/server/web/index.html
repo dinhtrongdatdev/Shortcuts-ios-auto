@@ -319,26 +319,30 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
             </div>
 
             <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
-            <h3 style="font-size:0.95rem; margin:4px 0 12px;">Cảnh báo mạng iPhone về Zalo (qua n8n)</h3>
+            <h3 style="font-size:0.95rem; margin:4px 0 12px;">Cảnh báo mạng iPhone qua Telegram</h3>
             <div class="field">
               <label class="check">
                 <input id="alertEnabled" type="checkbox" />
                 <span>Gửi cảnh báo khi một iPhone mất kết nối<br>
-                  <small style="color:var(--muted)">Server gửi một tin vào webhook n8n (n8n chuyển vào nhóm Zalo) khi một iPhone đã từng online mất kết nối quá thời gian bên dưới. Server nhận ra máy mất mạng sau tối đa khoảng 60 giây (thời gian chờ ping), rồi mới tính thời gian này.</small></span>
+                  <small style="color:var(--muted)">Bot Telegram gửi tin vào nhóm/chat bên dưới khi một iPhone đã từng online mất kết nối quá thời gian bên dưới. Tin gọi máy bằng <strong>Tên hiển thị trên dashboard</strong> (nút ✏️ ở bảng thiết bị). Nhiều máy mất kết nối cùng lúc được gộp vào một tin. Server nhận ra máy mất mạng sau tối đa khoảng 60 giây (thời gian chờ ping), rồi mới tính thời gian này.</small></span>
               </label>
             </div>
             <div class="field">
-              <label for="alertWebhookUrl">URL webhook n8n (Production URL)</label>
-              <input id="alertWebhookUrl" type="url" placeholder="https://n8n.example.com/webhook/musicbridge-alert" />
+              <label for="telegramBotToken">Bot token (lấy ở @BotFather)</label>
+              <input id="telegramBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH..." />
+              <div id="telegramTokenHint" class="hint" style="margin-top:4px;"></div>
             </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="alertWebhookSecret">Secret (gửi trong header X-Webhook-Secret)</label>
-                <input id="alertWebhookSecret" type="password" autocomplete="off" placeholder="Trùng với giá trị trong node Check Secret" />
+            <div class="field">
+              <label for="telegramChatId">Chat ID nhận cảnh báo</label>
+              <div class="actions">
+                <input id="telegramChatId" type="text" autocomplete="off" spellcheck="false" placeholder="-1001234567890 hoặc @tenkenh" style="flex:1; min-width:180px;" />
+                <button class="btn secondary sm" type="button" onclick="findTelegramChats()">Tìm chat</button>
               </div>
-              <div class="field">
-                <label for="alertZaloGroupId">ID nhóm Zalo nhận cảnh báo</label>
-                <input id="alertZaloGroupId" type="text" inputmode="numeric" placeholder="Ví dụ 1234567890123456789" />
+              <select id="telegramChatList" style="display:none; width:100%; margin-top:8px;" onchange="pickTelegramChat(this)"></select>
+              <div class="hint" style="margin-top:4px;">
+                Cách lấy: 1) Trong Telegram mở <strong>@BotFather</strong>, gõ <code>/newbot</code>, chép token vào ô trên.
+                2) Thêm bot vào nhóm nhận cảnh báo và gửi một tin bất kỳ trong nhóm.
+                3) Bấm <strong>Tìm chat</strong> rồi chọn nhóm. Chat ID của nhóm bắt đầu bằng <code>-100</code>.
               </div>
             </div>
             <div class="form-grid">
@@ -354,7 +358,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
               </div>
             </div>
             <div class="actions" style="margin-bottom:16px;">
-              <button class="btn secondary sm" type="button" onclick="testAlert()">Gửi thử tin nhắn về Zalo</button>
+              <button class="btn secondary sm" type="button" onclick="testAlert()">Gửi thử tin nhắn Telegram</button>
             </div>
 
             <button type="submit" class="btn success">Lưu Cấu Hình Hệ Thống</button>
