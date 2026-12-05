@@ -8,7 +8,7 @@ final class WebSocketManager: ObservableObject {
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
-    /// True between "1. Khởi chạy Bridge" and "Dừng" (main thread).
+    /// True between "1. Kết nối" and "Dừng" (main thread).
     @Published private(set) var wantsConnection = false
     /// When the backend became unreachable while a connection was wanted;
     /// nil while connected (main thread).
@@ -100,17 +100,6 @@ final class WebSocketManager: ObservableObject {
             self.lastHeartbeatAt = Date()
             self.sendNow(["type": "heartbeat"], keepIfOffline: false)
         }
-    }
-
-    func sendTelemetry(action: String, status: String, platform: String?, taskId: String?, message: String) {
-        send([
-            "type": "telemetry",
-            "task_id": taskId ?? "",
-            "platform": platform ?? "",
-            "action": action,
-            "status": status,
-            "message": message,
-        ], keepIfOffline: true)
     }
 
     private func send(_ object: [String: String], keepIfOffline: Bool) {
@@ -231,6 +220,46 @@ final class WebSocketManager: ObservableObject {
         webSocketTask = nil
         publish(connected: false, error: error.localizedDescription)
         scheduleReconnect()
+    }
+
+    struct PingError: LocalizedError {
+        let errorDescription: String?
+    }
+
+    /// Pings the backend over the open socket. Completes on the main thread
+    /// with the round-trip time, or an error after at most `timeout`. A failed
+    /// ping is treated as a dropped connection, so it also starts a reconnect.
+    func ping(timeout: TimeInterval = 8, completion: @escaping (Result<TimeInterval, Error>) -> Void) {
+        var finished = false
+        let finish: (Result<TimeInterval, Error>) -> Void = { result in
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                finished = true
+                completion(result)
+            }
+        }
+        queue.async {
+            guard self.connected, let task = self.webSocketTask else {
+                finish(.failure(PingError(errorDescription: "Chưa kết nối tới backend")))
+                return
+            }
+            let myGeneration = self.generation
+            let start = Date()
+            task.sendPing { [weak self] error in
+                guard let self = self else { return }
+                self.queue.async {
+                    if let error = error {
+                        self.handleFailure(error, generation: myGeneration)
+                        finish(.failure(error))
+                    } else {
+                        finish(.success(Date().timeIntervalSince(start)))
+                    }
+                }
+            }
+            self.queue.asyncAfter(deadline: .now() + timeout) {
+                finish(.failure(PingError(errorDescription: "Backend không phản hồi sau \(Int(timeout)) giây")))
+            }
+        }
     }
 
     private func scheduleReconnect() {

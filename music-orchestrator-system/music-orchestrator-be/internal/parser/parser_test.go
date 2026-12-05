@@ -53,8 +53,9 @@ amazon_music|https://music.amazon.com/d|D|||7`)
 	if a.MinTracks != 3 || a.MaxTracks != 6 || a.SwitchDelayMinSec != 10 || a.SwitchDelayMaxSec != 30 {
 		t.Fatalf("A ranges wrong: %+v", a)
 	}
-	if *a.FullListenProb != 0.5 || *a.AssistivePlay {
-		t.Fatalf("A full/assistive wrong: full=%v assistive=%v", *a.FullListenProb, *a.AssistivePlay)
+	// The 9th column ("off") is the old Voice Control column: still accepted, ignored.
+	if *a.FullListenProb != 0.5 {
+		t.Fatalf("A full listen wrong: %v", *a.FullListenProb)
 	}
 
 	b := items[1].Rule
@@ -64,14 +65,8 @@ amazon_music|https://music.amazon.com/d|D|||7`)
 	if *b.FullListenProb != 0 {
 		t.Fatalf("B explicit full_prob 0 should disable full listens, got %v", *b.FullListenProb)
 	}
-	if !*b.AssistivePlay {
-		t.Fatalf("spotify should default to assistive play")
-	}
 
 	c := items[2].Rule
-	if *c.AssistivePlay {
-		t.Fatalf("youtube should default to no assistive play")
-	}
 	if c.MinTracks != 4 || c.MaxTracks != 6 || c.SwitchDelayMinSec != 8 || c.SwitchDelayMaxSec != 25 {
 		t.Fatalf("C defaults wrong: %+v", c)
 	}
@@ -79,9 +74,6 @@ amazon_music|https://music.amazon.com/d|D|||7`)
 	d := items[3].Rule
 	if d.TracksPerAlbum != 7 || d.MinTracks != 6 || d.MaxTracks != 8 {
 		t.Fatalf("D single tracks value should become 6-8, got %d-%d", d.MinTracks, d.MaxTracks)
-	}
-	if !*d.AssistivePlay {
-		t.Fatalf("amazon should default to assistive play")
 	}
 }
 
@@ -109,8 +101,5 @@ func TestParseXMLV4Attributes(t *testing.T) {
 	}
 	if r.FullListenProb == nil || *r.FullListenProb != 0 {
 		t.Fatalf("explicit full_listen_prob=0 lost")
-	}
-	if r.AssistivePlay == nil || *r.AssistivePlay || r.AssistivePhrase != "Tap Shuffle" || r.AssistiveDelaySec != 6 {
-		t.Fatalf("assistive override lost: %+v", r)
 	}
 }

@@ -309,16 +309,13 @@ func (c *Client) handleMessage(raw []byte) {
 		if msg.TaskID != "" {
 			c.hub.resolveAck(c.deviceID, msg.TaskID)
 		}
-		// The device row shows the last ACK. Logging every ACK (and every
-		// spoken "Tap Play" below) filled the 1000-line log within minutes
-		// with 200 phones and pushed warnings and alerts out of it.
+		// The device row shows the last ACK. Logging every ACK filled the
+		// 1000-line log within minutes with 200 phones and pushed warnings
+		// and alerts out of it.
 		c.hub.store.RecordAck(c.deviceID, msg.Action, now)
 		return
 	}
 	if msg.Action == "" {
-		return
-	}
-	if msg.Action == "ASSISTIVE_SPOKEN" && (msg.Status == "" || msg.Status == "OK") {
 		return
 	}
 	tel := msg.TelemetryLog

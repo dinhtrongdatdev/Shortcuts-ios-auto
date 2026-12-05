@@ -39,13 +39,17 @@ final class CommandQueue: ObservableObject {
     }
 
     func dequeueOrWait() -> ActionPayload {
+        dequeueIfAvailable() ?? ActionPayload.waitDefault(pollSec: pollSec)
+    }
+
+    /// The next queued command, or nil when there is none.
+    func dequeueIfAvailable() -> ActionPayload? {
         lock.lock()
-        let item: ActionPayload
-        if queue.isEmpty {
-            item = ActionPayload.waitDefault(pollSec: currentPollSec)
-        } else {
-            item = queue.removeFirst()
+        guard !queue.isEmpty else {
+            lock.unlock()
+            return nil
         }
+        let item = queue.removeFirst()
         let count = queue.count
         lock.unlock()
 
@@ -56,5 +60,22 @@ final class CommandQueue: ObservableObject {
             }
         }
         return item
+    }
+
+    /// Puts back, at the front, a command that could not be handed to
+    /// Shortcuts (its request was gone). Dropped instead when a newer album
+    /// or a stop is already queued, since those replace everything before.
+    func putBack(_ command: ActionPayload) {
+        lock.lock()
+        let superseded = queue.contains { $0.action == "open_url" || $0.action == "stop" }
+        if !superseded {
+            queue.insert(command, at: 0)
+        }
+        let count = queue.count
+        lock.unlock()
+
+        DispatchQueue.main.async {
+            self.pendingCount = count
+        }
     }
 }

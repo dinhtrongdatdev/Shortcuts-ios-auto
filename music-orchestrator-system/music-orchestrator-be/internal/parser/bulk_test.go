@@ -41,7 +41,6 @@ func TestBulkRawURLsWithPreset(t *testing.T) {
 		MinTracks: intp(2), MaxTracks: intp(3),
 		SwitchDelayMinSec: intp(5), SwitchDelayMaxSec: intp(9),
 		FullListenProb: floatp(0),
-		AssistivePlay:  boolp(false),
 	}
 	items, skipped, err := parser.ParseCatalogWithPreset("txt", []byte(b.String()), preset)
 	if err != nil {
@@ -62,8 +61,8 @@ func TestBulkRawURLsWithPreset(t *testing.T) {
 			r.SwitchDelayMinSec != 5 || r.SwitchDelayMaxSec != 9 {
 			t.Fatalf("%s: preset ranges not applied: %+v", it.AlbumURL, r)
 		}
-		if *r.FullListenProb != 0 || *r.AssistivePlay {
-			t.Fatalf("%s: explicit 0/false from preset lost: full=%v voice=%v", it.AlbumURL, *r.FullListenProb, *r.AssistivePlay)
+		if *r.FullListenProb != 0 {
+			t.Fatalf("%s: explicit 0 from preset lost: full=%v", it.AlbumURL, *r.FullListenProb)
 		}
 		if it.Title == "" || it.ID == "" {
 			t.Fatalf("missing title or id: %+v", it)
@@ -85,7 +84,6 @@ https://www.youtube.com/watch?v=abc123`)
 		MinTracks: intp(7), MaxTracks: intp(9),
 		SwitchDelayMinSec: intp(30), SwitchDelayMaxSec: intp(40),
 		FullListenProb: floatp(0.9),
-		AssistivePlay:  boolp(false),
 	}
 	items, skipped, err := parser.ParseCatalogWithPreset("txt", txt, preset)
 	if err != nil || len(items) != 3 || skipped != 0 {
@@ -94,7 +92,7 @@ https://www.youtube.com/watch?v=abc123`)
 
 	a := items[0].Rule
 	if a.MinListenSec != 40 || a.MaxListenSec != 70 || a.MinTracks != 4 || a.MaxTracks != 6 ||
-		a.SwitchDelayMinSec != 10 || *a.FullListenProb != 0.5 || !*a.AssistivePlay {
+		a.SwitchDelayMinSec != 10 || *a.FullListenProb != 0.5 {
 		t.Fatalf("line A's own values must win over the preset: %+v", a)
 	}
 
@@ -102,7 +100,7 @@ https://www.youtube.com/watch?v=abc123`)
 	if b.Platform != models.PlatformSpotify {
 		t.Fatalf("empty platform column should be detected, got %q", b.Platform)
 	}
-	if b.Rule.MinTracks != 7 || b.Rule.MaxListenSec != 120 || *b.Rule.AssistivePlay {
+	if b.Rule.MinTracks != 7 || b.Rule.MaxListenSec != 120 {
 		t.Fatalf("line B left these out, so the preset should fill them: %+v", b.Rule)
 	}
 

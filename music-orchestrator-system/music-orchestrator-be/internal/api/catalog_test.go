@@ -71,7 +71,7 @@ func TestImportJSONFormWithPreset(t *testing.T) {
 	h, st := newCatalogHandler(t)
 	body := `{"format":"txt","mode":"append",
 	  "raw":"https://music.apple.com/us/album/new-album/9\nhttps://youtu.be/abc\nrác",
-	  "preset":{"min_listen_sec":30,"max_listen_sec":40,"min_tracks":2,"max_tracks":2,"full_listen_prob":0,"assistive_play":false}}`
+	  "preset":{"min_listen_sec":30,"max_listen_sec":40,"min_tracks":2,"max_tracks":2,"full_listen_prob":0}}`
 	code, out := call(t, h.ImportCatalog, "/import", body)
 	if code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, out)
@@ -80,7 +80,7 @@ func TestImportJSONFormWithPreset(t *testing.T) {
 		t.Fatalf("counts wrong: %v", out)
 	}
 	added := st.GetCatalog()[2]
-	if added.Title != "New Album" || added.Rule.MaxListenSec != 40 || added.Rule.MinTracks != 2 || *added.Rule.AssistivePlay {
+	if added.Title != "New Album" || added.Rule.MaxListenSec != 40 || added.Rule.MinTracks != 2 {
 		t.Fatalf("preset not applied to imported album: %+v", added)
 	}
 

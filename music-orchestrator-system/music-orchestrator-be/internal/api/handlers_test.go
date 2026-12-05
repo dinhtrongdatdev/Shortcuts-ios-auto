@@ -17,8 +17,6 @@ func TestUpdateSettingsKeepsFieldsLeftOut(t *testing.T) {
 		DefaultAdminUser: "admin",
 		DefaultAdminPass: "admin123",
 		DataFile:         filepath.Join(t.TempDir(), "state.json"),
-		QuietStartHour:   1,
-		QuietEndHour:     7,
 		DefaultPollSec:   6,
 	})
 	if err != nil {
@@ -36,22 +34,15 @@ func TestUpdateSettingsKeepsFieldsLeftOut(t *testing.T) {
 		}
 	}
 
-	put(`{"voice_control_sleep":true}`)
+	put(`{"default_poll_sec":10}`)
 	got := st.GetSettings()
-	if got.QuietStartHour != 1 || got.QuietEndHour != 7 || got.DefaultPollSec != 6 || !got.VoiceControlSleep {
-		t.Fatalf("partial update changed other fields: %+v", got)
+	if got.DefaultPollSec != 10 || got.RandomAlbumOrder || got.AutoStartDevices {
+		t.Fatalf("poll update wrong or changed other fields: %+v", got)
 	}
 
-	put(`{"quiet_start_hour":0,"default_poll_sec":99}`)
-	got = st.GetSettings()
-	if got.QuietStartHour != 0 || got.QuietEndHour != 7 {
-		t.Fatalf("explicit 0 for quiet_start_hour not applied: %+v", got)
-	}
-	if got.DefaultPollSec != 6 {
+	put(`{"default_poll_sec":99}`)
+	if got = st.GetSettings(); got.DefaultPollSec != 10 {
 		t.Fatalf("out-of-range poll should be ignored, got %d", got.DefaultPollSec)
-	}
-	if !got.VoiceControlSleep {
-		t.Fatalf("voice_control_sleep left out but was reset")
 	}
 
 	put(`{"random_album_order":true}`)
@@ -59,20 +50,22 @@ func TestUpdateSettingsKeepsFieldsLeftOut(t *testing.T) {
 	if !got.RandomAlbumOrder {
 		t.Fatalf("random_album_order not applied")
 	}
-	if got.QuietStartHour != 0 || got.QuietEndHour != 7 || got.DefaultPollSec != 6 || !got.VoiceControlSleep {
-		t.Fatalf("random_album_order update changed other fields: %+v", got)
+	if got.DefaultPollSec != 10 {
+		t.Fatalf("random_album_order update changed the poll interval: %+v", got)
 	}
 
-	put(`{"quiet_end_hour":8}`)
-	if got = st.GetSettings(); !got.RandomAlbumOrder {
-		t.Fatalf("random_album_order left out but was reset")
+	// Fields of removed features (quiet hours, Voice Control) from an old
+	// dashboard are ignored, not rejected.
+	put(`{"quiet_start_hour":1,"quiet_end_hour":7,"voice_control_sleep":true}`)
+	if got = st.GetSettings(); !got.RandomAlbumOrder || got.DefaultPollSec != 10 {
+		t.Fatalf("settings left out were reset: %+v", got)
 	}
 }
 
 func TestUpdateSettingsAutoStart(t *testing.T) {
 	st, err := store.New(&config.Config{
 		DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123",
-		DataFile: filepath.Join(t.TempDir(), "state.json"), QuietStartHour: 1, QuietEndHour: 7, DefaultPollSec: 6,
+		DataFile: filepath.Join(t.TempDir(), "state.json"), DefaultPollSec: 6,
 	})
 	if err != nil {
 		t.Fatalf("store: %v", err)
@@ -90,7 +83,7 @@ func TestUpdateSettingsAutoStart(t *testing.T) {
 
 	put(`{"auto_start_devices":true}`)
 	got := st.GetSettings()
-	if !got.AutoStartDevices || got.QuietStartHour != 1 || got.QuietEndHour != 7 || got.DefaultPollSec != 6 {
+	if !got.AutoStartDevices || got.DefaultPollSec != 6 {
 		t.Fatalf("auto_start_devices update changed other fields: %+v", got)
 	}
 	put(`{"random_album_order":true}`)

@@ -12,11 +12,8 @@ final class LocalHttpServer: ObservableObject {
     var onPoll: (() -> Void)?
     /// Called when a real command (not "wait") is handed to Shortcuts (any thread).
     var onDispatch: ((ActionPayload) -> Void)?
-    /// Called on the main queue with the result of a Voice Control trigger.
-    var onAssistiveResult: ((ActionPayload, SpeechTrigger.Outcome) -> Void)?
 
     private let commandQueue: CommandQueue
-    private let speechTrigger: SpeechTrigger
     private let port: NWEndpoint.Port
 
     // Listener lifecycle; only touched on stateQueue.
@@ -43,10 +40,9 @@ final class LocalHttpServer: ObservableObject {
     /// The local port Shortcuts must call (shown in the setup guide).
     var portNumber: UInt16 { port.rawValue }
 
-    init(port: UInt16 = 8080, commandQueue: CommandQueue, speechTrigger: SpeechTrigger) {
+    init(port: UInt16 = 8080, commandQueue: CommandQueue) {
         self.port = NWEndpoint.Port(rawValue: port) ?? 8080
         self.commandQueue = commandQueue
-        self.speechTrigger = speechTrigger
     }
 
     func start() {
@@ -190,51 +186,160 @@ final class LocalHttpServer: ObservableObject {
         let parts = firstLine.split(separator: " ")
         let target = parts.count >= 2 ? String(parts[1]) : ""
 
-        let responseBody: String
         if target.hasPrefix("/next-action") {
-            responseBody = nextActionResponse(target: target)
+            respond(nextActionResponse(target: target), contentType: "application/json", on: connection)
+        } else if target.hasPrefix("/next") {
+            handleNextText(target: target, on: connection)
         } else {
-            responseBody = #"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#
+            respond(#"{"status":"ok","service":"MusicBridgeLocalHTTP"}"#, contentType: "application/json", on: connection)
         }
+    }
 
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: \(responseBody.utf8.count)\r\nConnection: close\r\n\r\n"
-        let fullResponse = header + responseBody
-
-        connection.send(content: fullResponse.data(using: .utf8), completion: .contentProcessed { _ in
+    /// Sends the answer and closes the connection. `sent` gets whether the
+    /// send went through (false when the client had already gone away).
+    private func respond(_ body: String, contentType: String, on connection: NWConnection,
+                         sent: ((Bool) -> Void)? = nil) {
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType); charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data((header + body).utf8), completion: .contentProcessed { error in
+            sent?(error == nil)
             connection.cancel()
         })
+    }
+
+    // MARK: - /next (plain text, for the short Shortcuts runner)
+
+    /// Answers one line of plain text so the shortcut needs no dictionary
+    /// steps: the album link itself for open_url, otherwise the action word
+    /// (play_pause, next, exit, ...). With nothing queued the request is held
+    /// open for up to one poll interval and a command that arrives meanwhile
+    /// is answered at once; then "wait" is returned and the shortcut simply
+    /// calls again, so it needs no Wait action of its own.
+    private func handleNextText(target: String, on connection: NWConnection) {
+        let rid = runnerID(in: target)
+        if let rid = rid, !claimRunner(rid) {
+            respond("exit", contentType: "text/plain", on: connection)
+            return
+        }
+        notePoll()
+        let deadline = Date().addingTimeInterval(TimeInterval(commandQueue.pollSec))
+        let held = HeldRequest()
+        watchForClose(connection, held: held)
+        holdForCommand(rid: rid, until: deadline, held: held, on: connection)
+    }
+
+    /// Whether the client closed a held request. A closed socket does not
+    /// change NWConnection.state by itself; only a pending receive sees it.
+    private final class HeldRequest {
+        private let lock = NSLock()
+        private var closed = false
+
+        var isClosed: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return closed
+        }
+
+        func markClosed() {
+            lock.lock()
+            closed = true
+            lock.unlock()
+        }
+    }
+
+    /// Shortcuts sends nothing after its GET, so the next receive only ends
+    /// when the shortcut stops or is killed (end of stream or an error).
+    private func watchForClose(_ connection: NWConnection, held: HeldRequest) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { [weak self] data, _, isComplete, error in
+            if isComplete || error != nil {
+                held.markClosed()
+            } else if data != nil {
+                self?.watchForClose(connection, held: held)
+            }
+        }
+    }
+
+    private func holdForCommand(rid: String?, until deadline: Date, held: HeldRequest, on connection: NWConnection) {
+        switch connection.state {
+        case .cancelled, .failed:
+            return
+        default:
+            break
+        }
+        if held.isClosed {
+            // The shortcut stopped while waiting. Leave the queue untouched:
+            // taking a command now would report it as delivered (ACK) while
+            // nobody runs it.
+            connection.cancel()
+            return
+        }
+        if let rid = rid, !isActiveRunner(rid) {
+            respond("exit", contentType: "text/plain", on: connection)
+            return
+        }
+        if let command = commandQueue.dequeueIfAvailable() {
+            respond(Self.textLine(for: command), contentType: "text/plain", on: connection) { [weak self] delivered in
+                guard let self = self else { return }
+                if delivered {
+                    // ACK only once Shortcuts has the command.
+                    self.dispatch(command)
+                } else {
+                    self.commandQueue.putBack(command)
+                }
+            }
+            return
+        }
+        if Date() >= deadline {
+            respond("wait", contentType: "text/plain", on: connection)
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.holdForCommand(rid: rid, until: deadline, held: held, on: connection)
+        }
+    }
+
+    private static func textLine(for command: ActionPayload) -> String {
+        if command.action == "open_url" {
+            return command.url ?? "wait"
+        }
+        return command.action
+    }
+
+    private func runnerID(in target: String) -> String? {
+        guard let rid = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "rid" })?.value,
+              !rid.isEmpty else { return nil }
+        return rid
+    }
+
+    private func notePoll() {
+        let now = Date()
+        DispatchQueue.main.async { self.lastPollAt = now }
+        onPoll?()
+    }
+
+    /// Reports a real command handed to Shortcuts.
+    private func dispatch(_ command: ActionPayload) {
+        onDispatch?(command)
     }
 
     private func nextActionResponse(target: String) -> String {
         // Shortcuts v4 sends a random runner id (?rid=...) so that only one
         // copy of the loop consumes commands. Older shortcuts send none and
         // are served as before.
-        let runnerID = URLComponents(string: target)?.queryItems?.first(where: { $0.name == "rid" })?.value
-        if let rid = runnerID, !rid.isEmpty, !claimRunner(rid) {
+        if let rid = runnerID(in: target), !claimRunner(rid) {
             return encode(ActionPayload.exitDuplicateRunner())
         }
-
-        let now = Date()
-        DispatchQueue.main.async { self.lastPollAt = now }
-        onPoll?()
-
+        notePoll()
         let nextCmd = commandQueue.dequeueOrWait()
         if nextCmd.action != "wait" {
-            onDispatch?(nextCmd)
-        }
-
-        if nextCmd.action == "open_url",
-           nextCmd.triggerAssistivePlay == true,
-           let phrase = nextCmd.assistivePhrase, !phrase.isEmpty {
-            speechTrigger.trigger(
-                phrase: phrase,
-                delaySeconds: nextCmd.assistiveDelaySec ?? 4.5,
-                sleepAfter: nextCmd.voiceControlSleep == true
-            ) { [weak self] outcome in
-                self?.onAssistiveResult?(nextCmd, outcome)
-            }
+            dispatch(nextCmd)
         }
         return encode(nextCmd)
+    }
+
+    private func isActiveRunner(_ rid: String) -> Bool {
+        runnerLock.lock()
+        defer { runnerLock.unlock() }
+        return rid == activeRunnerID
     }
 
     /// Returns true when `rid` may consume commands.

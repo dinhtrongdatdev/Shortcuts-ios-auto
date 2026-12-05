@@ -18,7 +18,7 @@ func countTelemetry(h *harness, action string) int {
 }
 
 func TestAutoStartOnConnect(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	h.store.UpdateSettings(func(st *models.SystemSettings) { st.AutoStartDevices = true })
 
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
@@ -50,7 +50,7 @@ func deviceRow(h *harness, id string) *models.Device {
 // A short drop keeps the worker, and the dashboard must say so: it used to
 // show the worker off and "Offline" for a phone that was back and playing.
 func TestShortDropKeepsWorkerOnDashboard(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestShortDropKeepsWorkerOnDashboard(t *testing.T) {
 // A drop longer than the grace period ends the worker; the log says why,
 // and the row shows Idle (not Offline) once the phone is back.
 func TestLongDropStopsWorkerAndSaysWhy(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestLongDropStopsWorkerAndSaysWhy(t *testing.T) {
 }
 
 func TestAutoStartOffByDefault(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
 	time.Sleep(60 * testUnit)
 	if n := len(dev.commands()); n != 0 {

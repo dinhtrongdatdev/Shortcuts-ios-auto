@@ -125,8 +125,8 @@ func TestSharedDeviceIDIsFlagged(t *testing.T) {
 	}
 }
 
-// ACKs update the device row but are not logged one by one; a spoken
-// "Tap Play" is not logged either, a skipped one is.
+// ACKs update the device row but are not logged one by one; other
+// telemetry is.
 func TestRoutineEventsAreNotLogged(t *testing.T) {
 	st, _, base := newHubForTest(t)
 	c, _, err := websocket.DefaultDialer.Dial(base+"p1", nil)
@@ -136,8 +136,7 @@ func TestRoutineEventsAreNotLogged(t *testing.T) {
 	defer c.Close()
 	for _, m := range []string{
 		`{"type":"ack","task_id":"t1","action":"ACK_OPEN_URL","status":"OK"}`,
-		`{"type":"telemetry","action":"ASSISTIVE_SPOKEN","status":"OK","message":"spoken"}`,
-		`{"type":"telemetry","action":"ASSISTIVE_SKIPPED","status":"WARN","message":"headphones"}`,
+		`{"type":"telemetry","action":"LOCAL_SERVER_ERROR","status":"WARN","message":"port busy"}`,
 	} {
 		if err := c.WriteMessage(websocket.TextMessage, []byte(m)); err != nil {
 			t.Fatalf("write: %v", err)
@@ -147,10 +146,10 @@ func TestRoutineEventsAreNotLogged(t *testing.T) {
 	if d, _ := st.GetDevice("p1"); d.LastAckAction != "ACK_OPEN_URL" {
 		t.Fatalf("ACK not recorded on the device: %q", d.LastAckAction)
 	}
-	if countActions(st, "ACK_OPEN_URL") != 0 || countActions(st, "ASSISTIVE_SPOKEN") != 0 {
-		t.Fatalf("routine events were logged")
+	if countActions(st, "ACK_OPEN_URL") != 0 {
+		t.Fatalf("ACKs were logged")
 	}
-	if countActions(st, "ASSISTIVE_SKIPPED") != 1 {
-		t.Fatalf("a skipped Voice Control command must still be logged")
+	if countActions(st, "LOCAL_SERVER_ERROR") != 1 {
+		t.Fatalf("other telemetry must still be logged")
 	}
 }

@@ -23,7 +23,7 @@ func TestSampleDataParses(t *testing.T) {
 		}
 		for _, it := range items {
 			r := it.Rule
-			if r.MinTracks < 1 || r.MaxTracks < r.MinTracks || r.FullListenProb == nil || r.AssistivePlay == nil {
+			if r.MinTracks < 1 || r.MaxTracks < r.MinTracks || r.FullListenProb == nil {
 				t.Fatalf("%s: item %s not normalized: %+v", path, it.ID, r)
 			}
 		}

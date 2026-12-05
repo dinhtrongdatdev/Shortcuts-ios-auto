@@ -33,8 +33,6 @@ func newHarness(t *testing.T, catalog []models.MediaItem) *harness {
 		DefaultAdminUser: "admin",
 		DefaultAdminPass: "admin123",
 		DataFile:         filepath.Join(t.TempDir(), "state.json"),
-		QuietStartHour:   0,
-		QuietEndHour:     0, // start == end disables quiet hours
 		DefaultPollSec:   6,
 		SessionTTLHours:  1,
 	})
@@ -171,7 +169,7 @@ func hasTelemetry(st *store.Store, action string) bool {
 	return false
 }
 
-func fastItem(id string, p models.Platform, assistive bool) models.MediaItem {
+func fastItem(id string, p models.Platform) models.MediaItem {
 	zero := 0.0
 	return models.MediaItem{
 		ID: id, Platform: p, Title: id, AlbumURL: "https://example.com/" + id,
@@ -180,15 +178,14 @@ func fastItem(id string, p models.Platform, assistive bool) models.MediaItem {
 			MinTracks: 2, MaxTracks: 2,
 			SwitchDelayMinSec: 1, SwitchDelayMaxSec: 1,
 			FullListenProb: &zero,
-			AssistivePlay:  &assistive,
 		},
 	}
 }
 
 func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{
-		fastItem("a1", models.PlatformAmazonMusic, true),
-		fastItem("a2", models.PlatformYouTube, false),
+		fastItem("a1", models.PlatformAmazonMusic),
+		fastItem("a2", models.PlatformYouTube),
 	})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
 	h.store.UpdateSettings(func(st *models.SystemSettings) { st.DefaultPollSec = 9 })
@@ -203,18 +200,12 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 	if cmds[0].Action != models.ActionOpenURL || cmds[0].URL != "https://example.com/a1" {
 		t.Fatalf("first command = %+v, want open_url a1", cmds[0])
 	}
-	if !cmds[0].TriggerAssistivePlay || cmds[0].AssistivePhrase != "Tap Play" || cmds[0].AssistiveDelaySec != 4.5 {
-		t.Fatalf("assistive fields not sent: %+v", cmds[0])
-	}
 	// 2 tracks per album: open, next, open, next, open
 	want := []models.ActionType{models.ActionOpenURL, models.ActionNext, models.ActionOpenURL, models.ActionNext, models.ActionOpenURL}
 	for i, a := range want {
 		if cmds[i].Action != a {
 			t.Fatalf("command %d = %s, want %s (all: %+v)", i, cmds[i].Action, a, cmds)
 		}
-	}
-	if cmds[2].TriggerAssistivePlay {
-		t.Fatalf("youtube item had assistive play forced off but got it on")
 	}
 	for _, c := range cmds {
 		if c.NextPollSec != 9 {
@@ -240,9 +231,9 @@ func TestEngineWaitsForAckAndCyclesAlbums(t *testing.T) {
 
 func TestEngineRandomAlbumOrderAvoidsImmediateRepeat(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{
-		fastItem("am", models.PlatformAppleMusic, false),
-		fastItem("az", models.PlatformAmazonMusic, false),
-		fastItem("sp", models.PlatformSpotify, false),
+		fastItem("am", models.PlatformAppleMusic),
+		fastItem("az", models.PlatformAmazonMusic),
+		fastItem("sp", models.PlatformSpotify),
 	})
 	h.store.UpdateSettings(func(st *models.SystemSettings) { st.RandomAlbumOrder = true })
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
@@ -268,9 +259,9 @@ func TestEngineRandomAlbumOrderAvoidsImmediateRepeat(t *testing.T) {
 
 func TestEngineRandomOrderSpreadsDevicesAtStart(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{
-		fastItem("am", models.PlatformAppleMusic, false),
-		fastItem("az", models.PlatformAmazonMusic, false),
-		fastItem("sp", models.PlatformSpotify, false),
+		fastItem("am", models.PlatformAppleMusic),
+		fastItem("az", models.PlatformAmazonMusic),
+		fastItem("sp", models.PlatformSpotify),
 	})
 	h.store.UpdateSettings(func(st *models.SystemSettings) { st.RandomAlbumOrder = true })
 	d1 := h.connect("ip1", "ack,heartbeat", true, true)
@@ -299,8 +290,8 @@ func TestEngineRandomOrderSpreadsDevicesAtStart(t *testing.T) {
 
 func TestEngineNoAckTriggersWatchdogSkip(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{
-		fastItem("a1", models.PlatformAppleMusic, true),
-		fastItem("a2", models.PlatformAppleMusic, true),
+		fastItem("a1", models.PlatformAppleMusic),
+		fastItem("a2", models.PlatformAppleMusic),
 	})
 	dev := h.connect("ip1", "ack", false, true) // polls, but never ACKs
 
@@ -328,7 +319,7 @@ func TestEngineNoAckTriggersWatchdogSkip(t *testing.T) {
 }
 
 func TestEngineHoldsWhileShortcutStalled(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformSpotify, true)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformSpotify)})
 	dev := h.connect("ip1", "ack", true, false) // Shortcuts not polling yet
 
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
@@ -349,7 +340,7 @@ func TestEngineHoldsWhileShortcutStalled(t *testing.T) {
 }
 
 func TestEngineLegacyClientRunsWithoutAck(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("old", "", false, false) // v3 app: no caps, no ACK, no heartbeat
 
 	if err := h.engine.StartDeviceWorker("old"); err != nil {
@@ -363,7 +354,7 @@ func TestEngineLegacyClientRunsWithoutAck(t *testing.T) {
 }
 
 func TestRestartDoesNotOrphanWorker(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	h.connect("ip1", "", false, false)
 
 	for i := 0; i < 3; i++ {

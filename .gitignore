@@ -2,3 +2,7 @@ dist/
 data/
 *.exe
 *.exe~
+
+# iOS app: XcodeGen output and local build
+music-orchestrator-system/MusicBridgeApp/build/
+music-orchestrator-system/MusicBridgeApp/MusicBridgeApp.xcodeproj/
