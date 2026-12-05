@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -214,6 +215,48 @@ func TestPlatformSwitchPausesOldAppAndPressesPlay(t *testing.T) {
 	}
 	if d := deviceRow(h, "ip1"); d.LastPlatform != models.PlatformAppleMusic {
 		t.Fatalf("last_platform = %q, want apple_music", d.LastPlatform)
+	}
+}
+
+// Apple Music → Amazon Music → Apple Music: Apple Music is paused, the
+// Amazon album opens by its app link and gets no Play, which on the iPhone
+// would resume Apple Music (the app that played last), not Amazon.
+func TestSwitchFromAppleMusicToAmazonSendsNoPlay(t *testing.T) {
+	az := fastItem("az", models.PlatformAmazonMusic)
+	az.AlbumURL = "https://www.amazon.com/music/player/albums/B0FW5SLPC1"
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic), az})
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "third album", func() bool { return dev.count(models.ActionOpenURL) >= 3 })
+	h.engine.StopDeviceWorker("ip1")
+
+	var seq []string
+	opens := 0
+	for _, c := range dev.commands() {
+		s := string(c.Action) + "/" + string(c.Platform)
+		if c.Action == models.ActionOpenURL {
+			s += " " + c.URL
+		}
+		seq = append(seq, s)
+		if c.Action == models.ActionOpenURL {
+			if opens++; opens == 3 {
+				break
+			}
+		}
+	}
+	want := []string{
+		"open_url/apple_music https://example.com/a1",
+		"next/apple_music",
+		"pause/apple_music", // switch: pause Apple Music
+		"open_url/amazon_music amznmp3://albums/B0FW5SLPC1?do=play",
+		"next/amazon_music",  // no play before it
+		"pause/amazon_music", // switch back: pause Amazon Music
+		"open_url/apple_music https://example.com/a1",
+	}
+	if strings.Join(seq, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("commands:\n%s\nwant:\n%s", strings.Join(seq, "\n"), strings.Join(want, "\n"))
 	}
 }
 
