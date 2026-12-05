@@ -159,3 +159,101 @@ func TestPercentPlaysShareOfAlbum(t *testing.T) {
 		t.Fatalf("missing ALBUM_COMPLETED")
 	}
 }
+
+// Switching platform pauses the old app before the new album opens, and an
+// album on a platform the iOS app cannot start itself gets Play.
+func TestPlatformSwitchPausesOldAppAndPressesPlay(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("a1", models.PlatformAppleMusic),
+		fastItem("s1", models.PlatformSpotify),
+	})
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "third album", func() bool { return dev.count(models.ActionOpenURL) >= 3 })
+	h.engine.StopDeviceWorker("ip1")
+
+	var got []models.CommandPayload
+	opens := 0
+	for _, c := range dev.commands() {
+		got = append(got, c)
+		if c.Action == models.ActionOpenURL {
+			if opens++; opens == 3 {
+				break
+			}
+		}
+	}
+	type step struct {
+		action   models.ActionType
+		platform models.Platform
+	}
+	want := []step{
+		{models.ActionOpenURL, models.PlatformAppleMusic},
+		{models.ActionNext, models.PlatformAppleMusic},
+		{models.ActionPause, models.PlatformAppleMusic}, // switch: pause Apple Music
+		{models.ActionOpenURL, models.PlatformSpotify},
+		{models.ActionPlay, models.PlatformSpotify}, // Spotify only shows the album
+		{models.ActionNext, models.PlatformSpotify},
+		{models.ActionPause, models.PlatformSpotify}, // switch back: pause Spotify
+		{models.ActionOpenURL, models.PlatformAppleMusic},
+	}
+	ok := len(got) == len(want)
+	for i := 0; ok && i < len(want); i++ {
+		ok = got[i].Action == want[i].action && got[i].Platform == want[i].platform
+	}
+	if !ok {
+		var seq []string
+		for _, c := range got {
+			seq = append(seq, string(c.Action)+"/"+string(c.Platform))
+		}
+		t.Fatalf("commands = %v, want %v", seq, want)
+	}
+	if n := countTelemetry(h, "PLATFORM_SWITCH"); n < 2 {
+		t.Fatalf("PLATFORM_SWITCH logged %d times, want 2", n)
+	}
+	if d := deviceRow(h, "ip1"); d.LastPlatform != models.PlatformAppleMusic {
+		t.Fatalf("last_platform = %q, want apple_music", d.LastPlatform)
+	}
+}
+
+// Albums on the same platform need no pause in between; each Spotify album
+// still gets Play.
+func TestSamePlatformNoSwitchPause(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("s1", models.PlatformSpotify),
+		fastItem("s2", models.PlatformSpotify),
+	})
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "second play", func() bool { return dev.count(models.ActionPlay) >= 2 })
+	h.engine.StopDeviceWorker("ip1")
+	// The pause after the stop is Stop's own.
+	if n := dev.count(models.ActionPause); n > 1 {
+		t.Fatalf("got %d pauses between Spotify albums, want none", n)
+	}
+	if countTelemetry(h, "PLATFORM_SWITCH") != 0 {
+		t.Fatalf("PLATFORM_SWITCH logged without a platform change")
+	}
+}
+
+// Apps that cannot report the playback state would get a blind toggle,
+// which could start paused music: they get neither the switch pause nor
+// the Play.
+func TestOldAppGetsNoSwitchPauseOrPlay(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("a1", models.PlatformAppleMusic),
+		fastItem("s1", models.PlatformSpotify),
+	})
+	dev := h.connect("ip1", "ack,heartbeat", true, true)
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitFor(t, "third album", func() bool { return dev.count(models.ActionOpenURL) >= 3 })
+	h.engine.StopDeviceWorker("ip1")
+	if n := dev.count(models.ActionPlayPause) + dev.count(models.ActionPause) + dev.count(models.ActionPlay); n != 0 {
+		t.Fatalf("old app got %d play/pause commands", n)
+	}
+}

@@ -16,6 +16,8 @@ import (
 // Timings in "seconds" (scaled by Engine.unit).
 const (
 	launchSettleSec   = 7  // wait after open_url before the first track counts
+	switchPauseSec    = 2  // after pausing the old platform, before opening the new one
+	afterPlaySec      = 2  // after pressing Play on a freshly opened album
 	afterNextSec      = 2  // gap after a "next" before the next track counts
 	failureBackoffSec = 5  // wait before retrying after a failed album start
 	offlineGraceSec   = 60 // how long a worker survives a WebSocket drop
@@ -520,6 +522,31 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		NextPollSec: e.pollSec(),
 	}
 
+	dev, _ := e.store.GetDevice(deviceID)
+
+	// Opening a link does not stop the app that is playing: switching to
+	// another platform would leave the old album playing under the new
+	// album page, and the Play below would find music playing and do
+	// nothing. Pause the old app first. Only apps that know the playback
+	// state (v4.2+) get it: on older apps it becomes a blind toggle, which
+	// could start music that was paused.
+	if prev := dev.LastPlatform; dev.SupportsPlayback && prev != "" && prev != item.Platform {
+		e.setState(deviceID, fmt.Sprintf("Tắt nhạc %s trước khi chuyển sang %s", prev, item.Platform))
+		if res := e.dispatch(ctx, deviceID, models.CommandPayload{
+			TaskID:      nextTaskID(models.ActionPause),
+			Action:      models.ActionPause,
+			Platform:    prev,
+			NextPollSec: e.pollSec(),
+		}); res != dispatchOK {
+			return outcomeOf(res)
+		}
+		e.logEvent(deviceID, albumTask, prev, "PLATFORM_SWITCH", "OK",
+			fmt.Sprintf("Chuyển nền tảng: đã tắt nhạc %s trước khi mở album '%s' (%s)", prev, item.Title, item.Platform))
+		if !e.sleep(ctx, switchPauseSec) {
+			return albumStopped
+		}
+	}
+
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 		d.CurrentTitle = item.Title
 		d.CurrentState = fmt.Sprintf("Đang gửi lệnh mở album (%s)", item.Platform)
@@ -539,10 +566,29 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		d.CurrentTitle = item.Title
 		d.CurrentState = fmt.Sprintf("Launching (%s)", item.Platform)
 		d.ConsecutiveFails = 0
+		d.LastPlatform = item.Platform
 	})
 
 	if !e.sleep(ctx, launchSettleSec) {
 		return albumStopped
+	}
+
+	// The link only shows the album page. The iOS app (v4.3+) starts Apple
+	// Music albums itself; Spotify, Amazon Music and YouTube Music need
+	// Play, which the app presses only while nothing is playing.
+	if item.Platform != models.PlatformAppleMusic && dev.SupportsPlayback {
+		e.setState(deviceID, fmt.Sprintf("Bấm Play (%s)", item.Platform))
+		if res := e.dispatch(ctx, deviceID, models.CommandPayload{
+			TaskID:      nextTaskID(models.ActionPlay),
+			Action:      models.ActionPlay,
+			Platform:    item.Platform,
+			NextPollSec: e.pollSec(),
+		}); res != dispatchOK {
+			return outcomeOf(res)
+		}
+		if !e.sleep(ctx, afterPlaySec) {
+			return albumStopped
+		}
 	}
 
 	fullListens := 0
