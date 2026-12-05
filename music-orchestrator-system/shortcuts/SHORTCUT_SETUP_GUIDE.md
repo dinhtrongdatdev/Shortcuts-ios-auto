@@ -87,7 +87,7 @@ Gạt công tắc **Bật** ở cột *Phát nhạc* của máy trên Dashboard 
 | Dashboard hiện *Shortcuts: chưa chạy* / *đã dừng?* | Bấm nút 2 trong app, hoặc mở app để Automation A chạy phím tắt. |
 | Album Apple Music mở ra nhưng không phát, Nhật ký có `AUTOPLAY_FAILED` | Xem lời nhắn đi kèm. *Chưa cấp quyền Apple Music*: mở app và cho phép (bước 2, mục 3). Các lỗi khác: kiểm tra tài khoản còn gói Apple Music và mạng tải được nhạc (thử phát tay một bài). |
 | Có `NO_ACK` trong Nhật ký | Phím tắt không lấy lệnh kịp. Kiểm tra phím tắt còn chạy và đã được cấp quyền *Luôn cho phép* (bước 2). |
-| Dải đỏ nhấp nháy *"Mất kết nối máy chủ"* trong app | iPhone không tới được server quá 20 giây. Kiểm tra Wi-Fi/4G, Backend URL, và server còn chạy. App tự thử kết nối lại; khi được, dải đỏ biến mất và có thông báo "Đã kết nối lại máy chủ". |
+| Dải đỏ nhấp nháy *"Mất kết nối máy chủ"* trong app | iPhone không tới được server quá 20 giây. Kiểm tra Wi-Fi/4G, Backend URL, và server còn chạy. App tự thử kết nối lại (từ bản 4.4: trong vài giây sau khi có mạng lại); khi được, dải đỏ biến mất và có thông báo "Đã kết nối lại máy chủ". |
 
 ## Kiểm thử nghiệm thu (v4.1)
 

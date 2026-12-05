@@ -1,9 +1,10 @@
 import Foundation
+import Network
 import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.3"
+    static let appVersion = "4.4"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
     /// "autoplay": it presses Play for Apple Music albums itself and pauses
@@ -25,6 +26,19 @@ final class WebSocketManager: ObservableObject {
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
 
+    /// An attempt that has not finished its handshake after this long is
+    /// dropped and retried, so a dead network (Wi-Fi without internet) does
+    /// not hold up the next attempt for URLSession's 60-second timeout.
+    private let connectTimeout: TimeInterval = 15
+    /// How often the open socket is pinged, and how long a pong may take,
+    /// so a socket that died silently is noticed without waiting for a
+    /// send to fail.
+    private let keepAliveInterval: TimeInterval = 25
+    private let keepAliveTimeout: TimeInterval = 10
+    /// Wait this long after the network changes before reconnecting, so a
+    /// burst of changes (Wi-Fi joins, 4G drops) leads to one attempt.
+    private let pathSettleDelay: TimeInterval = 1
+
     // Everything below is only touched on `queue`.
     private let queue = DispatchQueue(label: "WebSocketManager")
     private var webSocketTask: URLSessionWebSocketTask?
@@ -37,6 +51,21 @@ final class WebSocketManager: ObservableObject {
     private var osVersion = ""
     private var reconnectDelay: TimeInterval = 2.0
     private var shouldReconnect = false
+    /// When the socket being opened now was started (to tell an attempt
+    /// made on the new network from one started before it came back).
+    private var attemptStartedAt = Date.distantPast
+    /// Watches Wi-Fi/4G while a connection is wanted, so the app reconnects
+    /// as soon as the network is back instead of waiting out its backoff.
+    private var pathMonitor: NWPathMonitor?
+    /// "offline", or which interface the network uses; nil before the
+    /// monitor's first report.
+    private var lastPathKey: String?
+    /// Bumped on every network change; a delayed reconnect runs only if no
+    /// newer change came in meanwhile.
+    private var pathChangeToken = 0
+    /// Numbers the keep-alive pings; the highest one answered by a pong.
+    private var pingSeq = 0
+    private var lastAnsweredPing = 0
     private var lastHeartbeatAt = Date.distantPast
     /// ACKs and telemetry produced while offline, sent after reconnecting.
     private var outbox: [String] = []
@@ -66,6 +95,7 @@ final class WebSocketManager: ObservableObject {
             self.shouldReconnect = true
             self.reconnectDelay = 2.0
             self.openSocket()
+            self.startPathMonitor()
         }
     }
 
@@ -78,6 +108,7 @@ final class WebSocketManager: ObservableObject {
         }
         queue.async {
             self.shouldReconnect = false
+            self.stopPathMonitor()
             self.generation += 1
             self.connected = false
             self.webSocketTask?.cancel(with: .goingAway, reason: nil)
@@ -193,10 +224,12 @@ final class WebSocketManager: ObservableObject {
             return
         }
 
+        // A new generation also voids any delayed retry still pending.
         generation += 1
         let myGeneration = generation
         webSocketTask?.cancel()
         connected = false
+        attemptStartedAt = Date()
         let task = session.webSocketTask(with: url)
         webSocketTask = task
         task.resume()
@@ -218,9 +251,17 @@ final class WebSocketManager: ObservableObject {
                 if let playing = self.lastPlayback {
                     self.sendNow(Self.playbackMessage(playing), keepIfOffline: false)
                 }
+                self.scheduleKeepAlive(generation: myGeneration)
             }
         }
         receiveLoop(task: task, generation: myGeneration)
+
+        let timeout = connectTimeout
+        queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            guard let self = self, myGeneration == self.generation, !self.connected else { return }
+            let error = PingError(errorDescription: "Backend không phản hồi sau \(Int(timeout)) giây")
+            self.handleFailure(error, generation: myGeneration)
+        }
     }
 
     private func receiveLoop(task: URLSessionWebSocketTask, generation myGeneration: Int) {
@@ -301,12 +342,124 @@ final class WebSocketManager: ObservableObject {
         }
     }
 
+    /// Retries after 2 s, 4 s, 8 s… up to 30 s while the server stays out of
+    /// reach. The network coming back skips the wait (see `pathChanged`).
     private func scheduleReconnect() {
         guard shouldReconnect else { return }
         let delay = reconnectDelay
         reconnectDelay = min(reconnectDelay * 2.0, 30.0)
+        let scheduledGeneration = generation
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self = self, self.shouldReconnect, self.webSocketTask == nil else { return }
+            // Anything that opened or closed a socket meanwhile (network
+            // back, connect, disconnect) bumped the generation: this retry
+            // is stale and must not open a second socket.
+            guard let self = self, self.shouldReconnect,
+                  scheduledGeneration == self.generation,
+                  self.webSocketTask == nil else { return }
+            self.openSocket()
+        }
+    }
+
+    // MARK: - Keep-alive (queue)
+
+    /// Pings the open socket every `keepAliveInterval` for as long as this
+    /// connection (generation) lives.
+    private func scheduleKeepAlive(generation myGeneration: Int) {
+        queue.asyncAfter(deadline: .now() + keepAliveInterval) { [weak self] in
+            guard let self = self, myGeneration == self.generation, self.connected else { return }
+            self.checkAlive(timeout: self.keepAliveTimeout)
+            self.scheduleKeepAlive(generation: myGeneration)
+        }
+    }
+
+    /// Pings the open socket; an error, or no pong within `timeout`, counts
+    /// as a dropped connection and starts a reconnect.
+    private func checkAlive(timeout: TimeInterval) {
+        guard connected, let task = webSocketTask else { return }
+        let myGeneration = generation
+        pingSeq += 1
+        let seq = pingSeq
+        task.sendPing { [weak self] error in
+            guard let self = self else { return }
+            self.queue.async {
+                if let error = error {
+                    self.handleFailure(error, generation: myGeneration)
+                } else if myGeneration == self.generation {
+                    self.lastAnsweredPing = max(self.lastAnsweredPing, seq)
+                }
+            }
+        }
+        queue.asyncAfter(deadline: .now() + timeout) { [weak self] in
+            // A later ping answered also proves the socket is alive.
+            guard let self = self, self.lastAnsweredPing < seq else { return }
+            let error = PingError(errorDescription: "Backend không phản hồi sau \(Int(timeout)) giây")
+            self.handleFailure(error, generation: myGeneration)
+        }
+    }
+
+    // MARK: - Network changes (queue)
+
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            // Runs on `queue`. Ignore a monitor that was already replaced.
+            guard let self = self, let monitor = monitor, self.pathMonitor === monitor else { return }
+            self.pathChanged(path)
+        }
+        pathMonitor = monitor
+        lastPathKey = nil
+        monitor.start(queue: queue)
+    }
+
+    private func stopPathMonitor() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathKey = nil
+        pathChangeToken += 1
+    }
+
+    /// "offline", or "online:" plus the interface the network goes through.
+    private static func pathKey(_ path: NWPath) -> String {
+        guard path.status == .satisfied else { return "offline" }
+        let types: [NWInterface.InterfaceType] = [.wifi, .cellular, .wiredEthernet, .other]
+        return "online:" + types.filter { path.usesInterfaceType($0) }
+            .map { "\($0)" }
+            .joined(separator: ",")
+    }
+
+    /// When the network comes back (or moves between Wi-Fi and 4G), connect
+    /// within about a second instead of waiting out the backoff, which may
+    /// have grown to 30 s while the phone was offline.
+    private func pathChanged(_ path: NWPath) {
+        guard shouldReconnect else { return }
+        let key = Self.pathKey(path)
+        let previous = lastPathKey
+        lastPathKey = key
+        // The first report is just the state at start: `connect` has
+        // already opened a socket.
+        guard let previous = previous, key != previous else { return }
+        pathChangeToken += 1
+
+        if connected {
+            // The socket may be tied to the interface that just went away
+            // (or the phone just went offline): check it now rather than
+            // at the next keep-alive.
+            checkAlive(timeout: 5)
+            return
+        }
+        guard path.status == .satisfied else { return }
+
+        print("[WS] network changed (\(previous) -> \(key)), reconnecting now")
+        reconnectDelay = 2.0
+        let token = pathChangeToken
+        let changedAt = Date()
+        queue.asyncAfter(deadline: .now() + pathSettleDelay) { [weak self] in
+            guard let self = self, token == self.pathChangeToken,
+                  self.shouldReconnect, !self.connected else { return }
+            // A retry already started on the new network: let it finish.
+            if self.webSocketTask != nil && self.attemptStartedAt >= changedAt { return }
+            // Bumps the generation, so the pending backoff retry is dropped.
             self.openSocket()
         }
     }
