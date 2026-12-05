@@ -95,10 +95,14 @@ func TestMonitorOfflineThenRecovery(t *testing.T) {
 		t.Fatalf("want one offline alert, got %v", got)
 	}
 	text := rec.sent[0].Text
-	for _, want := range []string{"⚠️", "iPhone Tuấn", "1 phút 35 giây", "IP cuối: 192.168.1.23"} {
+	for _, want := range []string{"⚠️", "iPhone Tuấn", "1 phút 35 giây"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("offline text lacks %q: %q", want, text)
 		}
+	}
+	// Behind the reverse proxy the server only sees the proxy's address.
+	if strings.Contains(text, "IP") || strings.Contains(text, "192.168.1.23") {
+		t.Fatalf("offline text shows an IP: %q", text)
 	}
 
 	st.SetDeviceOnline("ip1", true)

@@ -161,7 +161,7 @@ Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc c
 - Tin gửi dạng văn bản thường, nên tên máy có ký tự đặc biệt vẫn hiện đúng.
 - **Máy được gọi bằng "Tên hiển thị trên dashboard"** (đặt bằng nút ✏️ ở bảng thiết bị), ngay đầu tin. Tên iPhone gốc và ID ở cuối tin, để tìm đúng máy và phân biệt hai máy trùng tên. Máy chưa đặt tên thì gọi bằng tên iPhone gốc, và tin ghi thêm "chưa đặt tên trên dashboard". Ví dụ:
   ```
-  ⚠️ Máy 01 mất kết nối với server từ 15:04:05 05/12 (đã 1 phút 35 giây). IP cuối: 192.168.1.23.
+  ⚠️ Máy 01 mất kết nối với server từ 15:04:05 05/12 (đã 1 phút 35 giây).
   Kiểm tra Wi-Fi/4G của máy và app MusicBridge.
   (iPhone "iPhone", ID 3F2A9C1B)
   ```
@@ -173,8 +173,8 @@ Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc c
   ```
   ⚠️ 3 iPhone mất kết nối với server:
   • iPhone của Tuấn từ 15:04:06 05/12 (đã 2 phút) (chưa đặt tên trên dashboard, ID 91D2B6F0)
-  • Kho từ 15:04:05 05/12 (đã 2 phút), IP cuối 192.168.1.30 (ID 7C1E04AA)
-  • Máy 01 từ 15:04:06 05/12 (đã 2 phút), IP cuối 192.168.1.23 (iPhone "iPhone", ID 3F2A9C1B)
+  • Kho từ 15:04:05 05/12 (đã 2 phút) (ID 7C1E04AA)
+  • Máy 01 từ 15:04:06 05/12 (đã 2 phút) (iPhone "iPhone", ID 3F2A9C1B)
   Kiểm tra Wi-Fi/4G của các máy và app MusicBridge.
   ```
 

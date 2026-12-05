@@ -25,7 +25,7 @@ func TestAlertUsesDashboardName(t *testing.T) {
 	if !strings.HasPrefix(text, "⚠️ Máy 01 mất kết nối với server từ ") {
 		t.Fatalf("the alert must start with the dashboard name: %q", text)
 	}
-	for _, want := range []string{"(đã 1 phút 35 giây)", "IP cuối: 192.168.1.23", `(iPhone "iPhone", ID 3F2A9C1B)`} {
+	for _, want := range []string{"(đã 1 phút 35 giây)", `(iPhone "iPhone", ID 3F2A9C1B)`} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("offline text lacks %q: %q", want, text)
 		}

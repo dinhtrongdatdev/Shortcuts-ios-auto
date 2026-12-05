@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -70,13 +69,6 @@ func HumanDuration(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%d giây", s)
 	}
-}
-
-func hostOnly(remote string) string {
-	if host, _, err := net.SplitHostPort(remote); err == nil {
-		return host
-	}
-	return remote
 }
 
 // shortIDLen: longer IDs (iOS vendor IDs are 36 characters) are cut to
@@ -188,11 +180,9 @@ func offlineMessages(devs []*models.Device, now time.Time) []Message {
 	}
 	if len(devs) == 1 {
 		d := devs[0]
+		// No IP: behind the reverse proxy the server only sees the proxy's.
 		text := fmt.Sprintf("⚠️ %s mất kết nối với server từ %s (đã %s).",
 			phoneName(d), d.OfflineSince.Format(timeFmt), HumanDuration(now.Sub(d.OfflineSince)))
-		if ip := hostOnly(d.RemoteIP); ip != "" {
-			text += " IP cuối: " + ip + "."
-		}
 		text += "\nKiểm tra Wi-Fi/4G của máy và app MusicBridge.\n" + phoneRef(d)
 		return []Message{{Event: EventOffline, DeviceIDs: []string{d.ID}, Text: text}}
 	}
@@ -200,11 +190,8 @@ func offlineMessages(devs []*models.Device, now time.Time) []Message {
 	slices.SortFunc(devs, byName)
 	lines := make([]line, len(devs))
 	for i, d := range devs {
-		text := fmt.Sprintf("• %s từ %s (đã %s)", phoneName(d), d.OfflineSince.Format(timeFmt), HumanDuration(now.Sub(d.OfflineSince)))
-		if ip := hostOnly(d.RemoteIP); ip != "" {
-			text += ", IP cuối " + ip
-		}
-		lines[i] = line{id: d.ID, text: text + " " + phoneRef(d)}
+		lines[i] = line{id: d.ID, text: fmt.Sprintf("• %s từ %s (đã %s) %s",
+			phoneName(d), d.OfflineSince.Format(timeFmt), HumanDuration(now.Sub(d.OfflineSince)), phoneRef(d))}
 	}
 	return grouped(EventOffline, lines,
 		fmt.Sprintf("⚠️ %d iPhone mất kết nối với server", len(devs)),
