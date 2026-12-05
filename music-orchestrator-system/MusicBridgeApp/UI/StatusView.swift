@@ -81,8 +81,7 @@ struct StatusView: View {
                     }
                 }
 
-                Section(header: Text("Điều khiển"),
-                        footer: Text("App tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
+                Section(header: Text("Điều khiển")) {
                     VStack(spacing: 10) {
                         connectButton
                         Button {
