@@ -24,8 +24,7 @@ struct StatusView: View {
 
     init() {
         let queue = CommandQueue()
-        let speech = SpeechTrigger()
-        let server = LocalHttpServer(port: 8080, commandQueue: queue, speechTrigger: speech)
+        let server = LocalHttpServer(port: 8080, commandQueue: queue)
         let socket = WebSocketManager(commandQueue: queue)
 
         // Report what really happens on the iPhone back to the backend.
@@ -34,18 +33,6 @@ struct StatusView: View {
         }
         server.onDispatch = { [weak socket] cmd in
             socket?.sendAck(for: cmd)
-        }
-        server.onAssistiveResult = { [weak socket] cmd, outcome in
-            switch outcome {
-            case .spoken(let route):
-                socket?.sendTelemetry(action: "ASSISTIVE_SPOKEN", status: "OK",
-                                      platform: cmd.platform, taskId: cmd.taskId,
-                                      message: "Đã đọc \"\(cmd.assistivePhrase ?? "")\" qua \(route)")
-            case .skipped(let reason):
-                socket?.sendTelemetry(action: "ASSISTIVE_SKIPPED", status: "WARN",
-                                      platform: cmd.platform, taskId: cmd.taskId,
-                                      message: reason)
-            }
         }
 
         _commandQueue = StateObject(wrappedValue: queue)
@@ -103,7 +90,7 @@ struct StatusView: View {
                     NavigationLink(destination: SetupGuideView(shortcutName: shortcutName,
                                                                backendURL: backendURL,
                                                                localServer: localServer)) {
-                        Label("Hướng dẫn thiết lập iPhone (4 bước)", systemImage: "list.number")
+                        Label("Hướng dẫn thiết lập iPhone (3 bước)", systemImage: "list.number")
                     }
                 }
 

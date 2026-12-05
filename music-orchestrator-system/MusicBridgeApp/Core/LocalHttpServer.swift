@@ -12,11 +12,8 @@ final class LocalHttpServer: ObservableObject {
     var onPoll: (() -> Void)?
     /// Called when a real command (not "wait") is handed to Shortcuts (any thread).
     var onDispatch: ((ActionPayload) -> Void)?
-    /// Called on the main queue with the result of a Voice Control trigger.
-    var onAssistiveResult: ((ActionPayload, SpeechTrigger.Outcome) -> Void)?
 
     private let commandQueue: CommandQueue
-    private let speechTrigger: SpeechTrigger
     private let port: NWEndpoint.Port
 
     // Listener lifecycle; only touched on stateQueue.
@@ -43,10 +40,9 @@ final class LocalHttpServer: ObservableObject {
     /// The local port Shortcuts must call (shown in the setup guide).
     var portNumber: UInt16 { port.rawValue }
 
-    init(port: UInt16 = 8080, commandQueue: CommandQueue, speechTrigger: SpeechTrigger) {
+    init(port: UInt16 = 8080, commandQueue: CommandQueue) {
         self.port = NWEndpoint.Port(rawValue: port) ?? 8080
         self.commandQueue = commandQueue
-        self.speechTrigger = speechTrigger
     }
 
     func start() {
@@ -284,7 +280,7 @@ final class LocalHttpServer: ObservableObject {
             respond(Self.textLine(for: command), contentType: "text/plain", on: connection) { [weak self] delivered in
                 guard let self = self else { return }
                 if delivered {
-                    // ACK and "Tap Play" only once Shortcuts has the command.
+                    // ACK only once Shortcuts has the command.
                     self.dispatch(command)
                 } else {
                     self.commandQueue.putBack(command)
@@ -320,20 +316,9 @@ final class LocalHttpServer: ObservableObject {
         onPoll?()
     }
 
-    /// Reports a real command and starts the Voice Control "Tap Play" when asked.
+    /// Reports a real command handed to Shortcuts.
     private func dispatch(_ command: ActionPayload) {
         onDispatch?(command)
-        if command.action == "open_url",
-           command.triggerAssistivePlay == true,
-           let phrase = command.assistivePhrase, !phrase.isEmpty {
-            speechTrigger.trigger(
-                phrase: phrase,
-                delaySeconds: command.assistiveDelaySec ?? 4.5,
-                sleepAfter: command.voiceControlSleep == true
-            ) { [weak self] outcome in
-                self?.onAssistiveResult?(command, outcome)
-            }
-        }
     }
 
     private func nextActionResponse(target: String) -> String {

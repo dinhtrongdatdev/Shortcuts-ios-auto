@@ -130,7 +130,7 @@ func TestLoadNormalizesLegacyRules(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st2.Close() })
 	r := st2.GetCatalog()[0].Rule
-	if r.MinTracks != 4 || r.MaxTracks != 6 || r.SwitchDelayMaxSec == 0 || r.FullListenProb == nil || r.AssistivePlay == nil || !*r.AssistivePlay {
+	if r.MinTracks != 4 || r.MaxTracks != 6 || r.SwitchDelayMaxSec == 0 || r.FullListenProb == nil {
 		t.Fatalf("legacy rule not normalized on load: %+v", r)
 	}
 }

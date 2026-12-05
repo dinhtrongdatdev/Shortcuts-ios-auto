@@ -26,7 +26,7 @@ go run ./cmd/server
 ## 3. Thiết lập iPhone (bắt buộc cả App Swift lẫn Apple Shortcuts)
 App Swift chỉ nhận lệnh, giữ chạy nền và mở cổng `127.0.0.1:8080`. iOS không cho app chạy nền tự mở ứng dụng nhạc hay bấm Play/Next, nên phải có phím tắt `MusicBridgeRunner` để làm việc đó. Thiếu phím tắt, Dashboard báo *"Shortcuts: chưa chạy"* và server tạm dừng điều phối.
 
-Làm đủ 4 bước (tạo phím tắt 15 hành động, cấp quyền chạy khi khoá màn hình, Automation tự phục hồi, Voice Control) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (4 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
+Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền chạy khi khoá màn hình, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (3 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
 
 ## 4. Định dạng danh sách album
 
@@ -38,8 +38,8 @@ https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
 
 **Cách chi tiết:** TXT, mỗi dòng một album; chỉ cột url là bắt buộc (để trống platform thì tự nhận diện). Cột nào đã ghi thì thắng Preset:
 ```
-platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_listen_prob|voice
-apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15|on
+platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_listen_prob
+apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15
 ```
 
 | Cột | Ý nghĩa | Mặc định |
@@ -48,18 +48,19 @@ apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15|on
 | `tracks` | `4-6` = ngẫu nhiên 4–6 bài; `5` = 4–6 bài; `5-5` = đúng 5 bài | `5` (tức 4–6) |
 | `switch_delay` | Nghỉ ngẫu nhiên (giây) trước khi mở album kế tiếp. Nhạc vẫn phát tiếp bài đang nghe trong lúc chờ | `8-25` |
 | `full_listen_prob` | Xác suất một bài được nghe 150–240s thay vì nghe ngắn. `0` = tắt | `0.15` |
-| `voice` | `on`/`off` — đọc "Tap Play" để Voice Control bấm Play | bật cho Apple Music, Amazon Music, Spotify |
 
-XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `assistive_phrase`, `assistive_delay`. Xem `sample_data/catalog.xml`.
+XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`. Xem `sample_data/catalog.xml`.
+
+File cũ còn cột `voice` (TXT) hoặc thuộc tính `assistive*` (XML) vẫn nhập được: phần đó bị bỏ qua vì tính năng Voice Control đã gỡ.
 
 Album nhập từ bản v3 được tự điền giá trị mặc định khi server khởi động. Khi **ghi đè** danh sách, mọi thiết bị quay về album đầu tiên. Khi **xoá** một album, con trỏ của các thiết bị được dịch lại để vẫn trỏ đúng album kế tiếp.
 
 ## 5. Thay đổi ở v4
 
+- **Đã gỡ giờ nghỉ (Quiet Hours) và Voice Control (12/2026).** Server điều phối suốt ngày đêm, không còn trạng thái `QuietHoursRest`. App không còn đọc "Tap Play"; server không còn gửi các trường `trigger_assistive_play`, `assistive_*`, `voice_control_sleep`.
 - **ACK thật từ iPhone:** khi Shortcuts lấy lệnh từ `127.0.0.1:8080`, App gửi `ACK_*` qua WebSocket. Server chỉ bắt đầu đếm thời gian nghe sau khi có ACK. Nếu quá ~30s không có ACK, server ghi `NO_ACK` và sau 3 lần sẽ bỏ qua album đó.
 - **Phát hiện Shortcuts dừng:** App gửi heartbeat mỗi khi Shortcuts poll. Nếu quá 45s không thấy poll, server tạm ngưng điều phối (`SHORTCUT_STALLED`), Dashboard hiện cảnh báo, và App tự mở lại phím tắt hoặc gửi thông báo cho bạn.
 - **Ngẫu nhiên hoá:** số bài, nghe ngắn hay nghe trọn, khoảng nghỉ giữa album đều ngẫu nhiên theo quy tắc của từng album.
-- **Voice Control:** bật/tắt theo từng album. App không đọc khi âm thanh đang ra tai nghe hoặc Bluetooth (ghi log `ASSISTIVE_SKIPPED`). Có tuỳ chọn "Wake up / Go to sleep" để giảm việc iOS hạ nhỏ nhạc.
 - **Local server iOS:** chỉ nghe trên `127.0.0.1`. Tự thử lại khi cổng `8080` bận, hiện lý do lỗi trên màn hình. Chỉ một runner Shortcuts được nhận lệnh tại một thời điểm.
 - **Sửa lỗi server:** không còn crash khi iPhone kết nối lại đúng lúc đang gửi lệnh. Bấm *Start Auto* nhiều lần không còn tạo ra worker không dừng được.
 
@@ -119,11 +120,11 @@ Gói JSON server gửi:
 
 Bộ giả lập còn thử token sai, gói rác, gói quá lớn và kết nối lại liên tục. Cuối cùng nó tự kiểm tra kết quả, và trả mã lỗi 1 nếu có phép kiểm tra không đạt.
 
-> **Chỉ chạy vào một server thử nghiệm với `DATA_FILE` riêng.** Bộ giả lập sẽ **thay danh sách album** và **đổi cài đặt** (cảnh báo, chu kỳ poll, giờ nghỉ) của server đích, nên bắt buộc phải có cờ `-reset-test-server`.
+> **Chỉ chạy vào một server thử nghiệm với `DATA_FILE` riêng.** Bộ giả lập sẽ **thay danh sách album** và **đổi cài đặt** (cảnh báo, chu kỳ poll) của server đích, nên bắt buộc phải có cờ `-reset-test-server`.
 
 Những gì lần giả lập 200 máy dẫn tới thay đổi:
 - **Lưu trạng thái gộp.** Trạng thái thiết bị, tiến độ và nhật ký được ghi xuống `state.json` **tối đa 1 lần/giây**; trước đó mỗi cập nhật ghi lại cả file, khoảng 100 lần/giây với 200 máy. Thao tác của người quản trị (mật khẩu, đăng nhập, cài đặt, danh mục) vẫn ghi ngay. Tắt server bằng Ctrl+C, `systemctl stop` hoặc `docker stop` sẽ ghi nốt phần còn chờ; nếu tắt cưỡng bức (kill -9, mất điện) có thể mất tối đa khoảng 1 giây cập nhật gần nhất.
-- **Nhật ký gọn hơn.** Không còn ghi từng `ACK_*` và từng lần đọc "Tap Play" thành công; ACK gần nhất vẫn hiện ở cột tiến trình của thiết bị. Các dòng quan trọng (`NO_ACK`, `ALERT_*`, `ASSISTIVE_SKIPPED`…) không bị đẩy khỏi nhật ký nhanh như trước.
+- **Nhật ký gọn hơn.** Không còn ghi từng `ACK_*`; ACK gần nhất vẫn hiện ở cột tiến trình của thiết bị. Các dòng quan trọng (`NO_ACK`, `ALERT_*`…) không bị đẩy khỏi nhật ký nhanh như trước.
 - **Nhật ký giữ 200 dòng.** Server chỉ giữ 200 dòng mới nhất; dòng cũ hơn tự xoá khi có dòng mới (file `state.json` cũ có nhiều hơn cũng được cắt còn 200 khi khởi động). Tab *3. Nhật ký Hoạt động* chia trang, 20 dòng mỗi trang; ô lọc tìm trên cả 200 dòng. *Xuất CSV* cũng xuất 200 dòng này.
 - **Thay danh mục khi bật phát ngẫu nhiên:** mỗi máy được chia một album ngẫu nhiên, không cùng dồn về album đầu.
 - **Trùng Device ID:** khi hai máy dùng chung một Device ID và đá nhau liên tục, Nhật ký ghi `DUPLICATE_DEVICE_ID` (tối đa 1 lần mỗi 10 phút) và Dashboard hiện cảnh báo ở dòng thiết bị đó.

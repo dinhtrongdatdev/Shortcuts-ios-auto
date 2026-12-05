@@ -70,20 +70,6 @@ struct SetupGuideView: View {
                     copies: [shortcutName]))
                 VerifyRow(text: "Mở app MusicBridgeApp: phím tắt tự chạy, không cần bấm tay.")
             }
-
-            Section(header: Text("Bước 4 · Voice Control cho nút Play")) {
-                StepRow(step: GuideStep(
-                    marker: "1",
-                    title: "Bật Khẩu lệnh (Voice Control)",
-                    detail: "Cài đặt → Trợ năng → Khẩu lệnh (Voice Control) → Bật, ngôn ngữ English (United States).",
-                    copies: []))
-                StepRow(step: GuideStep(
-                    marker: "2",
-                    title: "Loa ngoài, âm lượng từ 50%",
-                    detail: "Không cắm tai nghe, không kết nối Bluetooth hay AirPlay. Nếu âm thanh không ra loa iPhone, app bỏ qua lần đọc và ghi ASSISTIVE_SKIPPED lên Dashboard.",
-                    copies: []))
-                VerifyRow(text: "Khi server mở album, loa đọc \"Tap Play\" sau khoảng 4.5 giây và nhạc bắt đầu phát.")
-            }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("Hướng dẫn thiết lập")

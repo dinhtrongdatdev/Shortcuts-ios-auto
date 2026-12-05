@@ -139,19 +139,6 @@ func (e *Engine) StopAll() {
 	}
 }
 
-func (e *Engine) isQuietHours() bool {
-	settings := e.store.GetSettings()
-	h := time.Now().Hour()
-	start, end := settings.QuietStartHour, settings.QuietEndHour
-	if start == end {
-		return false
-	}
-	if start < end {
-		return h >= start && h < end
-	}
-	return h >= start || h < end
-}
-
 func (e *Engine) sleep(ctx context.Context, sec float64) bool {
 	timer := time.NewTimer(e.secs(sec))
 	defer timer.Stop()
@@ -368,14 +355,6 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			return
 		}
 
-		if e.isQuietHours() {
-			e.setState(deviceID, "QuietHoursRest")
-			if !e.sleep(ctx, 60) {
-				return
-			}
-			continue
-		}
-
 		catalog := e.store.GetCatalog()
 		if len(catalog) == 0 {
 			if !e.sleep(ctx, 10) {
@@ -429,19 +408,12 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return fmt.Sprintf("%s_%s_%d", albumTask, action, seq)
 	}
 
-	assistive := rule.AssistivePlay != nil && *rule.AssistivePlay
 	openCmd := models.CommandPayload{
-		TaskID:               nextTaskID(models.ActionOpenURL),
-		Action:               models.ActionOpenURL,
-		Platform:             item.Platform,
-		URL:                  item.AlbumURL,
-		TriggerAssistivePlay: assistive,
-		NextPollSec:          e.pollSec(),
-	}
-	if assistive {
-		openCmd.AssistivePhrase = rule.AssistivePhrase
-		openCmd.AssistiveDelaySec = rule.AssistiveDelaySec
-		openCmd.VoiceControlSleep = e.store.GetSettings().VoiceControlSleep
+		TaskID:      nextTaskID(models.ActionOpenURL),
+		Action:      models.ActionOpenURL,
+		Platform:    item.Platform,
+		URL:         item.AlbumURL,
+		NextPollSec: e.pollSec(),
 	}
 
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
@@ -464,15 +436,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		d.ConsecutiveFails = 0
 	})
 
-	settle := float64(launchSettleSec)
-	if assistive {
-		settle = max(settle, rule.AssistiveDelaySec+3)
-		if openCmd.VoiceControlSleep {
-			// "Wake up" + 2s + phrase + 1.2s + "Go to sleep" on the iPhone.
-			settle += 4
-		}
-	}
-	if !e.sleep(ctx, settle) {
+	if !e.sleep(ctx, launchSettleSec) {
 		return albumStopped
 	}
 

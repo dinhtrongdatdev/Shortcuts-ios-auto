@@ -300,7 +300,7 @@ func (r *runner) evaluate(a *admin, counts map[profile]int) bool {
 	r.dashMu.Lock()
 	ackLines, dupLines := 0, 0
 	for _, l := range r.telemetry {
-		if strings.HasPrefix(l.Action, "ACK_") || l.Action == "ASSISTIVE_SPOKEN" {
+		if strings.HasPrefix(l.Action, "ACK_") {
 			ackLines++
 		}
 		if l.Action == "DUPLICATE_DEVICE_ID" {

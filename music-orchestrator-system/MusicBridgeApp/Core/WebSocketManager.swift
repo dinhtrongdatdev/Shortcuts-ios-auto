@@ -102,17 +102,6 @@ final class WebSocketManager: ObservableObject {
         }
     }
 
-    func sendTelemetry(action: String, status: String, platform: String?, taskId: String?, message: String) {
-        send([
-            "type": "telemetry",
-            "task_id": taskId ?? "",
-            "platform": platform ?? "",
-            "action": action,
-            "status": status,
-            "message": message,
-        ], keepIfOffline: true)
-    }
-
     private func send(_ object: [String: String], keepIfOffline: Bool) {
         queue.async { self.sendNow(object, keepIfOffline: keepIfOffline) }
     }

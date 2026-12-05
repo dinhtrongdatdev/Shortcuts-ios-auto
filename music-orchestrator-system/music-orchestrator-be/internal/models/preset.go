@@ -18,7 +18,6 @@ type RulePreset struct {
 	SwitchDelayMinSec *int     `json:"switch_delay_min_sec,omitempty"`
 	SwitchDelayMaxSec *int     `json:"switch_delay_max_sec,omitempty"`
 	FullListenProb    *float64 `json:"full_listen_prob,omitempty"`
-	AssistivePlay     *bool    `json:"assistive_play,omitempty"`
 }
 
 // Validate rejects ranges the scheduler cannot use. Messages are shown to
@@ -92,10 +91,6 @@ func (r *PlaybackRule) ApplyPreset(p *RulePreset) {
 	if r.FullListenProb == nil && p.FullListenProb != nil {
 		v := *p.FullListenProb
 		r.FullListenProb = &v
-	}
-	if r.AssistivePlay == nil && p.AssistivePlay != nil {
-		v := *p.AssistivePlay
-		r.AssistivePlay = &v
 	}
 }
 

@@ -49,10 +49,7 @@ async function loadSettings() {
   defaultPollSec = data.settings.default_poll_sec || 6;
   // Don't overwrite the form while the admin is editing it.
   if (!document.getElementById("settingsForm").contains(document.activeElement)) {
-    document.getElementById("quietStart").value = data.settings.quiet_start_hour;
-    document.getElementById("quietEnd").value = data.settings.quiet_end_hour;
     document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
-    document.getElementById("voiceControlSleep").checked = !!data.settings.voice_control_sleep;
     document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
     document.getElementById("autoStartDevices").checked = !!data.settings.auto_start_devices;
     document.getElementById("alertEnabled").checked = !!data.settings.alert_enabled;
@@ -127,8 +124,8 @@ async function loadCatalog() {
 
 // --- Shared random preset (tab 2) ---
 
-const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pMinSwitch", "pMaxSwitch", "pFullProb", "pVoice"];
-const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15, pVoice: "auto" };
+const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pMinSwitch", "pMaxSwitch", "pFullProb"];
+const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15 };
 const PRESET_STORAGE_KEY = "mo_rule_preset";
 
 function restorePreset() {
@@ -181,8 +178,6 @@ function readPreset() {
     switch_delay_min_sec: num("pMinSwitch"), switch_delay_max_sec: num("pMaxSwitch"),
     full_listen_prob: prob / 100,
   };
-  const voice = document.getElementById("pVoice").value;
-  if (voice !== "auto") preset.assistive_play = voice === "on";
   return preset;
 }
 
@@ -350,10 +345,7 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
   const res = await apiFetch("/api/v1/admin/settings", {
     method: "PUT",
     body: JSON.stringify({
-      quiet_start_hour: parseInt(document.getElementById("quietStart").value, 10),
-      quiet_end_hour: parseInt(document.getElementById("quietEnd").value, 10),
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
-      voice_control_sleep: document.getElementById("voiceControlSleep").checked,
       random_album_order: document.getElementById("randomAlbumOrder").checked,
       auto_start_devices: document.getElementById("autoStartDevices").checked,
       alert_enabled: document.getElementById("alertEnabled").checked,
@@ -453,9 +445,8 @@ function shortcutStatusHtml(d) {
 function ruleSummaryHtml(r) {
   const tracks = r.min_tracks === r.max_tracks ? `${r.min_tracks}` : `${r.min_tracks}–${r.max_tracks}`;
   const full = Math.round((r.full_listen_prob ?? 0) * 100);
-  const voice = r.assistive_play ? `bật ("${escapeHtml(r.assistive_phrase || "Tap Play")}")` : "tắt";
   return `${tracks} bài • ${r.min_listen_sec}–${r.max_listen_sec}s/bài
-    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s • Voice: ${voice}</span>`;
+    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s</span>`;
 }
 
 function escapeHtml(str) {

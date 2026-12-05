@@ -114,14 +114,11 @@ func (h *Handler) GetAdminProfileAndSettings(w http.ResponseWriter, r *http.Requ
 
 func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Pointers so a field left out of the request keeps its current value
-	// (a missing int would otherwise decode as 0 and reset quiet hours).
+	// (a missing int would otherwise decode as 0 and reset the poll interval).
 	var req struct {
-		QuietStartHour    *int  `json:"quiet_start_hour"`
-		QuietEndHour      *int  `json:"quiet_end_hour"`
-		DefaultPollSec    *int  `json:"default_poll_sec"`
-		VoiceControlSleep *bool `json:"voice_control_sleep"`
-		RandomAlbumOrder  *bool `json:"random_album_order"`
-		AutoStartDevices  *bool `json:"auto_start_devices"`
+		DefaultPollSec   *int  `json:"default_poll_sec"`
+		RandomAlbumOrder *bool `json:"random_album_order"`
+		AutoStartDevices *bool `json:"auto_start_devices"`
 		// Network alerts to a webhook (n8n → Zalo).
 		AlertEnabled         *bool   `json:"alert_enabled"`
 		AlertWebhookURL      *string `json:"alert_webhook_url"`
@@ -172,17 +169,8 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AlertZaloGroupID != nil {
 			st.AlertZaloGroupID = strings.TrimSpace(*req.AlertZaloGroupID)
 		}
-		if req.QuietStartHour != nil && *req.QuietStartHour >= 0 && *req.QuietStartHour <= 23 {
-			st.QuietStartHour = *req.QuietStartHour
-		}
-		if req.QuietEndHour != nil && *req.QuietEndHour >= 0 && *req.QuietEndHour <= 23 {
-			st.QuietEndHour = *req.QuietEndHour
-		}
 		if req.DefaultPollSec != nil && *req.DefaultPollSec >= 2 && *req.DefaultPollSec <= 60 {
 			st.DefaultPollSec = *req.DefaultPollSec
-		}
-		if req.VoiceControlSleep != nil {
-			st.VoiceControlSleep = *req.VoiceControlSleep
 		}
 		if req.RandomAlbumOrder != nil {
 			st.RandomAlbumOrder = *req.RandomAlbumOrder

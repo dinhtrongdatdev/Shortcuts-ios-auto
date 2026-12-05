@@ -6,15 +6,13 @@ import (
 )
 
 type Config struct {
-	ServerAddr        string
-	DefaultDeviceTok  string
-	DefaultAdminUser  string
-	DefaultAdminPass  string
-	DataFile          string
-	QuietStartHour    int
-	QuietEndHour      int
-	DefaultPollSec    int
-	SessionTTLHours   int
+	ServerAddr       string
+	DefaultDeviceTok string
+	DefaultAdminUser string
+	DefaultAdminPass string
+	DataFile         string
+	DefaultPollSec   int
+	SessionTTLHours  int
 }
 
 func Load() *Config {
@@ -24,8 +22,6 @@ func Load() *Config {
 		DefaultAdminUser: getEnv("ADMIN_USER", "admin"),
 		DefaultAdminPass: getEnv("ADMIN_PASS", "admin123"),
 		DataFile:         getEnv("DATA_FILE", "data/state.json"),
-		QuietStartHour:   getEnvInt("QUIET_START_HOUR", 1),
-		QuietEndHour:     getEnvInt("QUIET_END_HOUR", 7),
 		DefaultPollSec:   getEnvInt("DEFAULT_POLL_SEC", 6),
 		SessionTTLHours:  getEnvInt("SESSION_TTL_HOURS", 24),
 	}

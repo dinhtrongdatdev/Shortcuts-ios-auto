@@ -168,14 +168,6 @@
             <label>Xác suất nghe trọn (150–240s)</label>
             <div class="range"><input id="pFullProb" type="number" min="0" max="100" value="15" /> %</div>
           </div>
-          <div class="field">
-            <label>Khẩu lệnh Voice Control ("Tap Play")</label>
-            <select id="pVoice">
-              <option value="auto">Tự động theo nền tảng</option>
-              <option value="on">Bắt buộc Bật</option>
-              <option value="off">Tắt</option>
-            </select>
-          </div>
         </div>
         <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong>. Preset được nhớ trên trình duyệt này.</div>
       </div>
@@ -299,7 +291,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
         </div>
 
         <div class="card">
-          <div class="card-header"><h2>Device API Token & Lịch Nghỉ (Quiet Hours)</h2></div>
+          <div class="card-header"><h2>Device API Token & Cấu hình hệ thống</h2></div>
           <div class="field">
             <label>Token kết nối cho App Swift trên iPhone</label>
             <div class="actions">
@@ -310,26 +302,9 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
           </div>
           <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
           <form id="settingsForm">
-            <div class="form-grid">
-              <div class="field">
-                <label>Giờ bắt đầu nghỉ (0–23h)</label>
-                <input id="quietStart" type="number" min="0" max="23" required />
-              </div>
-              <div class="field">
-                <label>Giờ kết thúc nghỉ (0–23h)</label>
-                <input id="quietEnd" type="number" min="0" max="23" required />
-              </div>
-            </div>
             <div class="field">
               <label>Chu kỳ Polling mặc định (giây)</label>
               <input id="defaultPoll" type="number" min="2" max="60" required />
-            </div>
-            <div class="field">
-              <label class="check">
-                <input id="voiceControlSleep" type="checkbox" />
-                <span>Cho Voice Control "ngủ" sau khi bấm Play<br>
-                  <small style="color:var(--muted)">iPhone sẽ nói "Wake up" → "Tap Play" → "Go to sleep" để Voice Control ngừng nghe sau khi bấm, hạn chế việc iOS hạ nhỏ nhạc.</small></span>
-              </label>
             </div>
             <div class="field">
               <label class="check">

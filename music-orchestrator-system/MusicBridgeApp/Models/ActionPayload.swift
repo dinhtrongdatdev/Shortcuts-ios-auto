@@ -6,10 +6,6 @@ struct ActionPayload: Codable, Identifiable {
     let action: String
     let platform: String?
     let url: String?
-    let triggerAssistivePlay: Bool?
-    let assistivePhrase: String?
-    let assistiveDelaySec: Double?
-    let voiceControlSleep: Bool?
     let nextPollSec: Int
     let timestamp: Int64?
 
@@ -18,10 +14,6 @@ struct ActionPayload: Codable, Identifiable {
         case action
         case platform
         case url
-        case triggerAssistivePlay = "trigger_assistive_play"
-        case assistivePhrase = "assistive_phrase"
-        case assistiveDelaySec = "assistive_delay_sec"
-        case voiceControlSleep = "voice_control_sleep"
         case nextPollSec = "next_poll_sec"
         case timestamp
     }
@@ -32,10 +24,6 @@ struct ActionPayload: Codable, Identifiable {
             action: action,
             platform: nil,
             url: nil,
-            triggerAssistivePlay: nil,
-            assistivePhrase: nil,
-            assistiveDelaySec: nil,
-            voiceControlSleep: nil,
             nextPollSec: pollSec,
             timestamp: Int64(Date().timeIntervalSince1970 * 1000)
         )

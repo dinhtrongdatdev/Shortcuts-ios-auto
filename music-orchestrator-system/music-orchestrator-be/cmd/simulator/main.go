@@ -9,8 +9,7 @@
 //     use the last next_poll_sec the server sent.
 //   - The Shortcuts loop (LocalHttpServer + MusicBridgeRunner): every
 //     PollSec seconds it takes the next command, ACKs it over the socket and
-//     sends a heartbeat at most every 10s; for open_url with
-//     trigger_assistive_play it reports ASSISTIVE_SPOKEN after the delay.
+//     sends a heartbeat at most every 10s.
 //
 // Phones are split into profiles (normal, slow, stalled, ackloss, flaky,
 // dead, legacy, dup). The admin side logs in, configures the server, imports
@@ -342,16 +341,6 @@ func (s *sim) shortcutsLoop(ctx context.Context) {
 			}
 			s.smu.Unlock()
 			s.ack(cmd)
-			if cmd.Action == models.ActionOpenURL && cmd.TriggerAssistivePlay && s.prof != pLegacy {
-				delay := time.Duration(cmd.AssistiveDelaySec * float64(time.Second))
-				c := cmd
-				time.AfterFunc(delay, func() {
-					s.send(map[string]string{
-						"type": "telemetry", "task_id": c.TaskID, "platform": string(c.Platform),
-						"action": "ASSISTIVE_SPOKEN", "status": "OK", "message": "Đã đọc \"" + c.AssistivePhrase + "\" qua loa iPhone (giả lập)",
-					}, true)
-				})
-			}
 		}
 		wait := time.Duration(pollSec) * time.Second
 		if s.prof == pSlow {
@@ -534,7 +523,6 @@ func (r *runner) setupServer(a *admin, user, pass string) error {
 		return fmt.Errorf("login: %w", err)
 	}
 	settings := map[string]any{
-		"quiet_start_hour": 0, "quiet_end_hour": 0, // no quiet hours during the run
 		"default_poll_sec": 2, "random_album_order": true, "auto_start_devices": true,
 		"alert_enabled": true, "alert_webhook_url": r.hookURL, "alert_offline_after_sec": offlineAfter,
 		"alert_on_recovery": true, "alert_webhook_secret": webhookSecret, "alert_zalo_group_id": webhookGroup,
@@ -810,7 +798,7 @@ func main() {
 	duration := flag.Duration("duration", 4*time.Minute, "how long to run")
 	hookAddr := flag.String("hook", "127.0.0.1:0", "listen address of the fake n8n webhook")
 	report := flag.String("report", "", "write a JSON report here")
-	resetOK := flag.Bool("reset-test-server", false, "required: the run REPLACES the album list and changes settings (alerts, poll interval, quiet hours) of the target server")
+	resetOK := flag.Bool("reset-test-server", false, "required: the run REPLACES the album list and changes settings (alerts, poll interval) of the target server")
 	flag.Parse()
 	if !*resetOK {
 		fmt.Println("Bộ giả lập sẽ THAY danh sách album và ĐỔI cài đặt (cảnh báo, chu kỳ poll, giờ nghỉ) của server đích.")

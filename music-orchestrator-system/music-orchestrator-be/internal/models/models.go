@@ -36,13 +36,7 @@ type Session struct {
 
 type SystemSettings struct {
 	DeviceAPIToken string `json:"device_api_token"`
-	QuietStartHour int    `json:"quiet_start_hour"`
-	QuietEndHour   int    `json:"quiet_end_hour"`
 	DefaultPollSec int    `json:"default_poll_sec"`
-	// VoiceControlSleep makes the iPhone say "Wake up" before and "Go to sleep"
-	// after the assistive phrase, so Voice Control stops listening (and ducking
-	// the music) once Play has been tapped.
-	VoiceControlSleep bool `json:"voice_control_sleep"`
 	// RandomAlbumOrder makes each device start at a random album and pick a
 	// random next album (never the one it just finished), preferring albums
 	// no other running device is on, so iPhones do not play in lockstep.
@@ -79,8 +73,6 @@ const (
 	DefaultFullListenProb    = 0.15
 	DefaultFullListenMinSec  = 150
 	DefaultFullListenMaxSec  = 240
-	DefaultAssistivePhrase   = "Tap Play"
-	DefaultAssistiveDelaySec = 4.5
 )
 
 type PlaybackRule struct {
@@ -102,21 +94,6 @@ type PlaybackRule struct {
 	FullListenProb   *float64 `json:"full_listen_prob,omitempty" xml:"full_listen_prob,attr,omitempty"`
 	FullListenMinSec int      `json:"full_listen_min_sec" xml:"full_min,attr"`
 	FullListenMaxSec int      `json:"full_listen_max_sec" xml:"full_max,attr"`
-	// Voice Control "Tap Play" after opening the album. nil = platform default.
-	AssistivePlay     *bool   `json:"assistive_play,omitempty" xml:"assistive,attr,omitempty"`
-	AssistivePhrase   string  `json:"assistive_phrase,omitempty" xml:"assistive_phrase,attr,omitempty"`
-	AssistiveDelaySec float64 `json:"assistive_delay_sec,omitempty" xml:"assistive_delay,attr,omitempty"`
-}
-
-// DefaultAssistivePlay reports whether a platform usually needs a tap on
-// Play after its album URL is opened.
-func DefaultAssistivePlay(p Platform) bool {
-	switch p {
-	case PlatformAppleMusic, PlatformAmazonMusic, PlatformSpotify:
-		return true
-	default:
-		return false
-	}
 }
 
 // Normalize fills unset fields with defaults and repairs inverted ranges.
@@ -173,17 +150,6 @@ func (r *PlaybackRule) Normalize(p Platform) {
 	if r.FullListenMaxSec < r.FullListenMinSec {
 		r.FullListenMaxSec = max(DefaultFullListenMaxSec, r.FullListenMinSec)
 	}
-
-	if r.AssistivePlay == nil {
-		v := DefaultAssistivePlay(p)
-		r.AssistivePlay = &v
-	}
-	if r.AssistivePhrase == "" {
-		r.AssistivePhrase = DefaultAssistivePhrase
-	}
-	if r.AssistiveDelaySec <= 0 {
-		r.AssistiveDelaySec = DefaultAssistiveDelaySec
-	}
 }
 
 type MediaItem struct {
@@ -199,16 +165,12 @@ type XMLCatalog struct {
 }
 
 type CommandPayload struct {
-	TaskID               string     `json:"task_id"`
-	Action               ActionType `json:"action"`
-	Platform             Platform   `json:"platform,omitempty"`
-	URL                  string     `json:"url,omitempty"`
-	TriggerAssistivePlay bool       `json:"trigger_assistive_play,omitempty"`
-	AssistivePhrase      string     `json:"assistive_phrase,omitempty"`
-	AssistiveDelaySec    float64    `json:"assistive_delay_sec,omitempty"`
-	VoiceControlSleep    bool       `json:"voice_control_sleep,omitempty"`
-	NextPollSec          int        `json:"next_poll_sec"`
-	Timestamp            int64      `json:"timestamp"`
+	TaskID      string     `json:"task_id"`
+	Action      ActionType `json:"action"`
+	Platform    Platform   `json:"platform,omitempty"`
+	URL         string     `json:"url,omitempty"`
+	NextPollSec int        `json:"next_poll_sec"`
+	Timestamp   int64      `json:"timestamp"`
 }
 
 type Device struct {

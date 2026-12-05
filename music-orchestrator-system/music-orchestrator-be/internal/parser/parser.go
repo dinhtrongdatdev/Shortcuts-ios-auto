@@ -238,30 +238,17 @@ func parseRange(s string) (lo, hi int, single, ok bool) {
 	return n, n, true, true
 }
 
-// parseAssistive reads on/off/auto. nil means "use the platform default".
-func parseAssistive(s string) *bool {
-	var v bool
-	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "1", "on", "true", "yes", "bat", "bật":
-		v = true
-	case "0", "off", "false", "no", "tat", "tắt":
-		v = false
-	default:
-		return nil
-	}
-	return &v
-}
-
 // parseTXT reads one album per line, in either form:
 //
 //	https://music.apple.com/...                (just the link)
-//	platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_prob|assistive
+//	platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_prob
 //
 // A bare link gets its platform from the host name and a title from its
 // path. In the long form only platform and album_url are required (an empty
 // platform is also detected from the link). tracks and switch_delay take
 // "N" or "MIN-MAX"; a single tracks number N means N-1..N+1 (write "N-N"
-// for exactly N). full_prob is 0..1; assistive is on/off/auto.
+// for exactly N). full_prob is 0..1. Columns after full_prob (the old
+// Voice Control "assistive" column) are ignored.
 //
 // Entries are returned without defaults; ParseCatalogWithPreset finishes
 // them. skipped counts non-empty lines that are not an entry at all.
@@ -320,7 +307,6 @@ func parseTXT(raw []byte) ([]models.MediaItem, int, error) {
 				item.Rule.FullListenProb = &f
 			}
 		}
-		item.Rule.AssistivePlay = parseAssistive(col(8))
 		items = append(items, item)
 		idx++
 	}

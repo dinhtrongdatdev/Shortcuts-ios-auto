@@ -17,7 +17,7 @@ func newAlertHandler(t *testing.T) (*Handler, *store.Store) {
 	t.Helper()
 	st, err := store.New(&config.Config{
 		DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123",
-		DataFile: filepath.Join(t.TempDir(), "state.json"), QuietStartHour: 1, QuietEndHour: 7, DefaultPollSec: 6,
+		DataFile: filepath.Join(t.TempDir(), "state.json"), DefaultPollSec: 6,
 	})
 	if err != nil {
 		t.Fatalf("store: %v", err)
@@ -56,7 +56,7 @@ func TestAlertSettingsValidation(t *testing.T) {
 		t.Fatalf("alert settings not stored: %+v", got)
 	}
 
-	put(`{"quiet_end_hour":8}`)
+	put(`{"default_poll_sec":8}`)
 	if got = st.GetSettings(); !got.AlertEnabled || got.AlertWebhookURL == "" {
 		t.Fatalf("unrelated update changed alert settings: %+v", got)
 	}

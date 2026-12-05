@@ -15,7 +15,7 @@ Do giới hạn sandbox của iOS, App Swift khi chạy nền **không thể** t
 
 Nếu thiếu Shortcuts, Web Dashboard sẽ hiện *"Shortcuts: chưa chạy"*, server ghi `SHORTCUT_STALLED` và **tạm dừng điều phối** cho tới khi phím tắt chạy.
 
-Để hệ thống chạy tự động hoàn toàn trên iPhone, hãy làm đủ **4 bước** dưới đây.
+Để hệ thống chạy tự động hoàn toàn trên iPhone, hãy làm đủ **3 bước** dưới đây.
 
 ---
 
@@ -70,18 +70,6 @@ Khi quá 45 giây không thấy phím tắt gọi app (lâu hơn nếu chu kỳ 
 
 **Kiểm tra:** mở App MusicBridgeApp, phím tắt tự chạy mà không cần bấm tay.
 
-## Bước 4. Bật Voice Control cho nút Play tự động
-
-Vào **Cài đặt → Trợ năng → Khẩu lệnh (Voice Control) → Bật**, đặt ngôn ngữ **English (United States)**. Giữ âm lượng media từ **50%** trở lên và dùng **loa ngoài iPhone** (không cắm tai nghe, không kết nối Bluetooth hay AirPlay). Khi đó App MusicBridge đọc *"Tap Play"* để Voice Control chạm nút Play đầu tiên trên Apple Music, Amazon Music và Spotify.
-
-**Kiểm tra:** khi server gửi lệnh mở album, loa iPhone đọc *"Tap Play"* sau khoảng 4.5 giây và ứng dụng nhạc bắt đầu phát.
-
-Chi tiết thêm:
-- Mặc định đọc lệnh cho Apple Music, Amazon Music, Spotify; **không** đọc cho YouTube. Đổi theo từng album bằng cột `voice` (TXT) hoặc thuộc tính `assistive` (XML), hoặc bằng ô *Khẩu lệnh Voice Control* trong Preset ở tab 2 của Dashboard.
-- Nếu âm thanh đang ra tai nghe, Bluetooth, AirPlay, hoặc iOS chưa xác định được đường ra âm thanh, app **bỏ qua** lần đọc đó và ghi `ASSISTIVE_SKIPPED` lên Dashboard.
-- Câu lệnh phải khớp tên nút trên màn hình. Nếu iPhone dùng giao diện tiếng Việt, nút có thể tên là "Phát" thay vì "Play". Khi đó hãy đặt `assistive_phrase` (XML/JSON) cho phù hợp. Nói *"Show names"* với Voice Control để xem tên các nút.
-- Muốn giảm việc iOS hạ nhỏ nhạc (ducking): trên Dashboard, tab *4. Tài khoản & Cài đặt*, bật **Cho Voice Control "ngủ" sau khi bấm Play**. App sẽ đọc *"Wake up"* → chờ 2 giây → *"Tap Play"* → chờ 1.2 giây → *"Go to sleep"*.
-
 ---
 
 ## Quy trình vận hành hằng ngày
@@ -99,7 +87,6 @@ Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở ta
 | *Local Server* trong app hiện `Lỗi` | App tự thử lại sau 1, 2, 4, 8… giây và ghi lý do ngay bên dưới. Đợi vài giây hoặc bấm lại nút 1. |
 | Dashboard hiện *Shortcuts: chưa chạy* / *đã dừng?* | Bấm nút 2 trong app, hoặc mở app để Automation A chạy phím tắt. |
 | Có `NO_ACK` trong Nhật ký | Phím tắt không lấy lệnh kịp. Kiểm tra phím tắt còn chạy và đã được cấp quyền *Luôn cho phép* (bước 2). |
-| Có `ASSISTIVE_SKIPPED` trong Nhật ký | Âm thanh đang ra tai nghe hoặc Bluetooth. Chuyển về loa ngoài (bước 4). |
 | Dải đỏ nhấp nháy *"Mất kết nối máy chủ"* trong app | iPhone không tới được server quá 20 giây. Kiểm tra Wi-Fi/4G, Backend URL, và server còn chạy. App tự thử kết nối lại; khi được, dải đỏ biến mất và có thông báo "Đã kết nối lại máy chủ". |
 
 ## Kiểm thử nghiệm thu (v4.1)

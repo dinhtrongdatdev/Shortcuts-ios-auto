@@ -18,7 +18,7 @@ func countTelemetry(h *harness, action string) int {
 }
 
 func TestAutoStartOnConnect(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	h.store.UpdateSettings(func(st *models.SystemSettings) { st.AutoStartDevices = true })
 
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
@@ -41,7 +41,7 @@ func TestAutoStartOnConnect(t *testing.T) {
 }
 
 func TestAutoStartOffByDefault(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic, false)})
+	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
 	time.Sleep(60 * testUnit)
 	if n := len(dev.commands()); n != 0 {

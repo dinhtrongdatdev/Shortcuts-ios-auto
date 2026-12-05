@@ -1,5 +1,5 @@
-# platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_listen_prob|voice
-# tracks / switch_delay: "N" hoặc "MIN-MAX". voice: on/off/để trống = tự động.
-apple_music|https://music.apple.com/us/album/midnight-memories-deluxe/710688867|Midnight Memories|45|80|4-6|8-25|0.15|on
-amazon_music|https://music.amazon.com/albums/B08XYZ123|After Hours|50|75|3-5|10-30|0.2|on
+# platform|album_url|title|min_sec|max_sec|tracks|switch_delay|full_listen_prob
+# tracks / switch_delay: "N" hoặc "MIN-MAX".
+apple_music|https://music.apple.com/us/album/midnight-memories-deluxe/710688867|Midnight Memories|45|80|4-6|8-25|0.15
+amazon_music|https://music.amazon.com/albums/B08XYZ123|After Hours|50|75|3-5|10-30|0.2
 spotify|https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI|Future Nostalgia|60|90|4

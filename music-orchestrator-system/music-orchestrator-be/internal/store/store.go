@@ -53,8 +53,6 @@ func New(cfg *config.Config) (*Store, error) {
 			Telemetry: make([]models.TelemetryLog, 0),
 			Settings: models.SystemSettings{
 				DeviceAPIToken: cfg.DefaultDeviceTok,
-				QuietStartHour: cfg.QuietStartHour,
-				QuietEndHour:   cfg.QuietEndHour,
 				DefaultPollSec: cfg.DefaultPollSec,
 			},
 		},
@@ -158,8 +156,8 @@ func (s *Store) load(cfg *config.Config) error {
 		d.WorkerRunning = false
 		d.CurrentState = "Idle"
 	}
-	// Fill v4 rule fields (track range, switch delay, full listen, assistive
-	// play) for albums imported by older versions.
+	// Fill v4 rule fields (track range, switch delay, full listen) for
+	// albums imported by older versions.
 	for i := range s.data.Catalog {
 		s.data.Catalog[i].Rule.Normalize(s.data.Catalog[i].Platform)
 	}
