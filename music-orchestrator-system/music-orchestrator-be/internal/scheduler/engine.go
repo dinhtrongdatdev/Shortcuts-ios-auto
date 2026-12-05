@@ -712,7 +712,7 @@ func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pau
 		TaskID:      run.nextTaskID(models.ActionOpenURL),
 		Action:      models.ActionOpenURL,
 		Platform:    run.item.Platform,
-		URL:         run.item.AlbumURL,
+		URL:         models.LaunchURL(run.item.Platform, run.item.AlbumURL),
 		NextPollSec: e.pollSec(),
 	}); res != dispatchOK {
 		return outcomeOf(res), false
@@ -773,7 +773,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		TaskID:      nextTaskID(models.ActionOpenURL),
 		Action:      models.ActionOpenURL,
 		Platform:    item.Platform,
-		URL:         item.AlbumURL,
+		URL:         models.LaunchURL(item.Platform, item.AlbumURL),
 		NextPollSec: e.pollSec(),
 	}
 
