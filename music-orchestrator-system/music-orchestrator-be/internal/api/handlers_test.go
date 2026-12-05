@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"music-orchestrator-be/internal/config"
+	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/store"
 )
 
@@ -93,5 +95,50 @@ func TestUpdateSettingsAutoStart(t *testing.T) {
 	put(`{"auto_start_devices":false}`)
 	if st.GetSettings().AutoStartDevices {
 		t.Fatalf("auto_start_devices could not be turned off")
+	}
+}
+
+func TestDashboardPauseIsRemembered(t *testing.T) {
+	st, err := store.New(&config.Config{
+		DefaultDeviceTok: "tok",
+		DefaultAdminUser: "admin",
+		DefaultAdminPass: "admin123",
+		DataFile:         filepath.Join(t.TempDir(), "state.json"),
+		DefaultPollSec:   6,
+	})
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	st.UpsertDevice("ip1", "iPhone", "iOS-16", "")
+	st.SetDeviceClient("ip1", "4.3", true, true)
+	h := &Handler{store: st}
+	paused := func() bool {
+		d, _ := st.GetDevice("ip1")
+		return !d.ManualPauseAt.IsZero()
+	}
+
+	h.noteManualPlayback("ip1", models.ActionPause)
+	if !paused() {
+		t.Fatalf("pause not remembered")
+	}
+	h.noteManualPlayback("ip1", models.ActionNext)
+	if !paused() {
+		t.Fatalf("next cleared the pause")
+	}
+	h.noteManualPlayback("ip1", models.ActionPlay)
+	if paused() {
+		t.Fatalf("play did not clear the pause")
+	}
+
+	// A toggle pauses only when the phone reports music playing.
+	h.noteManualPlayback("ip1", models.ActionPlayPause)
+	if paused() {
+		t.Fatalf("toggle with unknown state counted as a pause")
+	}
+	st.SetPlaybackState("ip1", models.PlaybackPlaying, time.Now())
+	h.noteManualPlayback("ip1", models.ActionPlayPause)
+	if !paused() {
+		t.Fatalf("toggle while playing not remembered as a pause")
 	}
 }

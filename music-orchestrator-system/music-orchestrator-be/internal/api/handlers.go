@@ -270,11 +270,36 @@ func (h *Handler) SendDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	if cmd.NextPollSec <= 0 {
 		cmd.NextPollSec = h.store.GetSettings().DefaultPollSec
 	}
+	h.noteManualPlayback(deviceID, cmd.Action)
 	if err := h.hub.SendCommand(deviceID, cmd); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sent": true, "command": cmd})
+}
+
+// noteManualPlayback remembers a pause pressed on the dashboard, so the
+// engine does not take the paused music for music that stopped on its own
+// and reopen the album; Play clears it. A toggle counts as a pause when the
+// phone reports music playing. Call it before sending the command: the
+// phone may report the new state before SendCommand returns.
+func (h *Handler) noteManualPlayback(deviceID string, action models.ActionType) {
+	pause := false
+	switch action {
+	case models.ActionPause:
+		pause = true
+	case models.ActionPlay:
+	case models.ActionPlayPause:
+		dev, ok := h.store.GetDevice(deviceID)
+		pause = ok && dev.PlaybackState == models.PlaybackPlaying
+	default:
+		return
+	}
+	if pause {
+		h.store.SetManualPause(deviceID, time.Now())
+	} else {
+		h.store.SetManualPause(deviceID, time.Time{})
+	}
 }
 
 func (h *Handler) StartWorker(w http.ResponseWriter, r *http.Request) {
@@ -318,6 +343,7 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 				skipped++
 				continue
 			}
+			h.noteManualPlayback(id, models.ActionType(req.Action))
 			err := h.hub.SendCommand(id, models.CommandPayload{
 				TaskID:      fmt.Sprintf("batch_%d", time.Now().UnixMilli()),
 				Action:      models.ActionType(req.Action),
