@@ -95,8 +95,11 @@ final class AppleMusicStarter: ObservableObject {
         lock.lock()
         appleMusicIsCurrent = isAppleMusic
         lock.unlock()
-        guard isAppleMusic,
-              let link = command.url,
+        guard isAppleMusic else {
+            leaveAppleMusic()
+            return
+        }
+        guard let link = command.url,
               let target = Self.queueTarget(for: link) else { return }
         DispatchQueue.main.async {
             self.pending?.cancel()
@@ -128,6 +131,24 @@ final class AppleMusicStarter: ObservableObject {
             MPMusicPlayerController.systemMusicPlayer.pause()
         }
         return pausesMusic
+    }
+
+    /// Another platform's album is being opened: an Apple Music start still
+    /// waiting must not fire under it, and Music must not keep playing
+    /// beside it (opening a link does not stop the app that plays). The
+    /// server also sends "pause" on a platform switch, but only to apps that
+    /// report their playback state, and it goes through Shortcuts.
+    private func leaveAppleMusic() {
+        DispatchQueue.main.async {
+            self.pending?.cancel()
+            self.pending = nil
+            self.generation += 1
+            guard MPMediaLibrary.authorizationStatus() == .authorized else { return }
+            let player = MPMusicPlayerController.systemMusicPlayer
+            if player.playbackState == .playing {
+                player.pause()
+            }
+        }
     }
 
     /// Bumped by every start and by stopNow, so a start that a Stop overtook

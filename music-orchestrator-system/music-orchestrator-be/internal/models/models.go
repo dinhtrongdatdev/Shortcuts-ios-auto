@@ -262,6 +262,9 @@ type Device struct {
 	// A Stop that found the phone offline; it is sent when the phone
 	// reconnects.
 	StopUndelivered bool `json:"stop_undelivered"`
+	// Platform of the last album opened on this phone: switching to another
+	// platform pauses that app's music first.
+	LastPlatform Platform `json:"last_platform,omitempty"`
 }
 
 type TelemetryLog struct {
