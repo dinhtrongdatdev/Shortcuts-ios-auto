@@ -44,7 +44,7 @@ def action(identifier, **params):
     return {"WFWorkflowActionIdentifier": identifier, "WFWorkflowActionParameters": params}
 
 
-IS, BEGINS_WITH = 4, 8  # WFCondition codes
+IS, CONTAINS = 4, 99  # WFCondition codes
 
 
 def if_block(input_var, condition, value, body):
@@ -75,7 +75,9 @@ def build(port):
         # the album link rather than the downloaded file.
         action("is.workflow.actions.gettext", UUID=text,
                WFTextActionText=text_with("", fetch, "Contents of URL")),
-        *if_block(line, BEGINS_WITH, "http",
+        # Any link: https:// album pages and app links such as amznmp3://
+        # (Amazon Music plays an album only from its own link).
+        *if_block(line, CONTAINS, "://",
                   [action("is.workflow.actions.openurl", WFInput=line, Show=False)]),
         *if_block(line, IS, "play_pause",
                   [action("is.workflow.actions.pausemusic", WFPlayPauseBehavior="Play/Pause")]),
