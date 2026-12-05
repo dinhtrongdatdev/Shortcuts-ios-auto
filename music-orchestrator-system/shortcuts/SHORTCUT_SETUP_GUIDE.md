@@ -97,6 +97,7 @@ Nếu bật *Tự động khởi chạy Auto ngay khi iPhone kết nối* ở ta
 | 2 | **Request bị chia nhỏ:** chạy app trong **iOS Simulator** trên máy Mac, rồi chạy lệnh bên dưới trên Terminal của Mac. | Nhận `HTTP/1.1 200 OK` kèm `{"status":"ok",...}`. |
 | 3 | **Tự nối vòng:** tạo bản sao phím tắt, đặt `Repeat` = `3`, chạy thử. | Sau 3 nhịp, phím tắt tự gọi lại chính nó và tiếp tục chạy. *Shortcuts poll gần nhất* không bị ngắt quá vài giây. |
 | 4 | **Khoá màn hình:** bật Auto, khoá iPhone, chờ server gửi `open_url`. | Ứng dụng nhạc tự mở, Dashboard nhận `ACK_OPEN_URL`, không có hộp thoại hỏi quyền. |
+| 5 | **Trạng thái nhạc (app v4.2):** bấm Play/Pause trên màn hình khoá rồi xem mục *Nhạc trên máy* trong app và cột *Trạng thái* trên Dashboard. | Cả hai đổi giữa `Đang phát` và `Đang dừng` trong vòng vài giây. Bấm **⏸ Pause** trên Dashboard khi nhạc đang dừng thì không có gì xảy ra; khi đang phát thì nhạc dừng. |
 
 Lệnh cho test 2:
 ```bash

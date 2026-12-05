@@ -29,6 +29,19 @@ struct ActionPayload: Codable, Identifiable {
         )
     }
 
+    /// The same command with another action word (the server's "play" and
+    /// "pause" reach Shortcuts as the play_pause toggle).
+    func withAction(_ newAction: String) -> ActionPayload {
+        ActionPayload(
+            taskId: taskId,
+            action: newAction,
+            platform: platform,
+            url: url,
+            nextPollSec: nextPollSec,
+            timestamp: timestamp
+        )
+    }
+
     static func waitDefault(pollSec: Int = 6) -> ActionPayload {
         local("wait", taskId: "idle_wait", pollSec: pollSec)
     }

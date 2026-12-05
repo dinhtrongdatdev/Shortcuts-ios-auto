@@ -7,6 +7,7 @@ struct StatusView: View {
     @StateObject private var commandQueue: CommandQueue
     @StateObject private var localServer: LocalHttpServer
     @StateObject private var wsManager: WebSocketManager
+    @StateObject private var playback: PlaybackMonitor
     @StateObject private var watchdog = ShortcutWatchdog()
     @StateObject private var networkAlert = NetworkAlert()
     @Environment(\.scenePhase) private var scenePhase
@@ -26,6 +27,7 @@ struct StatusView: View {
         let queue = CommandQueue()
         let server = LocalHttpServer(port: 8080, commandQueue: queue)
         let socket = WebSocketManager(commandQueue: queue)
+        let monitor = PlaybackMonitor()
 
         // Report what really happens on the iPhone back to the backend.
         server.onPoll = { [weak socket] in
@@ -34,10 +36,22 @@ struct StatusView: View {
         server.onDispatch = { [weak socket] cmd in
             socket?.sendAck(for: cmd)
         }
+        // Whether music is playing: shown on the dashboard, and used to
+        // press Play/Pause only when "play" or "pause" needs it.
+        server.playbackState = { [weak monitor] in
+            monitor?.current
+        }
+        server.onToggle = { [weak monitor] playing in
+            monitor?.expect(playing)
+        }
+        monitor.onChange = { [weak socket] playing in
+            socket?.sendPlayback(playing)
+        }
 
         _commandQueue = StateObject(wrappedValue: queue)
         _localServer = StateObject(wrappedValue: server)
         _wsManager = StateObject(wrappedValue: socket)
+        _playback = StateObject(wrappedValue: monitor)
     }
 
     var body: some View {
@@ -77,6 +91,7 @@ struct StatusView: View {
                     if wsManager.wantsConnection {
                         Button("Dừng toàn bộ dịch vụ", role: .destructive) {
                             watchdog.stop()
+                            playback.stop()
                             networkAlert.stop()
                             wsManager.disconnect()
                             localServer.stop()
@@ -142,6 +157,12 @@ struct StatusView: View {
                         Spacer()
                         Text(keepAlive.isRunning ? "Active (0dB)" : "Inactive")
                             .foregroundColor(keepAlive.isRunning ? .green : .gray)
+                    }
+                    HStack {
+                        Text("Nhạc trên máy")
+                        Spacer()
+                        Text(playbackLabel)
+                            .foregroundColor(playbackColor)
                     }
                     HStack {
                         Text("Hàng đợi lệnh")
@@ -337,9 +358,27 @@ extension StatusView {
         }
     }
 
+    private var playbackLabel: String {
+        switch playback.isPlaying {
+        case .some(true): return "Đang phát"
+        case .some(false): return "Đang dừng"
+        case .none: return "Chưa rõ"
+        }
+    }
+
+    private var playbackColor: Color {
+        switch playback.isPlaying {
+        case .some(true): return .green
+        case .some(false): return .orange
+        case .none: return .secondary
+        }
+    }
+
     private func startServices() {
         checkResult = nil
         keepAlive.start()
+        // After keepAlive: the reading needs our audio session active.
+        playback.start()
         localServer.start()
         wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
         watchdog.start(server: localServer)

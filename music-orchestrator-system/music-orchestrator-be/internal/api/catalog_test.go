@@ -90,6 +90,29 @@ func TestImportJSONFormWithPreset(t *testing.T) {
 	}
 }
 
+func TestImportAppendSkipsAlbumsAlreadyListed(t *testing.T) {
+	h, st := newCatalogHandler(t)
+	// keep1 and keep2 are already listed; the Spotify share link differs
+	// only by ?si=.
+	body := `{"format":"txt","mode":"append","raw":"https://music.apple.com/us/album/k/1\nhttps://open.spotify.com/album/k2?si=abc\nhttps://open.spotify.com/album/new\nhttps://open.spotify.com/album/new"}`
+	code, out := call(t, h.ImportCatalog, "/import", body)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %v", code, out)
+	}
+	if out["imported"].(float64) != 1 || out["duplicates"].(float64) != 3 || out["total"].(float64) != 3 {
+		t.Fatalf("counts wrong: %v", out)
+	}
+	if ids := catalogIDs(st); len(ids) != 3 || ids[0] != "keep1" || ids[1] != "keep2" {
+		t.Fatalf("catalog = %v", ids)
+	}
+
+	// Only repeats: 200 with nothing added, the list unchanged.
+	code, out = call(t, h.ImportCatalog, "/import", `{"format":"txt","mode":"append","raw":"https://music.apple.com/us/album/k/1"}`)
+	if code != http.StatusOK || out["imported"].(float64) != 0 || out["duplicates"].(float64) != 1 || len(st.GetCatalog()) != 3 {
+		t.Fatalf("repeat-only import: %d %v", code, out)
+	}
+}
+
 func TestImportV4BodyStillWorks(t *testing.T) {
 	h, st := newCatalogHandler(t)
 	code, out := call(t, h.ImportCatalog, "/import?format=txt&mode=replace",

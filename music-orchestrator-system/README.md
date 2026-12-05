@@ -31,6 +31,8 @@ Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền chạy kh
 ## 4. Định dạng danh sách album
 
 **Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ (áp dụng cho cả *Đồng bộ URL*).
+
+Ô *Nhập Danh Sách Thủ Công* chỉ nhận TXT (mỗi dòng 1 link) và mặc định **Nối thêm vào cuối**. Album đã có trong hàng đợi thì **không thêm lần nữa**. Album lặp lại ngay trong ô dán cũng chỉ thêm một lần. Hai link được coi là cùng một album khi giống nhau sau khi bỏ `www.`, dấu `/` cuối, phần `#...` và các tham số chia sẻ như `?si=` của Spotify, `?uo=` của Apple, `utm_*`. Các tham số chọn nội dung như `?list=` của YouTube hay `?i=` của Apple vẫn được so sánh. Kết quả nhập báo số album bị bỏ qua (`duplicates` trong API). Quy tắc này áp dụng cả cho *Đồng bộ URL*. Khi chọn *Ghi đè*, danh sách cũ bị xoá nên chỉ bỏ các link lặp trong chính lô mới.
 ```
 https://music.apple.com/us/album/midnight-memories-deluxe/710688867
 https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
@@ -45,11 +47,11 @@ apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15
 | Cột | Ý nghĩa | Mặc định |
 |---|---|---|
 | `min_sec`, `max_sec` | Thời gian nghe ngắn mỗi bài | `45`–`80` |
-| `tracks` | `4-6` = ngẫu nhiên 4–6 bài; `5` = 4–6 bài; `5-5` = đúng 5 bài | `5` (tức 4–6) |
+| `tracks` | `4-6` = ngẫu nhiên 4–6 bài; `5` = 4–6 bài; `5-5` = đúng 5 bài; `100%` = cả album; `50-80%` = ngẫu nhiên 50–80% số bài của album | `5` (tức 4–6) |
 | `switch_delay` | Nghỉ ngẫu nhiên (giây) trước khi mở album kế tiếp. Nhạc vẫn phát tiếp bài đang nghe trong lúc chờ | `8-25` |
 | `full_listen_prob` | Xác suất một bài được nghe 150–240s thay vì nghe ngắn. `0` = tắt | `0.15` |
 
-XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`. Xem `sample_data/catalog.xml`.
+XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `tracks_pct_min`, `tracks_pct_max` (số bài theo %) và phần tử `total_tracks` (tổng số bài của album). Xem `sample_data/catalog.xml`.
 
 File cũ còn cột `voice` (TXT) hoặc thuộc tính `assistive*` (XML) vẫn nhập được: phần đó bị bỏ qua vì tính năng Voice Control đã gỡ.
 
@@ -69,6 +71,30 @@ Album nhập từ bản v3 được tự điền giá trị mặc định khi se
 - **Máy rớt mạng:** server giữ phiên của máy thêm **60 giây**. Kết nối lại trong 60 giây thì máy chạy tiếp, Dashboard vẫn hiện Worker đang chạy (trạng thái "Đã kết nối lại" cho tới bước kế tiếp). Quá 60 giây thì server dừng điều phối máy đó và ghi `WORKER_STOPPED_OFFLINE` vào Nhật ký; khi máy kết nối lại, dòng máy hiện "Idle". Nếu đang tắt *Tự động khởi chạy Auto* thì phải bấm Start lại, nên với máy hay rớt mạng hãy bật công tắc này.
 
 App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu cũ (chỉ đếm giờ, không có ACK). Hướng dẫn dựng lại phím tắt: `shortcuts/SHORTCUT_SETUP_GUIDE.md`.
+
+### v4.4: Sửa quy tắc phát, số bài theo %, biết iPhone đang phát hay dừng
+
+**Sửa quy tắc phát của album đã thêm** (tab *2. Danh mục Album* → bảng *Hàng Đợi Album* → nút **Sửa**):
+- Sửa được mọi thông số: nghe ngắn, số bài, tổng số bài của album, nghỉ chuyển album, nghe trọn (xác suất và thời gian), tạm dừng giữa bài (xác suất và thời gian).
+- Tích *Áp dụng quy tắc này cho tất cả album* để ghi cùng quy tắc cho cả danh sách; tổng số bài vẫn giữ riêng từng album.
+- Máy đang phát album đó dùng quy tắc mới từ lần mở album kế tiếp.
+- API: `PUT /api/v1/admin/catalog/{id}` với `{"rule": {...}, "total_tracks": 12, "apply_all": false}`.
+
+**Số bài mỗi album theo %** (ở Preset và ở nút Sửa, chọn đơn vị `bài` hoặc `%`):
+- `100`–`100` % là phát hết album. `50`–`80` % là phát ngẫu nhiên 50–80% số bài, làm tròn, ít nhất 1 bài. Nhập số bài như cũ thì vẫn chạy như cũ.
+- Cần biết **tổng số bài** của album. Album **Apple Music** được server tự lấy từ Apple (API tra cứu công khai `itunes.apple.com/lookup`): lúc khởi động, sau mỗi lần nhập danh sách và sau mỗi lần Sửa. Kết quả ghi `TRACK_TOTALS` vào Nhật ký, lỗi ghi `TRACK_TOTALS_FAILED`. Link playlist hoặc album không bán ở quốc gia trong link thì Apple không trả về.
+- Album Spotify, Amazon, YouTube: nhập tổng số bài ở nút Sửa. Khi chưa biết tổng, album phát theo khoảng số bài dự phòng (mặc định 4–6) và bảng album hiện cảnh báo màu vàng.
+- Khi đã biết tổng số bài, kiểu nhập số bài cũng không phát quá số bài thật của album (album 5 bài với quy tắc 4–6 bài sẽ phát 4–5 bài).
+- Nhập lại một album đã có (cùng link) thì giữ tổng số bài đã biết.
+
+**Biết iPhone đang phát hay dừng** (cần app iOS **v4.2**):
+- App đọc trạng thái âm thanh của máy mỗi giây và báo về server khi đổi. Ứng dụng nhạc nào đang phát (Apple Music, Spotify, Amazon, YouTube Music) cũng nhận được. Ứng dụng nhạc đã dừng hoặc hết album đều tính là "đang dừng".
+- Dashboard, cột *Trạng thái*: `▶ Đang phát nhạc` hoặc `⏸ Nhạc đang dừng`. Cột *Lệnh tức thời* chỉ hiện nút đúng với trạng thái: đang phát thì có **⏸ Pause**, đang dừng thì có **▶ Play**.
+- Server có hai lệnh mới `play` và `pause` thay cho `play_pause` mù. App chỉ bấm Play/Pause trong Shortcuts khi cần (đang dừng mà nhận `pause` thì không làm gì), nên bấm nhầm hay lệnh bị trễ không còn làm đảo ngược trạng thái. Lượt tạm dừng giữa bài của Auto cũng dùng `pause` rồi `play`.
+- **Stop** (và Stop All, Xoá thiết bị) giờ vừa dừng Auto vừa tạm dừng nhạc nếu đang phát. Khởi động lại Auto (bấm Start khi đang chạy) không dừng nhạc.
+- Nút **⏸ Pause tất cả / ▶ Play tất cả** chỉ gửi tới máy báo được trạng thái.
+- **Không cần sửa phím tắt** `MusicBridgeRunner`: app vẫn chỉ đưa cho Shortcuts chữ `play_pause` như cũ.
+- App iOS cũ (v4.1 trở xuống) vẫn chạy: server đổi `play`/`pause` thành `play_pause` cho các máy này, Dashboard hiện *"không rõ đang phát hay dừng"* và giữ nút Play/Pause cũ. Stop không gửi lệnh tạm dừng tới app cũ, vì lệnh đảo có thể làm nhạc đang dừng phát lên.
 
 ## 6. Cảnh báo mạng iPhone về nhóm Zalo (qua n8n)
 

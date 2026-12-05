@@ -82,29 +82,59 @@ async function loadDevices() {
         <strong>${escapeHtml(d.name || d.id)}</strong><br>
         <small style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
       </td>
-      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${offlineForHtml(d)}${duplicateIdHtml(d)}</td>
+      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${playbackHtml(d)}${offlineForHtml(d)}${duplicateIdHtml(d)}</td>
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
         ${shortcutStatusHtml(d)}
       </td>
-      <td class="actions">
+      <td><div class="actions">
         <button class="btn success sm" onclick="deviceWorker('${d.id}', 'start')" ${!d.online ? 'disabled' : ''}>Start Auto</button>
-        <button class="btn danger sm" onclick="deviceWorker('${d.id}', 'stop')">Stop</button>
-      </td>
-      <td class="actions">
-        <button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'play_pause')" ${!d.online ? 'disabled' : ''}>Play/Pause</button>
+        <button class="btn danger sm" onclick="deviceWorker('${d.id}', 'stop')" title="${d.supports_playback ? "Dừng Auto và tạm dừng nhạc nếu đang phát" : "Dừng Auto (app iOS cũ: nhạc vẫn phát tiếp)"}">Stop</button>
+      </div></td>
+      <td><div class="actions">
+        ${playbackButtonHtml(d)}
         <button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'next')" ${!d.online ? 'disabled' : ''}>Next</button>
         <button class="btn danger sm" onclick="deleteDevice('${d.id}')">Xóa</button>
-      </td>
+      </div></td>
     </tr>
   `).join("");
 }
+
+// Whether music is playing on the iPhone, as the app (v4.2+) reports it.
+// Only meaningful while the phone is connected.
+function playbackHtml(d) {
+  if (!d.online) return "";
+  if (!d.supports_playback) {
+    return `<span class="sub" style="color:var(--muted)">Nhạc: không rõ đang phát hay dừng (app iOS cũ, cần cập nhật)</span>`;
+  }
+  const sec = secondsAgo(d.playback_state_at);
+  const when = sec === null ? "" : ` <span style="color:var(--muted)">• ${fmtAgo(sec)}</span>`;
+  if (d.playback_state === "playing") return `<span class="sub ok-text">▶ Đang phát nhạc${when}</span>`;
+  if (d.playback_state === "paused") return `<span class="sub warn-text">⏸ Nhạc đang dừng${when}</span>`;
+  return `<span class="sub" style="color:var(--muted)">Nhạc: chờ iPhone báo trạng thái…</span>`;
+}
+
+// One button that does what the current state calls for. Without a known
+// state (old app), only the blind toggle is possible.
+function playbackButtonHtml(d) {
+  const off = !d.online ? "disabled" : "";
+  if (d.supports_playback && d.playback_state === "playing") {
+    return `<button class="btn warning sm" onclick="sendDeviceCmd('${d.id}', 'pause')" ${off}>⏸ Pause</button>`;
+  }
+  if (d.supports_playback && d.playback_state === "paused") {
+    return `<button class="btn success sm" onclick="sendDeviceCmd('${d.id}', 'play')" ${off}>▶ Play</button>`;
+  }
+  return `<button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'play_pause')" ${off} title="Không biết máy đang phát hay dừng: lệnh này chỉ đảo trạng thái">Play/Pause</button>`;
+}
+
+let cachedCatalog = [];
 
 async function loadCatalog() {
   const res = await apiFetch("/api/v1/admin/catalog");
   if (!res.ok) return;
   const items = await res.json();
+  cachedCatalog = items;
   document.getElementById("statCatalogCount").innerText = items.length;
 
   const tbody = document.getElementById("catalogTableBody");
@@ -116,16 +146,162 @@ async function loadCatalog() {
         <strong>${escapeHtml(it.title)}</strong><br>
         <small style="color:var(--muted); word-break:break-all;">${escapeHtml(it.album_url)}</small>
       </td>
-      <td>${ruleSummaryHtml(it.rule)}</td>
-      <td><button class="btn danger sm" onclick="deleteCatalogItem('${it.id}')">Xóa</button></td>
+      <td>${ruleSummaryHtml(it.rule, it.total_tracks)}</td>
+      <td><div class="actions">
+        <button class="btn secondary sm" onclick="openRuleDialog('${it.id}')">Sửa</button>
+        <button class="btn danger sm" onclick="deleteCatalogItem('${it.id}')">Xóa</button>
+      </div></td>
     </tr>
   `).join("");
 }
 
+// --- Edit one album's rule ---
+
+let editingItemId = null;
+
+// Same rounding as PlaybackRule.TrackRange on the server.
+function pctOf(total, pct) {
+  return Math.max(1, Math.floor((total * pct + 50) / 100));
+}
+
+function setVal(id, v) { document.getElementById(id).value = v; }
+function numVal(id) { return parseInt(document.getElementById(id).value, 10); }
+
+function openRuleDialog(id) {
+  const it = cachedCatalog.find(x => x.id === id);
+  if (!it) return showToast("Album này không còn trong danh sách");
+  editingItemId = id;
+  const r = it.rule;
+  const pct = r.tracks_pct_max > 0;
+  document.getElementById("ruleAlbumTitle").innerText = `${it.title} • ${it.album_url}`;
+  setVal("eMinListen", r.min_listen_sec); setVal("eMaxListen", r.max_listen_sec);
+  setVal("eTracksUnit", pct ? "pct" : "count");
+  setVal("eMinTracks", pct ? r.tracks_pct_min : r.min_tracks);
+  setVal("eMaxTracks", pct ? r.tracks_pct_max : r.max_tracks);
+  setVal("eTotalTracks", it.total_tracks || 0);
+  setVal("eMinSwitch", r.switch_delay_min_sec); setVal("eMaxSwitch", r.switch_delay_max_sec);
+  setVal("eFullProb", Math.round((r.full_listen_prob ?? 0) * 100));
+  setVal("eMinFull", r.full_listen_min_sec); setVal("eMaxFull", r.full_listen_max_sec);
+  setVal("ePauseProb", Math.round((r.pause_probability ?? 0) * 100));
+  setVal("eMinPause", r.pause_min_sec); setVal("eMaxPause", r.pause_max_sec);
+  document.getElementById("eApplyAll").checked = false;
+  document.getElementById("eApplyAllLabel").firstChild.textContent = `Áp dụng quy tắc này cho tất cả ${cachedCatalog.length} album`;
+  document.getElementById("eTotalHint").innerText = it.platform === "apple_music"
+    ? "Album Apple Music: server tự lấy từ Apple. Để 0 để lấy lại."
+    : "Nền tảng này không tự lấy được: nhập tay nếu dùng số bài theo %.";
+  updateTracksPreview();
+  document.getElementById("ruleDialog").showModal();
+}
+
+function closeRuleDialog() {
+  document.getElementById("ruleDialog").close();
+  editingItemId = null;
+}
+
+// Shows what the track setting means for this album.
+function updateTracksPreview() {
+  const el = document.getElementById("eTracksPreview");
+  const lo = numVal("eMinTracks"), hi = numVal("eMaxTracks"), total = numVal("eTotalTracks") || 0;
+  if (isNaN(lo) || isNaN(hi)) { el.innerText = ""; return; }
+  if (document.getElementById("eTracksUnit").value === "pct") {
+    el.className = total > 0 ? "hint" : "hint warn-text";
+    el.innerText = total > 0
+      ? `= ${pctOf(total, lo)}–${pctOf(total, hi)} trên ${total} bài của album`
+      : "Chưa biết tổng số bài: album sẽ phát 4–6 bài cho tới khi có tổng.";
+  } else {
+    el.className = "hint";
+    el.innerText = total > 0 && hi > total ? `Album chỉ có ${total} bài: phát tối đa ${total} bài.` : "";
+  }
+}
+
+["eMinTracks", "eMaxTracks", "eTotalTracks", "eTracksUnit"].forEach(id => {
+  document.getElementById(id).addEventListener("input", updateTracksPreview);
+});
+
+// Switching between "bài" and "%" puts sensible numbers in the two boxes
+// (4–6 tracks would otherwise turn into 4–6 %).
+document.getElementById("eTracksUnit").addEventListener("change", () => {
+  const it = cachedCatalog.find(x => x.id === editingItemId);
+  const r = it ? it.rule : {};
+  if (document.getElementById("eTracksUnit").value === "pct") {
+    setVal("eMinTracks", r.tracks_pct_max > 0 ? r.tracks_pct_min : 100);
+    setVal("eMaxTracks", r.tracks_pct_max > 0 ? r.tracks_pct_max : 100);
+  } else {
+    setVal("eMinTracks", r.min_tracks || 4);
+    setVal("eMaxTracks", r.max_tracks || 6);
+  }
+  updateTracksPreview();
+});
+
+document.getElementById("pTracksUnit").addEventListener("change", () => {
+  const pct = document.getElementById("pTracksUnit").value === "pct";
+  setVal("pMinTracks", pct ? 100 : PRESET_DEFAULTS.pMinTracks);
+  setVal("pMaxTracks", pct ? 100 : PRESET_DEFAULTS.pMaxTracks);
+  savePreset();
+});
+
+// Reads the dialog as the API's rule, or returns null (after a toast) when
+// a value is invalid. The server checks again.
+function readRuleDialog() {
+  const it = cachedCatalog.find(x => x.id === editingItemId);
+  const pct = document.getElementById("eTracksUnit").value === "pct";
+  const ranges = [
+    ["Thời gian nghe ngắn", "eMinListen", "eMaxListen", 0],
+    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "eMinTracks", "eMaxTracks", pct ? 100 : 1000],
+    ["Nghỉ chuyển album", "eMinSwitch", "eMaxSwitch", 0],
+    ["Thời gian nghe trọn", "eMinFull", "eMaxFull", 0],
+    ["Thời gian tạm dừng", "eMinPause", "eMaxPause", 0],
+  ];
+  for (const [label, lo, hi, maxAllowed] of ranges) {
+    const a = numVal(lo), b = numVal(hi);
+    if (isNaN(a) || isNaN(b) || a < 1 || b < 1) { showToast(`${label}: phải là số từ 1 trở lên`); return null; }
+    if (a > b) { showToast(`${label}: giá trị đầu lớn hơn giá trị sau`); return null; }
+    if (maxAllowed && b > maxAllowed) { showToast(`${label}: không được quá ${maxAllowed}`); return null; }
+  }
+  for (const [label, id] of [["Xác suất nghe trọn", "eFullProb"], ["Xác suất tạm dừng", "ePauseProb"]]) {
+    const v = numVal(id);
+    if (isNaN(v) || v < 0 || v > 100) { showToast(`${label}: từ 0 đến 100%`); return null; }
+  }
+  const total = numVal("eTotalTracks");
+  if (isNaN(total) || total < 0 || total > 1000) { showToast("Tổng số bài của album: từ 0 đến 1000"); return null; }
+
+  // Start from the stored rule so fields not on the form are kept.
+  const rule = { ...(it ? it.rule : {}) };
+  rule.min_listen_sec = numVal("eMinListen"); rule.max_listen_sec = numVal("eMaxListen");
+  if (pct) {
+    rule.tracks_pct_min = numVal("eMinTracks"); rule.tracks_pct_max = numVal("eMaxTracks");
+  } else {
+    rule.tracks_pct_min = 0; rule.tracks_pct_max = 0;
+    rule.min_tracks = numVal("eMinTracks"); rule.max_tracks = numVal("eMaxTracks");
+  }
+  rule.switch_delay_min_sec = numVal("eMinSwitch"); rule.switch_delay_max_sec = numVal("eMaxSwitch");
+  rule.full_listen_prob = numVal("eFullProb") / 100;
+  rule.full_listen_min_sec = numVal("eMinFull"); rule.full_listen_max_sec = numVal("eMaxFull");
+  rule.pause_probability = numVal("ePauseProb") / 100;
+  rule.pause_min_sec = numVal("eMinPause"); rule.pause_max_sec = numVal("eMaxPause");
+  return { rule, total_tracks: total, apply_all: document.getElementById("eApplyAll").checked };
+}
+
+document.getElementById("ruleForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = readRuleDialog();
+  if (!body) return;
+  if (body.apply_all && !confirm(`Ghi đè quy tắc phát của tất cả ${cachedCatalog.length} album bằng quy tắc này?`)) return;
+  const res = await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(editingItemId)}`, {
+    method: "PUT",
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được"));
+  closeRuleDialog();
+  showToast(data.updated > 1 ? `Đã lưu quy tắc cho ${data.updated} album` : "Đã lưu quy tắc phát của album");
+  loadCatalog();
+});
+
 // --- Shared random preset (tab 2) ---
 
-const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pMinSwitch", "pMaxSwitch", "pFullProb"];
-const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15 };
+const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pTracksUnit", "pMinSwitch", "pMaxSwitch", "pFullProb"];
+const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pTracksUnit: "count", pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15 };
 const PRESET_STORAGE_KEY = "mo_rule_preset";
 
 function restorePreset() {
@@ -152,9 +328,10 @@ function resetPreset() {
 // toast) when a range is invalid.
 function readPreset() {
   const num = id => parseInt(document.getElementById(id).value, 10);
+  const pct = document.getElementById("pTracksUnit").value === "pct";
   const ranges = [
     ["Thời gian nghe ngắn", "pMinListen", "pMaxListen"],
-    ["Số bài mỗi album", "pMinTracks", "pMaxTracks"],
+    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "pMinTracks", "pMaxTracks"],
     ["Nghỉ chuyển album", "pMinSwitch", "pMaxSwitch"],
   ];
   for (const [label, lo, hi] of ranges) {
@@ -167,6 +344,10 @@ function readPreset() {
       return null;
     }
   }
+  if (pct && num("pMaxTracks") > 100) {
+    showToast("Preset: Số bài mỗi album (%) không được quá 100");
+    return null;
+  }
   const prob = num("pFullProb");
   if (isNaN(prob) || prob < 0 || prob > 100) {
     showToast("Preset: Xác suất nghe trọn phải từ 0 đến 100%");
@@ -174,16 +355,26 @@ function readPreset() {
   }
   const preset = {
     min_listen_sec: num("pMinListen"), max_listen_sec: num("pMaxListen"),
-    min_tracks: num("pMinTracks"), max_tracks: num("pMaxTracks"),
     switch_delay_min_sec: num("pMinSwitch"), switch_delay_max_sec: num("pMaxSwitch"),
     full_listen_prob: prob / 100,
   };
+  if (pct) {
+    preset.tracks_pct_min = num("pMinTracks");
+    preset.tracks_pct_max = num("pMaxTracks");
+  } else {
+    preset.min_tracks = num("pMinTracks");
+    preset.max_tracks = num("pMaxTracks");
+  }
   return preset;
 }
 
 function importResultText(data, verb) {
-  const skipped = data.skipped ? ` (bỏ qua ${data.skipped} dòng không hợp lệ)` : "";
-  return `${verb} ${data.imported} album${skipped}. Tổng: ${data.total}.`;
+  const notes = [];
+  if (data.duplicates) notes.push(`bỏ qua ${data.duplicates} album đã có`);
+  if (data.skipped) notes.push(`bỏ qua ${data.skipped} dòng không hợp lệ`);
+  const extra = notes.length ? ` (${notes.join(", ")})` : "";
+  if (!data.imported) return `Không có album mới${extra}. Tổng: ${data.total}.`;
+  return `${verb} ${data.imported} album${extra}. Tổng: ${data.total}.`;
 }
 
 async function importCatalog() {
@@ -252,6 +443,15 @@ async function sendDeviceCmd(id, action) {
     body: JSON.stringify({ action })
   });
   if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${id}`);
+  else showToast("Lỗi: " + ((await res.json()).error || "Không gửi được lệnh"));
+  refreshDevicesSoon();
+}
+
+// The iPhone reports the new playback state a moment after Shortcuts runs
+// the command; look again then instead of waiting for the 5s refresh.
+function refreshDevicesSoon() {
+  setTimeout(loadDevices, 1500);
+  setTimeout(loadDevices, 4000);
 }
 
 async function deleteDevice(id) {
@@ -266,8 +466,13 @@ async function batchAction(action) {
     body: JSON.stringify({ action })
   });
   if (res.ok) {
-    showToast(`Đã thực thi lệnh hàng loạt: ${action}`);
+    const data = await res.json();
+    let msg = `Đã thực thi lệnh hàng loạt: ${action}`;
+    if (data.sent !== undefined) msg = `Đã gửi ${action} tới ${data.sent} máy`;
+    if (data.skipped) msg += ` (bỏ qua ${data.skipped} máy dùng app iOS cũ, không biết đang phát hay dừng)`;
+    showToast(msg);
     loadDevices();
+    refreshDevicesSoon();
   }
 }
 
@@ -442,11 +647,29 @@ function shortcutStatusHtml(d) {
   return `<span class="sub">${pollHtml}<span style="color:var(--muted)">${ackHtml}</span></span>`;
 }
 
-function ruleSummaryHtml(r) {
-  const tracks = r.min_tracks === r.max_tracks ? `${r.min_tracks}` : `${r.min_tracks}–${r.max_tracks}`;
+function rangeText(lo, hi) {
+  return lo === hi ? `${lo}` : `${lo}–${hi}`;
+}
+
+function ruleSummaryHtml(r, total) {
+  total = total || 0;
+  let tracks;
+  let warn = "";
+  if (r.tracks_pct_max > 0) {
+    tracks = `${rangeText(r.tracks_pct_min, r.tracks_pct_max)}% bài`;
+    if (total > 0) {
+      tracks += ` (${rangeText(pctOf(total, r.tracks_pct_min), pctOf(total, r.tracks_pct_max))}/${total})`;
+    } else {
+      warn = `<span class="sub warn-text">Chưa biết tổng số bài: đang phát ${rangeText(r.min_tracks, r.max_tracks)} bài. Bấm Sửa để nhập tổng.</span>`;
+    }
+  } else {
+    tracks = `${rangeText(r.min_tracks, r.max_tracks)} bài`;
+    if (total > 0) tracks += ` / ${total}`;
+  }
   const full = Math.round((r.full_listen_prob ?? 0) * 100);
-  return `${tracks} bài • ${r.min_listen_sec}–${r.max_listen_sec}s/bài
-    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s</span>`;
+  const pause = Math.round((r.pause_probability ?? 0) * 100);
+  return `${tracks} • ${r.min_listen_sec}–${r.max_listen_sec}s/bài${warn}
+    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Tạm dừng ${pause}% (${r.pause_min_sec}–${r.pause_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s</span>`;
 }
 
 function escapeHtml(str) {

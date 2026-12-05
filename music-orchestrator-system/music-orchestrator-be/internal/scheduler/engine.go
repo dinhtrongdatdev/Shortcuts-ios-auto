@@ -61,7 +61,9 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 		return fmt.Errorf("danh sách album đang trống")
 	}
 
-	e.StopDeviceWorker(deviceID)
+	// A restart: the new worker opens an album right away, so the music is
+	// left playing.
+	e.stopWorker(deviceID, false)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.mu.Lock()
@@ -80,7 +82,18 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 	return nil
 }
 
+// StopDeviceWorker stops a device's worker (Stop on the dashboard) and
+// pauses the music on the iPhone if it is playing.
 func (e *Engine) StopDeviceWorker(deviceID string) {
+	e.stopWorker(deviceID, true)
+}
+
+// stopWorker cancels the worker of a device and clears the commands still
+// queued on the iPhone. With pauseMusic, an iPhone that reports its playback
+// state (app v4.2+) also gets "pause", which it only acts on while music is
+// playing; older apps can only toggle, which could start the music, so they
+// get nothing.
+func (e *Engine) stopWorker(deviceID string, pauseMusic bool) {
 	e.mu.Lock()
 	w, ok := e.workers[deviceID]
 	if ok {
@@ -88,17 +101,28 @@ func (e *Engine) StopDeviceWorker(deviceID string) {
 	}
 	e.mu.Unlock()
 
+	pollSec := e.store.GetSettings().DefaultPollSec
+	now := time.Now().UnixMilli()
 	if ok {
 		w.cancel()
-		pollSec := e.store.GetSettings().DefaultPollSec
 		_ = e.hub.SendCommand(deviceID, models.CommandPayload{
-			TaskID:      fmt.Sprintf("stop_%d", time.Now().UnixMilli()),
+			TaskID:      fmt.Sprintf("stop_%d", now),
 			Action:      models.ActionStop,
 			NextPollSec: pollSec,
 		})
 		e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 			d.WorkerRunning = false
 			d.CurrentState = "Stopped"
+		})
+	}
+	if !pauseMusic {
+		return
+	}
+	if dev, found := e.store.GetDevice(deviceID); found && dev.SupportsPlayback && e.hub.IsOnline(deviceID) {
+		_ = e.hub.SendCommand(deviceID, models.CommandPayload{
+			TaskID:      fmt.Sprintf("stop_pause_%d", now),
+			Action:      models.ActionPause,
+			NextPollSec: pollSec,
 		})
 	}
 }
@@ -450,7 +474,8 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return outcomeOf(res)
 	}
 
-	tracks := randRange(rng, rule.MinTracks, rule.MaxTracks)
+	minTracks, maxTracks := rule.TrackRange(item.TotalTracks)
+	tracks := randRange(rng, minTracks, maxTracks)
 	// By ID, not index: the list may have been replaced since runLoop read
 	// it, and an index from the old list would undo the new placement.
 	e.store.PointAtAlbum(deviceID, item.ID)
@@ -493,9 +518,12 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 			if !e.sleep(ctx, float64(firstHalf)) {
 				return albumStopped
 			}
+			// Explicit pause/play: an app that knows the playback state only
+			// presses Play/Pause when needed, so a missed toggle cannot leave
+			// the album paused. Older apps get play_pause (see Hub.SendCommand).
 			if res := e.dispatch(ctx, deviceID, models.CommandPayload{
-				TaskID:      nextTaskID(models.ActionPlayPause),
-				Action:      models.ActionPlayPause,
+				TaskID:      nextTaskID(models.ActionPause),
+				Action:      models.ActionPause,
 				Platform:    item.Platform,
 				NextPollSec: e.pollSec(),
 			}); res != dispatchOK {
@@ -509,8 +537,8 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 			}
 
 			if res := e.dispatch(ctx, deviceID, models.CommandPayload{
-				TaskID:      nextTaskID(models.ActionPlayPause),
-				Action:      models.ActionPlayPause,
+				TaskID:      nextTaskID(models.ActionPlay),
+				Action:      models.ActionPlay,
 				Platform:    item.Platform,
 				NextPollSec: e.pollSec(),
 			}); res != dispatchOK {
@@ -540,7 +568,11 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		}
 	}
 
+	of := ""
+	if item.TotalTracks > 0 {
+		of = fmt.Sprintf("/%d", item.TotalTracks)
+	}
 	e.logEvent(deviceID, albumTask, item.Platform, "ALBUM_COMPLETED", "OK",
-		fmt.Sprintf("Hoàn thành album '%s' (%d bài, %d bài nghe trọn)", item.Title, tracks, fullListens))
+		fmt.Sprintf("Hoàn thành album '%s' (%d%s bài, %d bài nghe trọn)", item.Title, tracks, of, fullListens))
 	return albumDone
 }

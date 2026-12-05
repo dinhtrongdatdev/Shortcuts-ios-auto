@@ -16,6 +16,7 @@ import (
 	"music-orchestrator-be/internal/config"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/store"
+	"music-orchestrator-be/internal/trackcount"
 	"music-orchestrator-be/internal/ws"
 )
 
@@ -50,7 +51,11 @@ func main() {
 	// Network alerts: report phones that stay disconnected to the webhook
 	// set on the dashboard (n8n → Zalo group).
 	go alert.NewMonitor(st).Run(context.Background())
-	h := api.NewHandler(st, authMgr, hub, engine)
+	// Track totals of Apple Music albums, for track counts in percent:
+	// looked up now for albums that lack one, and after each import or edit.
+	tracks := trackcount.NewFiller(st, trackcount.Apple{})
+	tracks.Kick()
+	h := api.NewHandler(st, authMgr, hub, engine, tracks)
 
 	subFS, err := fs.Sub(webAssets, "web")
 	if err != nil {
@@ -90,6 +95,7 @@ func main() {
 	mux.HandleFunc("GET /api/v1/admin/catalog", authMgr.RequireAdminAPI(h.GetCatalog))
 	mux.HandleFunc("POST /api/v1/admin/catalog/import", authMgr.RequireAdminAPI(h.ImportCatalog))
 	mux.HandleFunc("POST /api/v1/admin/catalog/sync-url", authMgr.RequireAdminAPI(h.SyncCatalogURL))
+	mux.HandleFunc("PUT /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.UpdateCatalogItem))
 	mux.HandleFunc("DELETE /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.DeleteCatalogItem))
 
 	mux.HandleFunc("GET /api/v1/admin/telemetry", authMgr.RequireAdminAPI(h.ListTelemetry))

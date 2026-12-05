@@ -19,6 +19,17 @@ const (
 	ActionNext      ActionType = "next"
 	ActionWait      ActionType = "wait"
 	ActionStop      ActionType = "stop"
+	// Play and pause only change anything when the music is in the other
+	// state: the iOS app (caps "playback") knows whether music is playing and
+	// presses Play/Pause only when needed. Older apps get play_pause instead.
+	ActionPlay  ActionType = "play"
+	ActionPause ActionType = "pause"
+)
+
+// Playback states reported by the iOS app.
+const (
+	PlaybackPlaying = "playing"
+	PlaybackPaused  = "paused"
 )
 
 type AdminUser struct {
@@ -86,6 +97,12 @@ type PlaybackRule struct {
 	TracksPerAlbum int `json:"tracks_per_album" xml:"tracks,attr"`
 	MinTracks      int `json:"min_tracks" xml:"min_tracks,attr"`
 	MaxTracks      int `json:"max_tracks" xml:"max_tracks,attr"`
+	// Track count as a share of the album (1–100%). When TracksPctMax is set
+	// and the album's TotalTracks is known, the scheduler plays a random
+	// TracksPctMin..TracksPctMax percent of the album; 100 plays every track.
+	// With the total unknown it falls back to MinTracks..MaxTracks.
+	TracksPctMin int `json:"tracks_pct_min" xml:"tracks_pct_min,attr,omitempty"`
+	TracksPctMax int `json:"tracks_pct_max" xml:"tracks_pct_max,attr,omitempty"`
 	// Random rest between the end of this album and opening the next one.
 	SwitchDelayMinSec int `json:"switch_delay_min_sec" xml:"switch_delay_min,attr"`
 	SwitchDelayMaxSec int `json:"switch_delay_max_sec" xml:"switch_delay_max,attr"`
@@ -129,6 +146,15 @@ func (r *PlaybackRule) Normalize(p Platform) {
 		r.MaxTracks = r.MinTracks
 	}
 
+	if r.TracksPctMax <= 0 {
+		r.TracksPctMin, r.TracksPctMax = 0, 0
+	} else {
+		r.TracksPctMax = min(r.TracksPctMax, 100)
+		if r.TracksPctMin <= 0 || r.TracksPctMin > r.TracksPctMax {
+			r.TracksPctMin = r.TracksPctMax
+		}
+	}
+
 	if r.SwitchDelayMinSec <= 0 && r.SwitchDelayMaxSec <= 0 {
 		r.SwitchDelayMinSec = DefaultSwitchDelayMinSec
 		r.SwitchDelayMaxSec = DefaultSwitchDelayMaxSec
@@ -152,13 +178,39 @@ func (r *PlaybackRule) Normalize(p Platform) {
 	}
 }
 
+// UsesPercent reports whether the track count is a share of the album.
+func (r PlaybackRule) UsesPercent() bool { return r.TracksPctMax > 0 }
+
+// TrackRange is how many tracks to play from an album of total tracks
+// (0 = unknown). In percent mode with a known total it is that share of the
+// album, rounded, at least 1. Otherwise it is MinTracks..MaxTracks, cut to
+// the album's length when that is known. Call it on a normalized rule.
+func (r PlaybackRule) TrackRange(total int) (lo, hi int) {
+	if r.UsesPercent() && total > 0 {
+		pct := func(p int) int { return max(1, (total*p+50)/100) }
+		return pct(r.TracksPctMin), pct(r.TracksPctMax)
+	}
+	lo, hi = r.MinTracks, r.MaxTracks
+	if total > 0 {
+		lo, hi = min(lo, total), min(hi, total)
+	}
+	return lo, hi
+}
+
 type MediaItem struct {
 	ID       string       `json:"id" xml:"id,attr"`
 	Platform Platform     `json:"platform" xml:"platform"`
 	Title    string       `json:"title" xml:"title"`
 	AlbumURL string       `json:"album_url" xml:"url"`
 	Rule     PlaybackRule `json:"rule" xml:"rule"`
+	// TotalTracks is how many tracks the album has (0 = unknown). Filled from
+	// Apple for Apple Music albums, or entered on the dashboard. Needed for a
+	// track count in percent.
+	TotalTracks int `json:"total_tracks" xml:"total_tracks,omitempty"`
 }
+
+// MaxTotalTracks bounds the album length an admin can enter.
+const MaxTotalTracks = 1000
 
 type XMLCatalog struct {
 	Items []MediaItem `xml:"item"`
@@ -190,6 +242,12 @@ type Device struct {
 	// Reported by the iOS app when it connects (app v4+).
 	ClientVersion string `json:"client_version"`
 	SupportsAck   bool   `json:"supports_ack"`
+	// Whether music is playing on the iPhone, as the iOS app reports it
+	// (app v4.2+, caps "playback"): PlaybackPlaying, PlaybackPaused, or ""
+	// while not reported yet.
+	SupportsPlayback bool      `json:"supports_playback"`
+	PlaybackState    string    `json:"playback_state"`
+	PlaybackStateAt  time.Time `json:"playback_state_at"`
 	// Real execution feedback from the iPhone (app v4+).
 	LastAckAction      string    `json:"last_ack_action"`
 	LastAckAt          time.Time `json:"last_ack_at"`

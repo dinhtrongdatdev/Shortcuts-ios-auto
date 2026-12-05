@@ -18,6 +18,7 @@ import (
 	"music-orchestrator-be/internal/parser"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/store"
+	"music-orchestrator-be/internal/trackcount"
 	"music-orchestrator-be/internal/ws"
 )
 
@@ -26,10 +27,12 @@ type Handler struct {
 	authMgr *auth.Manager
 	hub     *ws.Hub
 	engine  *scheduler.Engine
+	// tracks looks up album track totals after the list changes (may be nil).
+	tracks *trackcount.Filler
 }
 
-func NewHandler(st *store.Store, am *auth.Manager, hub *ws.Hub, eng *scheduler.Engine) *Handler {
-	return &Handler{store: st, authMgr: am, hub: hub, engine: eng}
+func NewHandler(st *store.Store, am *auth.Manager, hub *ws.Hub, eng *scheduler.Engine, tracks *trackcount.Filler) *Handler {
+	return &Handler{store: st, authMgr: am, hub: hub, engine: eng, tracks: tracks}
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -304,10 +307,17 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 	case "stop_all":
 		h.engine.StopAll()
 		writeJSON(w, http.StatusOK, map[string]any{"stopped": true})
-	case "play_pause", "next":
-		sent := 0
+	case "play", "pause", "play_pause", "next":
+		sent, skipped := 0, 0
 		pollSec := h.store.GetSettings().DefaultPollSec
+		explicit := req.Action == "play" || req.Action == "pause"
 		for _, id := range h.hub.OnlineDeviceIDs() {
+			// Apps before v4.2 can only toggle: "pause all" would start
+			// the music on a phone that was paused, so they are left out.
+			if dev, ok := h.store.GetDevice(id); explicit && (!ok || !dev.SupportsPlayback) {
+				skipped++
+				continue
+			}
 			err := h.hub.SendCommand(id, models.CommandPayload{
 				TaskID:      fmt.Sprintf("batch_%d", time.Now().UnixMilli()),
 				Action:      models.ActionType(req.Action),
@@ -317,7 +327,7 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 				sent++
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"sent": sent})
+		writeJSON(w, http.StatusOK, map[string]any{"sent": sent, "skipped": skipped})
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported batch action"})
 	}
@@ -401,12 +411,23 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated := h.store.SetCatalog(items, mode != "append")
+	h.writeImportResult(w, items, skipped, mode != "append")
+}
+
+// writeImportResult adds parsed albums to the list, skipping those already
+// in it, and answers with the counts: imported (added), duplicates
+// (already listed, or repeated in the batch), skipped (not a valid album).
+func (h *Handler) writeImportResult(w http.ResponseWriter, items []models.MediaItem, skipped int, replace bool) {
+	updated, added, duplicates := h.store.ImportCatalog(items, replace)
+	if added > 0 {
+		h.tracks.Kick()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"imported": len(items),
-		"skipped":  skipped,
-		"total":    len(updated),
-		"items":    updated,
+		"imported":   added,
+		"duplicates": duplicates,
+		"skipped":    skipped,
+		"total":      len(updated),
+		"items":      updated,
 	})
 }
 
@@ -438,13 +459,64 @@ func (h *Handler) SyncCatalogURL(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, noItemsError(skipped))
 		return
 	}
-	updated := h.store.SetCatalog(items, req.Mode != "append")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"imported": len(items),
-		"skipped":  skipped,
-		"total":    len(updated),
-		"items":    updated,
+	h.writeImportResult(w, items, skipped, req.Mode != "append")
+}
+
+// UpdateCatalogItem saves the playback rule and track total edited on the
+// dashboard for one album. With apply_all the rule (not the track total,
+// which belongs to each album) is given to every album in the list. Workers
+// pick the change up the next time they open an album.
+func (h *Handler) UpdateCatalogItem(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Rule        models.PlaybackRule `json:"rule"`
+		TotalTracks *int                `json:"total_tracks"`
+		ApplyAll    bool                `json:"apply_all"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Dữ liệu không hợp lệ"})
+		return
+	}
+	if err := models.ValidateRule(req.Rule); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if req.TotalTracks != nil && (*req.TotalTracks < 0 || *req.TotalTracks > models.MaxTotalTracks) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("Tổng số bài của album: từ 0 (chưa biết) đến %d", models.MaxTotalTracks),
+		})
+		return
+	}
+	if !h.store.HasCatalogItem(id) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy album này (có thể vừa bị xoá hoặc danh sách đã được nhập lại)"})
+		return
+	}
+
+	rule := req.Rule
+	// The edit form sets a range; the v3 single count must not replace it.
+	rule.TracksPerAlbum = rule.MaxTracks
+	rule.Normalize("")
+
+	count := 1
+	if req.ApplyAll {
+		count = h.store.SetAllRules(rule)
+	}
+	item, ok := h.store.UpdateCatalogItem(id, func(it *models.MediaItem) {
+		r := rule
+		v := *rule.FullListenProb
+		r.FullListenProb = &v
+		it.Rule = r
+		if req.TotalTracks != nil {
+			it.TotalTracks = *req.TotalTracks
+		}
 	})
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy album này (có thể vừa bị xoá hoặc danh sách đã được nhập lại)"})
+		return
+	}
+	// A total cleared back to 0 on an Apple Music album is looked up again.
+	h.tracks.Kick()
+	writeJSON(w, http.StatusOK, map[string]any{"updated": count, "item": item})
 }
 
 func (h *Handler) DeleteCatalogItem(w http.ResponseWriter, r *http.Request) {

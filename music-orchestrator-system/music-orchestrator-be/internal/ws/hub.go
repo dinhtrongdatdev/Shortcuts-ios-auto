@@ -88,9 +88,11 @@ func (h *Hub) noteTakeoverLocked(deviceID string, now time.Time) (shared, logIt 
 }
 
 // clientMessage is what the iOS app sends up the socket. App v3 sent bare
-// TelemetryLog objects (no "type"); app v4 adds "heartbeat" and "ack".
+// TelemetryLog objects (no "type"); app v4 adds "heartbeat" and "ack", and
+// v4.2 "playback" with State "playing" or "paused".
 type clientMessage struct {
-	Type string `json:"type"`
+	Type  string `json:"type"`
+	State string `json:"state"`
 	models.TelemetryLog
 }
 
@@ -139,10 +141,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	deviceName := r.URL.Query().Get("name")
 	osVer := r.URL.Query().Get("os")
 	appVer := r.URL.Query().Get("app_ver")
-	supportsAck := false
+	supportsAck, supportsPlayback := false, false
 	for _, c := range strings.Split(r.URL.Query().Get("caps"), ",") {
-		if strings.TrimSpace(c) == "ack" {
+		switch strings.TrimSpace(c) {
+		case "ack":
 			supportsAck = true
+		case "playback":
+			supportsPlayback = true
 		}
 	}
 
@@ -153,7 +158,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.store.UpsertDevice(deviceID, deviceName, osVer, r.RemoteAddr)
-	h.store.SetDeviceClient(deviceID, appVer, supportsAck)
+	h.store.SetDeviceClient(deviceID, appVer, supportsAck, supportsPlayback)
 	client := &Client{
 		hub:      h,
 		deviceID: deviceID,
@@ -221,6 +226,13 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) SendCommand(deviceID string, cmd models.CommandPayload) error {
 	if cmd.Timestamp == 0 {
 		cmd.Timestamp = time.Now().UnixMilli()
+	}
+	// Apps before v4.2 cannot tell whether music is playing and pass any
+	// unknown word to Shortcuts, which ignores it: send them the toggle.
+	if cmd.Action == models.ActionPlay || cmd.Action == models.ActionPause {
+		if dev, ok := h.store.GetDevice(deviceID); !ok || !dev.SupportsPlayback {
+			cmd.Action = models.ActionPlayPause
+		}
 	}
 	raw, err := json.Marshal(cmd)
 	if err != nil {
@@ -313,6 +325,9 @@ func (c *Client) handleMessage(raw []byte) {
 		// 1000-line log within minutes with 200 phones and pushed warnings
 		// and alerts out of it.
 		c.hub.store.RecordAck(c.deviceID, msg.Action, now)
+		return
+	case "playback":
+		c.hub.store.SetPlaybackState(c.deviceID, msg.State, now)
 		return
 	}
 	if msg.Action == "" {

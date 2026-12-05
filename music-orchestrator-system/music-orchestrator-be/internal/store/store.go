@@ -155,6 +155,7 @@ func (s *Store) load(cfg *config.Config) error {
 		d.Online = false
 		d.WorkerRunning = false
 		d.CurrentState = "Idle"
+		d.PlaybackState = ""
 	}
 	// Fill v4 rule fields (track range, switch delay, full listen) for
 	// albums imported by older versions.
@@ -322,12 +323,32 @@ func (s *Store) UpdateDeviceProgress(id string, updater func(d *models.Device)) 
 }
 
 // SetDeviceClient records what the connected iOS app reports about itself.
-func (s *Store) SetDeviceClient(id, version string, supportsAck bool) {
+// The playback state starts unknown until this connection reports it.
+func (s *Store) SetDeviceClient(id, version string, supportsAck, supportsPlayback bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if dev, ok := s.data.Devices[id]; ok {
 		dev.ClientVersion = version
 		dev.SupportsAck = supportsAck
+		dev.SupportsPlayback = supportsPlayback
+		dev.PlaybackState = ""
+		dev.PlaybackStateAt = time.Time{}
+		s.markDirtyLocked()
+	}
+}
+
+// SetPlaybackState records whether music is playing on the iPhone, as its
+// app reports it. Anything but "playing" or "paused" is ignored.
+func (s *Store) SetPlaybackState(id, state string, at time.Time) {
+	if state != models.PlaybackPlaying && state != models.PlaybackPaused {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dev, ok := s.data.Devices[id]; ok {
+		dev.PlaybackState = state
+		dev.PlaybackStateAt = at
+		dev.LastSeen = at
 		s.markDirtyLocked()
 	}
 }
@@ -393,6 +414,55 @@ func (s *Store) ListDevices() []*models.Device {
 func (s *Store) SetCatalog(items []models.MediaItem, replace bool) []models.MediaItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.setCatalogLocked(items, replace)
+	return s.GetCatalogLocked()
+}
+
+// ImportCatalog is SetCatalog for an import from the dashboard: an album
+// whose link is already in the list (models.AlbumKey), or earlier in the
+// same batch, is skipped instead of added again. On replace only repeats
+// within the batch count, since the old list goes away. It returns the new
+// list, how many albums were added and how many were skipped as repeats.
+// An append with nothing new leaves the list as it was.
+func (s *Store) ImportCatalog(items []models.MediaItem, replace bool) (catalog []models.MediaItem, added, duplicates int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool, len(s.data.Catalog)+len(items))
+	if !replace {
+		for _, it := range s.data.Catalog {
+			seen[models.AlbumKey(it.AlbumURL)] = true
+		}
+	}
+	fresh := make([]models.MediaItem, 0, len(items))
+	for _, it := range items {
+		key := models.AlbumKey(it.AlbumURL)
+		if seen[key] {
+			duplicates++
+			continue
+		}
+		seen[key] = true
+		fresh = append(fresh, it)
+	}
+	if len(fresh) > 0 {
+		s.setCatalogLocked(fresh, replace)
+	}
+	return s.GetCatalogLocked(), len(fresh), duplicates
+}
+
+func (s *Store) setCatalogLocked(items []models.MediaItem, replace bool) {
+	// An album imported again keeps the track total already known for its
+	// link (looked up from Apple or typed on the dashboard).
+	knownTotal := make(map[string]int, len(s.data.Catalog))
+	for _, it := range s.data.Catalog {
+		if it.TotalTracks > 0 {
+			knownTotal[it.AlbumURL] = it.TotalTracks
+		}
+	}
+	for i := range items {
+		if items[i].TotalTracks <= 0 {
+			items[i].TotalTracks = knownTotal[items[i].AlbumURL]
+		}
+	}
 	if replace {
 		// The album each device is on (or about to open), by link, so the
 		// new placement does not hand it the same album again.
@@ -423,7 +493,6 @@ func (s *Store) SetCatalog(items []models.MediaItem, replace bool) []models.Medi
 		s.data.Catalog = append(s.data.Catalog, items...)
 	}
 	_ = s.saveLocked()
-	return s.GetCatalogLocked()
 }
 
 // DeleteCatalogItem removes one album and shifts device pointers so each
@@ -453,6 +522,72 @@ func (s *Store) DeleteCatalogItem(id string) []models.MediaItem {
 	}
 	_ = s.saveLocked()
 	return s.GetCatalogLocked()
+}
+
+// UpdateCatalogItem changes one album in place and saves. Workers read an
+// album's rule when they open it, so the change applies from its next play.
+func (s *Store) UpdateCatalogItem(id string, update func(it *models.MediaItem)) (models.MediaItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Catalog {
+		if s.data.Catalog[i].ID == id {
+			update(&s.data.Catalog[i])
+			_ = s.saveLocked()
+			return s.data.Catalog[i], true
+		}
+	}
+	return models.MediaItem{}, false
+}
+
+// SetAllRules gives every album the same playback rule and saves. Each
+// album keeps its own title, link and track total.
+func (s *Store) SetAllRules(rule models.PlaybackRule) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Catalog {
+		r := rule
+		if rule.FullListenProb != nil {
+			v := *rule.FullListenProb
+			r.FullListenProb = &v
+		}
+		s.data.Catalog[i].Rule = r
+	}
+	_ = s.saveLocked()
+	return len(s.data.Catalog)
+}
+
+// CatalogMissingTotals lists the albums of platform p whose track total is
+// not known yet.
+func (s *Store) CatalogMissingTotals(p models.Platform) []models.MediaItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []models.MediaItem
+	for _, it := range s.data.Catalog {
+		if it.Platform == p && it.TotalTracks <= 0 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// FillTotalTracks records looked-up track totals by album ID. An album that
+// got a total meanwhile (typed on the dashboard) keeps it. It returns how
+// many albums were filled.
+func (s *Store) FillTotalTracks(totals map[string]int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	filled := 0
+	for i := range s.data.Catalog {
+		it := &s.data.Catalog[i]
+		if n := totals[it.ID]; n > 0 && it.TotalTracks <= 0 {
+			it.TotalTracks = min(n, models.MaxTotalTracks)
+			filled++
+		}
+	}
+	if filled > 0 {
+		_ = s.saveLocked()
+	}
+	return filled
 }
 
 // indexOfLocked finds an album in the current list by ID, or else by link.

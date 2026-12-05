@@ -3,8 +3,10 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.1"
-    static let capabilities = "ack,heartbeat"
+    static let appVersion = "4.2"
+    /// "playback": this app reports whether music is playing and turns the
+    /// server's "play"/"pause" into a toggle only when needed.
+    static let capabilities = "ack,heartbeat,playback"
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
@@ -33,6 +35,8 @@ final class WebSocketManager: ObservableObject {
     /// ACKs and telemetry produced while offline, sent after reconnecting.
     private var outbox: [String] = []
     private let outboxLimit = 50
+    /// Last playback state reported, sent again after every (re)connect.
+    private var lastPlayback: Bool?
 
     init(commandQueue: CommandQueue) {
         self.commandQueue = commandQueue
@@ -100,6 +104,20 @@ final class WebSocketManager: ObservableObject {
             self.lastHeartbeatAt = Date()
             self.sendNow(["type": "heartbeat"], keepIfOffline: false)
         }
+    }
+
+    /// Tells the backend whether music is playing on this iPhone. The state
+    /// is sent again after each reconnect, since the backend forgets it
+    /// when the socket drops.
+    func sendPlayback(_ playing: Bool) {
+        queue.async {
+            self.lastPlayback = playing
+            self.sendNow(Self.playbackMessage(playing), keepIfOffline: false)
+        }
+    }
+
+    private static func playbackMessage(_ playing: Bool) -> [String: String] {
+        ["type": "playback", "state": playing ? "playing" : "paused"]
     }
 
     private func send(_ object: [String: String], keepIfOffline: Bool) {
@@ -180,6 +198,9 @@ final class WebSocketManager: ObservableObject {
                 self.lastHeartbeatAt = .distantPast
                 self.publish(connected: true, error: nil)
                 self.flushOutbox()
+                if let playing = self.lastPlayback {
+                    self.sendNow(Self.playbackMessage(playing), keepIfOffline: false)
+                }
             }
         }
         receiveLoop(task: task, generation: myGeneration)

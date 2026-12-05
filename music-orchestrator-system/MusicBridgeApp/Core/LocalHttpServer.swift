@@ -10,8 +10,15 @@ final class LocalHttpServer: ObservableObject {
 
     /// Called on every /next-action poll from the active runner (any thread).
     var onPoll: (() -> Void)?
-    /// Called when a real command (not "wait") is handed to Shortcuts (any thread).
+    /// Called when a real command (not "wait") is handed to Shortcuts, or
+    /// found to need nothing from it (any thread). It sends the ACK.
     var onDispatch: ((ActionPayload) -> Void)?
+    /// Whether music is playing on the iPhone (PlaybackMonitor), nil while
+    /// unknown (any thread).
+    var playbackState: (() -> Bool?)?
+    /// Called when Shortcuts is handed a Play/Pause toggle, with the state
+    /// the music should end up in (any thread).
+    var onToggle: ((Bool) -> Void)?
 
     private let commandQueue: CommandQueue
     private let port: NWEndpoint.Port
@@ -277,10 +284,18 @@ final class LocalHttpServer: ObservableObject {
             return
         }
         if let command = commandQueue.dequeueIfAvailable() {
-            respond(Self.textLine(for: command), contentType: "text/plain", on: connection) { [weak self] delivered in
+            guard let line = shortcutLine(for: command) else {
+                // Nothing for Shortcuts to do (e.g. "pause" while already
+                // paused): report it done and keep holding for the next one.
+                dispatch(command)
+                holdForCommand(rid: rid, until: deadline, held: held, on: connection)
+                return
+            }
+            respond(line, contentType: "text/plain", on: connection) { [weak self] delivered in
                 guard let self = self else { return }
                 if delivered {
                     // ACK only once Shortcuts has the command.
+                    self.noteToggle(command, line: line)
                     self.dispatch(command)
                 } else {
                     self.commandQueue.putBack(command)
@@ -297,11 +312,42 @@ final class LocalHttpServer: ObservableObject {
         }
     }
 
-    private static func textLine(for command: ActionPayload) -> String {
-        if command.action == "open_url" {
+    /// The line to hand Shortcuts for a command, or nil when it has nothing
+    /// to do. "play" and "pause" press the Play/Pause toggle only when the
+    /// music is in the other state (or the state is unknown). "stop" only
+    /// clears the queue, which CommandQueue already did.
+    private func shortcutLine(for command: ActionPayload) -> String? {
+        switch command.action {
+        case "open_url":
             return command.url ?? "wait"
+        case "play", "pause":
+            let wantPlaying = command.action == "play"
+            if let playing = playbackState?(), playing == wantPlaying {
+                return nil
+            }
+            return "play_pause"
+        case "stop":
+            return nil
+        default:
+            return command.action
         }
-        return command.action
+    }
+
+    /// Tells the playback monitor which state a toggle handed to Shortcuts
+    /// is about to bring, so a command right after it is not matched against
+    /// the old state.
+    private func noteToggle(_ command: ActionPayload, line: String) {
+        guard line == "play_pause" else { return }
+        switch command.action {
+        case "play":
+            onToggle?(true)
+        case "pause":
+            onToggle?(false)
+        default:
+            if let playing = playbackState?() {
+                onToggle?(!playing)
+            }
+        }
     }
 
     private func runnerID(in target: String) -> String? {
@@ -329,11 +375,17 @@ final class LocalHttpServer: ObservableObject {
             return encode(ActionPayload.exitDuplicateRunner())
         }
         notePoll()
-        let nextCmd = commandQueue.dequeueOrWait()
-        if nextCmd.action != "wait" {
-            dispatch(nextCmd)
+        while let cmd = commandQueue.dequeueIfAvailable() {
+            guard let line = shortcutLine(for: cmd) else {
+                dispatch(cmd)
+                continue
+            }
+            noteToggle(cmd, line: line)
+            dispatch(cmd)
+            // The JSON shortcut knows play_pause, not play or pause.
+            return encode(line == "play_pause" ? cmd.withAction("play_pause") : cmd)
         }
-        return encode(nextCmd)
+        return encode(ActionPayload.waitDefault(pollSec: commandQueue.pollSec))
     }
 
     private func isActiveRunner(_ rid: String) -> Bool {

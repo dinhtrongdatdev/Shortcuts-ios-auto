@@ -83,6 +83,18 @@
     .range { display: flex; gap: 6px; align-items: center; color: var(--muted); }
     .range input { width: 100%; min-width: 0; }
     .field select { width: 100%; }
+    .btn.warning { background: var(--warning); }
+    .range select { width: auto; padding: 9px 6px; }
+    dialog.modal {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-radius: 12px; padding: 0; width: min(720px, 94vw); max-height: 92vh;
+    }
+    dialog.modal::backdrop { background: rgba(2,6,23,0.7); }
+    dialog.modal form { padding: 20px; }
+    dialog.modal h2 { margin: 0 0 4px; font-size: 1.08rem; }
+    .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 16px; }
+    @media (max-width: 620px) { .modal-grid { grid-template-columns: 1fr; } }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -123,7 +135,8 @@
           <div class="actions">
             <button class="btn success sm" onclick="batchAction('start_all')">Start All Online</button>
             <button class="btn danger sm" onclick="batchAction('stop_all')">Stop All</button>
-            <button class="btn secondary sm" onclick="batchAction('play_pause')">Batch Play/Pause</button>
+            <button class="btn secondary sm" onclick="batchAction('pause')" title="Chỉ máy đang phát mới bị dừng. App iOS cũ không biết trạng thái nên được bỏ qua.">⏸ Pause tất cả</button>
+            <button class="btn secondary sm" onclick="batchAction('play')" title="Chỉ máy đang dừng mới được bật. App iOS cũ không biết trạng thái nên được bỏ qua.">▶ Play tất cả</button>
             <button class="btn secondary sm" onclick="batchAction('next')">Batch Next</button>
           </div>
         </div>
@@ -158,7 +171,13 @@
           </div>
           <div class="field">
             <label>Số bài mỗi album</label>
-            <div class="range"><input id="pMinTracks" type="number" min="1" value="4" /> – <input id="pMaxTracks" type="number" min="1" value="6" /></div>
+            <div class="range">
+              <input id="pMinTracks" type="number" min="1" value="4" /> – <input id="pMaxTracks" type="number" min="1" value="6" />
+              <select id="pTracksUnit" title="bài = số bài cố định; % = phần trăm tổng số bài của album">
+                <option value="count">bài</option>
+                <option value="pct">%</option>
+              </select>
+            </div>
           </div>
           <div class="field">
             <label>Nghỉ chuyển album (giây)</label>
@@ -169,7 +188,8 @@
             <div class="range"><input id="pFullProb" type="number" min="0" max="100" value="15" /> %</div>
           </div>
         </div>
-        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong>. Preset được nhớ trên trình duyệt này.</div>
+        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong>. Preset được nhớ trên trình duyệt này. Album đã có trong hàng đợi: bấm <strong>Sửa</strong> ở bảng bên dưới.</div>
+        <div class="hint"><strong>Số bài theo %</strong> tính trên tổng số bài của từng album, ví dụ <code>100</code>–<code>100</code> % là phát hết album, <code>50</code>–<code>80</code> % là phát ngẫu nhiên 50–80% số bài. Album Apple Music được server tự lấy tổng số bài từ Apple. Nền tảng khác thì nhập tổng ở nút Sửa; khi chưa biết tổng, album phát 4–6 bài.</div>
       </div>
 
       <div class="form-grid">
@@ -177,13 +197,11 @@
           <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
           <div class="actions" style="margin-bottom:10px;">
             <select id="importFormat">
-              <option value="txt">TXT (mỗi dòng 1 link)</option>
-              <option value="xml">XML</option>
-              <option value="json">JSON</option>
+              <option value="txt" selected>TXT (mỗi dòng 1 link)</option>
             </select>
             <select id="importMode">
+              <option value="append" selected>Nối thêm vào cuối</option>
               <option value="replace">Ghi đè danh sách cũ</option>
-              <option value="append">Nối thêm vào cuối</option>
             </select>
             <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
           </div>
@@ -195,7 +213,7 @@ https://music.youtube.com/playlist?list=PL...
 
 Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện tự động từ link. Dòng không phải link hợp lệ sẽ bị bỏ qua."></textarea>
           <div class="hint">
-            Mỗi dòng 1 link, thông số lấy theo Preset phía trên.
+            Mỗi dòng 1 link, thông số lấy theo Preset phía trên. Link đã có trong hàng đợi (hoặc lặp lại trong ô này) được bỏ qua, không thêm lần nữa.
           </div>
         </div>
 
@@ -366,6 +384,65 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
       </div>
     </div>
   </div>
+
+  <dialog id="ruleDialog" class="modal">
+    <form id="ruleForm" method="dialog">
+      <h2>Sửa quy tắc phát</h2>
+      <div id="ruleAlbumTitle" class="hint" style="margin-top:0; word-break:break-all;"></div>
+      <div class="modal-grid">
+        <div class="field">
+          <label>Thời gian nghe ngắn (giây)</label>
+          <div class="range"><input id="eMinListen" type="number" min="1" required /> – <input id="eMaxListen" type="number" min="1" required /></div>
+        </div>
+        <div class="field">
+          <label>Số bài mỗi album</label>
+          <div class="range">
+            <input id="eMinTracks" type="number" min="1" required /> – <input id="eMaxTracks" type="number" min="1" required />
+            <select id="eTracksUnit">
+              <option value="count">bài</option>
+              <option value="pct">% tổng số bài</option>
+            </select>
+          </div>
+          <div id="eTracksPreview" class="hint" style="margin-top:4px;"></div>
+        </div>
+        <div class="field">
+          <label>Tổng số bài của album (0 = chưa biết)</label>
+          <input id="eTotalTracks" type="number" min="0" max="1000" required />
+          <div id="eTotalHint" class="hint" style="margin-top:4px;"></div>
+        </div>
+        <div class="field">
+          <label>Nghỉ chuyển album (giây)</label>
+          <div class="range"><input id="eMinSwitch" type="number" min="1" required /> – <input id="eMaxSwitch" type="number" min="1" required /></div>
+        </div>
+        <div class="field">
+          <label>Xác suất nghe trọn (%)</label>
+          <input id="eFullProb" type="number" min="0" max="100" required />
+        </div>
+        <div class="field">
+          <label>Thời gian nghe trọn (giây)</label>
+          <div class="range"><input id="eMinFull" type="number" min="1" required /> – <input id="eMaxFull" type="number" min="1" required /></div>
+        </div>
+        <div class="field">
+          <label>Xác suất tạm dừng giữa bài (%)</label>
+          <input id="ePauseProb" type="number" min="0" max="100" required />
+        </div>
+        <div class="field">
+          <label>Thời gian tạm dừng (giây)</label>
+          <div class="range"><input id="eMinPause" type="number" min="1" required /> – <input id="eMaxPause" type="number" min="1" required /></div>
+        </div>
+      </div>
+      <label class="check" style="margin:6px 0 4px;">
+        <input id="eApplyAll" type="checkbox" />
+        <span id="eApplyAllLabel">Áp dụng quy tắc này cho tất cả album<br>
+          <small style="color:var(--muted)">Tổng số bài vẫn giữ riêng cho từng album.</small></span>
+      </label>
+      <div class="hint">Máy đang phát album này dùng quy tắc mới từ lần mở album kế tiếp.</div>
+      <div class="modal-actions">
+        <button class="btn secondary" type="button" onclick="closeRuleDialog()">Huỷ</button>
+        <button class="btn success" type="submit">Lưu</button>
+      </div>
+    </form>
+  </dialog>
 
   <div id="toast" class="toast"></div>
   <script src="/admin/app.js"></script>

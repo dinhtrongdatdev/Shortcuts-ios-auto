@@ -247,7 +247,8 @@ func parseRange(s string) (lo, hi int, single, ok bool) {
 // path. In the long form only platform and album_url are required (an empty
 // platform is also detected from the link). tracks and switch_delay take
 // "N" or "MIN-MAX"; a single tracks number N means N-1..N+1 (write "N-N"
-// for exactly N). full_prob is 0..1. Columns after full_prob (the old
+// for exactly N), and tracks ending in "%" ("100%", "80-100%") is a share
+// of the album's tracks. full_prob is 0..1. Columns after full_prob (the old
 // Voice Control "assistive" column) are ignored.
 //
 // Entries are returned without defaults; ParseCatalogWithPreset finishes
@@ -291,7 +292,12 @@ func parseTXT(raw []byte) ([]models.MediaItem, int, error) {
 		}
 		item.Rule.MinListenSec, _ = strconv.Atoi(col(3))
 		item.Rule.MaxListenSec, _ = strconv.Atoi(col(4))
-		if lo, hi, single, ok := parseRange(col(5)); ok {
+		if tracks, isPct := strings.CutSuffix(col(5), "%"); isPct {
+			// "100%" or "80-100%": a share of the album's tracks.
+			if lo, hi, _, ok := parseRange(tracks); ok {
+				item.Rule.TracksPctMin, item.Rule.TracksPctMax = lo, hi
+			}
+		} else if lo, hi, single, ok := parseRange(col(5)); ok {
 			if single {
 				item.Rule.TracksPerAlbum = lo
 			} else {
