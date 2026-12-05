@@ -1,4 +1,5 @@
 let cachedTelemetry = [];
+let cachedDevices = [];
 let defaultPollSec = 6;
 
 // Same rule as the server: no poll for this long means Shortcuts stopped.
@@ -65,6 +66,11 @@ async function loadDevices() {
   const res = await apiFetch("/api/v1/admin/devices");
   if (!res.ok) return;
   const devices = await res.json();
+  // The server sends phones in no set order: sort by the shown name
+  // ("Máy 2" before "Máy 10") so rows stay put between refreshes.
+  devices.sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b), "vi", { numeric: true, sensitivity: "base" })
+    || a.id.localeCompare(b.id));
+  cachedDevices = devices;
 
   document.getElementById("statTotalDev").innerText = devices.length;
   document.getElementById("statOnlineDev").innerText = devices.filter(d => d.online).length;
@@ -79,8 +85,12 @@ async function loadDevices() {
   tbody.innerHTML = devices.map(d => `
     <tr>
       <td>
-        <strong>${escapeHtml(d.name || d.id)}</strong><br>
-        <small style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
+        <div class="dev-name">
+          <strong>${escapeHtml(deviceLabel(d) || d.id)}</strong>
+          <button class="icon-btn" data-id="${escapeHtml(d.id)}" onclick="openRenameDialog(this.dataset.id)" title="Đổi tên hiển thị">✏️</button>
+        </div>
+        <small class="sub" style="color:var(--muted)">📱 Tên iPhone: <span style="color:var(--text)">${d.name ? escapeHtml(d.name) : "chưa báo tên"}</span></small>
+        <small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
       </td>
       <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${playbackHtml(d)}${offlineForHtml(d)}${duplicateIdHtml(d)}</td>
       <td>
@@ -101,6 +111,57 @@ async function loadDevices() {
     </tr>
   `).join("");
 }
+
+// The name shown for a phone: the one typed on the dashboard, else the
+// iPhone's own name. Same rule as Device.Label on the server.
+function deviceLabel(d) {
+  return (d.display_name || (d.name || "").trim());
+}
+
+// --- Rename a phone (display name on the dashboard only) ---
+
+let renamingDeviceId = null;
+
+function openRenameDialog(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  if (!d) return showToast("Thiết bị này không còn trong danh sách");
+  renamingDeviceId = id;
+  document.getElementById("renameIphoneName").innerText = d.name || "chưa báo tên";
+  document.getElementById("renameDeviceId").innerText = d.id;
+  const input = document.getElementById("renameInput");
+  input.value = d.display_name || "";
+  input.placeholder = d.name || "VD: Máy 01";
+  document.getElementById("renameDialog").showModal();
+  input.focus();
+  input.select();
+}
+
+function closeRenameDialog() {
+  document.getElementById("renameDialog").close();
+  renamingDeviceId = null;
+}
+
+// Drops the typed name and saves: the phone shows its iPhone name again.
+function useIphoneName() {
+  document.getElementById("renameInput").value = "";
+  document.getElementById("renameForm").requestSubmit();
+}
+
+document.getElementById("renameForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = renamingDeviceId;
+  const displayName = document.getElementById("renameInput").value.trim();
+  const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify({ display_name: displayName })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được tên"));
+  closeRenameDialog();
+  showToast(data.display_name ? `Đã đổi tên hiển thị thành "${data.display_name}"` : "Đã bỏ tên hiển thị: dùng lại tên iPhone");
+  await loadDevices();
+  renderTelemetry();
+});
 
 // Whether music is playing on the iPhone, as the app (v4.2+) reports it.
 // Only meaningful while the phone is connected.
@@ -434,8 +495,8 @@ async function deviceWorker(id, action) {
   const res = await apiFetch(`/api/v1/admin/devices/${id}/${action}`, { method: "POST" });
   const data = await res.json();
   if (!res.ok) showToast("Lỗi: " + data.error);
-  else if (action === "stop") showToast(`Đã dừng ${id}: máy giữ trạng thái dừng tới khi bấm Start Auto`);
-  else showToast(`Đã gửi lệnh ${action.toUpperCase()} tới ${id}`);
+  else if (action === "stop") showToast(`Đã dừng ${deviceNameOf(id)}: máy giữ trạng thái dừng tới khi bấm Start Auto`);
+  else showToast(`Đã gửi lệnh ${action.toUpperCase()} tới ${deviceNameOf(id)}`);
   loadDevices();
   refreshDevicesSoon();
   loadTelemetry();
@@ -446,9 +507,16 @@ async function sendDeviceCmd(id, action) {
     method: "POST",
     body: JSON.stringify({ action })
   });
-  if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${id}`);
+  if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${deviceNameOf(id)}`);
   else showToast("Lỗi: " + ((await res.json()).error || "Không gửi được lệnh"));
   refreshDevicesSoon();
+}
+
+// "Máy 01 (ID abc…)" for toasts and confirms; the ID alone when unnamed.
+function deviceNameOf(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  const label = d ? deviceLabel(d) : "";
+  return label ? `${label} (${id})` : id;
 }
 
 // The iPhone reports the new playback state a moment after Shortcuts runs
@@ -459,7 +527,7 @@ function refreshDevicesSoon() {
 }
 
 async function deleteDevice(id) {
-  if (!confirm(`Xóa thiết bị ${id} khỏi danh sách?`)) return;
+  if (!confirm(`Xóa thiết bị ${deviceNameOf(id)} khỏi danh sách? Tên hiển thị đã đặt cũng bị xoá.`)) return;
   await apiFetch(`/api/v1/admin/devices/${id}`, { method: "DELETE" });
   loadDevices();
 }
@@ -493,6 +561,15 @@ async function loadTelemetry() {
   renderTelemetry();
 }
 
+// A log line's phone: its shown name with the ID under it, or the ID alone
+// (server lines, and phones deleted since).
+function logDeviceHtml(id, names) {
+  if (!id) return `<span style="color:var(--muted)">-</span>`;
+  const label = names.get(id);
+  if (!label) return `<strong>${escapeHtml(id)}</strong>`;
+  return `<strong>${escapeHtml(label)}</strong><small class="sub" style="color:var(--muted)">${escapeHtml(id)}</small>`;
+}
+
 const LOG_PAGE_SIZE = 20;
 let logPage = 1;
 
@@ -503,8 +580,10 @@ function setLogPage(p) {
 
 function renderTelemetry() {
   const kw = (document.getElementById("logFilterInput").value || "").toLowerCase();
+  const names = new Map(cachedDevices.map(d => [d.id, deviceLabel(d)]));
   const filtered = cachedTelemetry.filter(l =>
     (l.device_id || "").toLowerCase().includes(kw) ||
+    (names.get(l.device_id) || "").toLowerCase().includes(kw) ||
     (l.platform || "").toLowerCase().includes(kw) ||
     (l.message || "").toLowerCase().includes(kw)
   );
@@ -516,7 +595,7 @@ function renderTelemetry() {
   document.getElementById("telemetryTableBody").innerHTML = rows.length ? rows.map(l => `
     <tr>
       <td><small>${new Date(l.created_at).toLocaleString()}</small></td>
-      <td><strong>${escapeHtml(l.device_id)}</strong></td>
+      <td>${logDeviceHtml(l.device_id, names)}</td>
       <td>${escapeHtml(l.platform || "-")}</td>
       <td>${escapeHtml(l.action)}</td>
       <td>${escapeHtml(l.message)}</td>

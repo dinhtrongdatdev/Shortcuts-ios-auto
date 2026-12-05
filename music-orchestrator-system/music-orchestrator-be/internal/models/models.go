@@ -1,6 +1,11 @@
 package models
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+)
 
 type Platform string
 
@@ -226,8 +231,12 @@ type CommandPayload struct {
 }
 
 type Device struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
+	ID string `json:"id"`
+	// Name is the iPhone's own name, as its app reports it on each connect.
+	Name string `json:"name"`
+	// DisplayName is the name typed on the dashboard; "" shows Name. The
+	// app never changes it.
+	DisplayName      string    `json:"display_name,omitempty"`
 	OSVersion        string    `json:"os_version"`
 	RemoteIP         string    `json:"remote_ip"`
 	Online           bool      `json:"online"`
@@ -268,6 +277,31 @@ type Device struct {
 	// A pause (or Play/Pause toggle that paused) pressed on the dashboard;
 	// zero after Play. The engine does not reopen an album the user paused.
 	ManualPauseAt time.Time `json:"manual_pause_at"`
+}
+
+// MaxDisplayNameLen bounds, in characters, the name typed for a phone.
+const MaxDisplayNameLen = 60
+
+// CleanDisplayName tidies a name typed for a phone: control characters
+// (a pasted tab or line break) become spaces, runs of spaces become one and
+// the ends are trimmed. "" means "show the iPhone's own name".
+func CleanDisplayName(s string) (string, error) {
+	s = strings.Join(strings.FieldsFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}), " ")
+	if n := len([]rune(s)); n > MaxDisplayNameLen {
+		return "", fmt.Errorf("Tên hiển thị dài %d ký tự, tối đa %d", n, MaxDisplayNameLen)
+	}
+	return s, nil
+}
+
+// Label is the name to show for the phone: the one typed on the dashboard,
+// else the iPhone's own name, else "".
+func (d *Device) Label() string {
+	if d.DisplayName != "" {
+		return d.DisplayName
+	}
+	return strings.TrimSpace(d.Name)
 }
 
 type TelemetryLog struct {

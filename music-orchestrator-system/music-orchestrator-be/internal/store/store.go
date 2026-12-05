@@ -360,6 +360,21 @@ func (s *Store) SetPlaybackState(id, state string, at time.Time) {
 	}
 }
 
+// SetDeviceDisplayName saves the name typed for a phone on the dashboard
+// ("" goes back to the iPhone's own name) and returns the updated phone.
+// The name is saved at once: it is an admin edit, not frequent progress.
+func (s *Store) SetDeviceDisplayName(id, name string) (models.Device, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.Device{}, false
+	}
+	dev.DisplayName = name
+	_ = s.saveLocked()
+	return *dev, true
+}
+
 // SetManualPause records a pause pressed on the dashboard; a zero time
 // (Play pressed) clears it. Unlike UpdateDeviceProgress it leaves LastSeen
 // alone: the phone did nothing.

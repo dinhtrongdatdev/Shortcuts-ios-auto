@@ -250,6 +250,30 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.store.ListDevices())
 }
 
+// UpdateDevice saves the name typed for a phone on the dashboard. An empty
+// display_name goes back to the iPhone's own name, which the app keeps
+// reporting in "name".
+func (h *Handler) UpdateDevice(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		DisplayName *string `json:"display_name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DisplayName == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Thiếu display_name"})
+		return
+	}
+	name, err := models.CleanDisplayName(*req.DisplayName)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	dev, ok := h.store.SetDeviceDisplayName(r.PathValue("id"), name)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy thiết bị này (có thể vừa bị xoá)"})
+		return
+	}
+	writeJSON(w, http.StatusOK, dev)
+}
+
 func (h *Handler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	h.engine.StopDeviceWorker(id)
@@ -572,10 +596,16 @@ func (h *Handler) ListTelemetry(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ExportTelemetryCSV(w http.ResponseWriter, r *http.Request) {
 	logs := h.store.ListTelemetry(0)
+	names := map[string]string{}
+	for _, d := range h.store.ListDevices() {
+		names[d.ID] = d.Label()
+	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=telemetry_export.csv")
 	writer := csv.NewWriter(w)
-	_ = writer.Write([]string{"ID", "Time", "DeviceID", "Platform", "Action", "Status", "Message"})
+	// DeviceName (the name shown on the dashboard) comes last so the columns
+	// of older exports keep their places.
+	_ = writer.Write([]string{"ID", "Time", "DeviceID", "Platform", "Action", "Status", "Message", "DeviceName"})
 	for _, l := range logs {
 		_ = writer.Write([]string{
 			l.ID,
@@ -585,6 +615,7 @@ func (h *Handler) ExportTelemetryCSV(w http.ResponseWriter, r *http.Request) {
 			l.Action,
 			l.Status,
 			l.Message,
+			names[l.DeviceID],
 		})
 	}
 	writer.Flush()

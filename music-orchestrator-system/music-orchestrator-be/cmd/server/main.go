@@ -86,6 +86,7 @@ func main() {
 	mux.HandleFunc("POST /api/v1/admin/alert/test", authMgr.RequireAdminAPI(h.TestAlert))
 
 	mux.HandleFunc("GET /api/v1/admin/devices", authMgr.RequireAdminAPI(h.ListDevices))
+	mux.HandleFunc("PUT /api/v1/admin/devices/{id}", authMgr.RequireAdminAPI(h.UpdateDevice))
 	mux.HandleFunc("DELETE /api/v1/admin/devices/{id}", authMgr.RequireAdminAPI(h.DeleteDevice))
 	mux.HandleFunc("POST /api/v1/admin/devices/{id}/command", authMgr.RequireAdminAPI(h.SendDeviceCommand))
 	mux.HandleFunc("POST /api/v1/admin/devices/{id}/start", authMgr.RequireAdminAPI(h.StartWorker))

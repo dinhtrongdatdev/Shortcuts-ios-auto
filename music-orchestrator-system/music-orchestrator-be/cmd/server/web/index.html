@@ -95,6 +95,13 @@
     .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 16px; }
     @media (max-width: 620px) { .modal-grid { grid-template-columns: 1fr; } }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+    .dev-name { display: flex; align-items: center; gap: 6px; }
+    .icon-btn {
+      background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
+      padding: 1px 5px; font-size: 0.85rem; line-height: 1.4; opacity: 0.55;
+    }
+    .icon-btn:hover, .icon-btn:focus-visible { opacity: 1; border-color: var(--border); }
+    dialog.modal.narrow { width: min(460px, 94vw); }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -263,7 +270,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
         <div class="card-header">
           <h2>Nhật Ký Vận Hành Hệ Thống</h2>
           <div class="actions">
-            <input id="logFilterInput" type="text" placeholder="Lọc theo Device ID hoặc nền tảng..." oninput="setLogPage(1)" />
+            <input id="logFilterInput" type="text" placeholder="Lọc theo tên máy, Device ID, nền tảng hoặc nội dung..." oninput="setLogPage(1)" />
             <a class="btn secondary sm" href="/api/v1/admin/telemetry/export.csv" style="text-decoration:none;">Xuất CSV</a>
           </div>
         </div>
@@ -439,6 +446,26 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
       <div class="hint">Máy đang phát album này dùng quy tắc mới từ lần mở album kế tiếp.</div>
       <div class="modal-actions">
         <button class="btn secondary" type="button" onclick="closeRuleDialog()">Huỷ</button>
+        <button class="btn success" type="submit">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="renameDialog" class="modal narrow">
+    <form id="renameForm" method="dialog">
+      <h2>Đổi tên hiển thị</h2>
+      <div class="hint" style="margin-top:0;">
+        📱 Tên iPhone: <strong id="renameIphoneName" style="color:var(--text)"></strong><br>
+        ID: <span id="renameDeviceId"></span>
+      </div>
+      <div class="field" style="margin-top:16px;">
+        <label for="renameInput">Tên hiển thị trên dashboard</label>
+        <input id="renameInput" type="text" maxlength="60" autocomplete="off" />
+        <div class="hint">Để trống để dùng lại tên iPhone. Tên này chỉ dùng trên dashboard và trong tin cảnh báo, không đổi tên trên máy.</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn secondary" type="button" onclick="useIphoneName()" style="margin-right:auto;">Dùng tên iPhone</button>
+        <button class="btn secondary" type="button" onclick="closeRenameDialog()">Huỷ</button>
         <button class="btn success" type="submit">Lưu</button>
       </div>
     </form>

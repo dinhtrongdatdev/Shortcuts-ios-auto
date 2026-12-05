@@ -31,7 +31,8 @@ const (
 type Payload struct {
 	Event          string `json:"event"`
 	DeviceID       string `json:"device_id,omitempty"`
-	DeviceName     string `json:"device_name,omitempty"`
+	DeviceName     string `json:"device_name,omitempty"`  // the iPhone's own name
+	DisplayName    string `json:"display_name,omitempty"` // typed on the dashboard
 	RemoteIP       string `json:"remote_ip,omitempty"`
 	OfflineSince   string `json:"offline_since,omitempty"`
 	OfflineSeconds int    `json:"offline_seconds,omitempty"`
@@ -118,18 +119,25 @@ func hostOnly(remote string) string {
 	return remote
 }
 
-// deviceLabel names a phone the way people recognise it. Since iOS 16 the
-// name is often just "iPhone", so the start of the ID is always added.
+// deviceLabel names a phone the way people recognise it: by the name typed
+// on the dashboard, with the iPhone's own name beside it when they differ.
+// Since iOS 16 the iPhone's name is often just "iPhone", so the start of
+// the ID is always added.
 func deviceLabel(d *models.Device) string {
 	id := d.ID
 	if len(id) > 8 {
 		id = id[:8]
 	}
-	name := strings.TrimSpace(d.Name)
-	if name == "" {
+	own := strings.TrimSpace(d.Name)
+	label := d.Label()
+	switch {
+	case label == "":
 		return fmt.Sprintf("(ID %s)", id)
+	case label != own && own != "":
+		return fmt.Sprintf("\"%s\" (iPhone \"%s\", ID %s)", label, own, id)
+	default:
+		return fmt.Sprintf("\"%s\" (ID %s)", label, id)
 	}
-	return fmt.Sprintf("\"%s\" (ID %s)", name, id)
 }
 
 func offlinePayload(d *models.Device, now time.Time) Payload {
@@ -145,6 +153,7 @@ func offlinePayload(d *models.Device, now time.Time) Payload {
 		Event:          EventOffline,
 		DeviceID:       d.ID,
 		DeviceName:     d.Name,
+		DisplayName:    d.DisplayName,
 		RemoteIP:       ip,
 		OfflineSince:   d.OfflineSince.Format(time.RFC3339),
 		OfflineSeconds: int(down.Round(time.Second).Seconds()),
@@ -159,6 +168,7 @@ func onlinePayload(d *models.Device, since, now time.Time) Payload {
 		Event:          EventOnline,
 		DeviceID:       d.ID,
 		DeviceName:     d.Name,
+		DisplayName:    d.DisplayName,
 		RemoteIP:       hostOnly(d.RemoteIP),
 		OfflineSince:   since.Format(time.RFC3339),
 		OfflineSeconds: int(down.Round(time.Second).Seconds()),

@@ -100,6 +100,17 @@ App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu 
 - **Không cần sửa phím tắt** `MusicBridgeRunner`: app vẫn chỉ đưa cho Shortcuts chữ `play_pause` như cũ.
 - App iOS cũ (v4.1 trở xuống) vẫn chạy: server đổi `play`/`pause` thành `play_pause` cho các máy này, Dashboard hiện *"không rõ đang phát hay dừng"* và giữ nút Play/Pause cũ. Stop không gửi lệnh tạm dừng tới app cũ, vì lệnh đảo có thể làm nhạc đang dừng phát lên.
 
+### Đặt tên hiển thị cho iPhone
+
+Từ iOS 16 tên máy thường chỉ là "iPhone", nên nhiều máy trùng tên. Bảng *Danh sách Thiết bị iOS Kết nối* có nút ✏️ cạnh tên để đặt tên riêng, ví dụ `Máy 01 - Kệ A`:
+- Dòng đầu là tên hiển thị. Dòng *📱 Tên iPhone* bên dưới luôn là tên gốc của máy, do app báo lên mỗi lần kết nối. Đổi tên trong Cài đặt iPhone thì dòng này đổi theo, còn tên hiển thị giữ nguyên.
+- Để trống, hoặc bấm **Dùng tên iPhone**, để quay về tên gốc. Tối đa 60 ký tự.
+- Tên chỉ đổi trên server, không đổi gì trên iPhone và không cần cập nhật app.
+- Bảng thiết bị xếp theo tên hiển thị, so số theo giá trị (`Máy 2` đứng trước `Máy 10`). Nhật ký hiện tên máy kèm ID, ô lọc tìm được theo tên, file CSV có thêm cột `DeviceName` ở cuối.
+- Tin cảnh báo Zalo ghi tên hiển thị kèm tên iPhone và ID, ví dụ `"Máy 01" (iPhone "iPhone", ID 3F2A9C1B)`. Webhook gửi thêm trường `display_name`.
+- Xoá thiết bị khỏi danh sách thì tên hiển thị cũng mất.
+- API: `PUT /api/v1/admin/devices/{id}` với `{"display_name": "Máy 01"}` (chuỗi rỗng để bỏ tên).
+
 ## 6. Cảnh báo mạng iPhone về nhóm Zalo (qua n8n)
 
 **Trên server:**
@@ -135,7 +146,8 @@ Gói JSON server gửi:
 |---|---|
 | `event` | `device_offline`, `device_online` hoặc `test` |
 | `text` | Câu cảnh báo tiếng Việt viết sẵn, chuyển thẳng vào Zalo |
-| `device_id`, `device_name`, `remote_ip` | Máy nào, IP cuối cùng server thấy |
+| `device_id`, `device_name`, `remote_ip` | Máy nào (`device_name` là tên gốc iPhone), IP cuối cùng server thấy |
+| `display_name` | Tên hiển thị đặt trên Dashboard; không có nếu chưa đặt |
 | `offline_since`, `offline_seconds` | Mất kết nối từ lúc nào, bao lâu |
 | `zalo_group_id` | ID nhóm Zalo đặt trên Dashboard; workflow dùng làm `threadId` |
 | Header `X-Webhook-Secret` | Secret đặt trên Dashboard; node Check Secret so khớp |
