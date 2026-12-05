@@ -121,33 +121,3 @@ func TestImportV4BodyStillWorks(t *testing.T) {
 		t.Fatalf("v4 text body: %d %v", code, out)
 	}
 }
-
-func TestSyncURLRefusesErrorPageAndAppliesPreset(t *testing.T) {
-	h, st := newCatalogHandler(t)
-	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/broken" {
-			_, _ = w.Write([]byte("<html><body>Maintenance</body></html>"))
-			return
-		}
-		_, _ = w.Write([]byte("https://open.spotify.com/album/one\nhttps://music.amazon.com/albums/B0TWO\n"))
-	}))
-	defer remote.Close()
-
-	code, out := call(t, h.SyncCatalogURL, "/sync", `{"url":"`+remote.URL+`/broken","format":"txt","mode":"replace"}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("error page: status %d, want 400 (%v)", code, out)
-	}
-	if ids := catalogIDs(st); len(ids) != 2 || ids[0] != "keep1" {
-		t.Fatalf("error page wiped the catalog: %v", ids)
-	}
-
-	code, out = call(t, h.SyncCatalogURL, "/sync",
-		`{"url":"`+remote.URL+`/list","format":"txt","mode":"append","preset":{"switch_delay_min_sec":3,"switch_delay_max_sec":4}}`)
-	if code != http.StatusOK || out["total"].(float64) != 4 {
-		t.Fatalf("append sync: %d %v", code, out)
-	}
-	last := st.GetCatalog()[3]
-	if last.Platform != models.PlatformAmazonMusic || last.Rule.SwitchDelayMinSec != 3 || last.Rule.SwitchDelayMaxSec != 4 {
-		t.Fatalf("sync preset not applied: %+v", last)
-	}
-}

@@ -77,7 +77,7 @@ Khi quá 45 giây không thấy phím tắt gọi app (lâu hơn nếu chu kỳ 
 2. Bấm **Mở Shortcuts**, hoặc để Automation tự chạy.
 3. Trên Web Dashboard (`/admin`), kiểm tra cột tiến trình của thiết bị hiển thị xanh **Shortcuts: đang chạy** và **ACK ACK_OPEN_URL** sau mỗi lệnh mở album.
 
-Gạt công tắc **Bật** ở cột *Phát nhạc* của máy trên Dashboard (bật trước cả khi máy chưa kết nối cũng được). Máy đã bật sẽ tự phát ngay khi bước 1 kết nối xong, và tự thử lại cho tới khi phát được nhạc. Máy mới chưa từng bật/tắt cũng tự phát nếu bật ô *Tự động bật phát cho iPhone mới kết nối* ở tab 4.
+Gạt công tắc **Bật** ở cột *Phát nhạc* của máy trên Dashboard (bật trước cả khi máy chưa kết nối cũng được). Máy đã bật sẽ tự phát ngay khi bước 1 kết nối xong, và tự thử lại cho tới khi phát được nhạc. Máy mới kết nối lần đầu (chưa từng bật/tắt trên Dashboard) luôn tự bật phát, không cần gạt công tắc.
 
 ## Xử lý sự cố nhanh
 

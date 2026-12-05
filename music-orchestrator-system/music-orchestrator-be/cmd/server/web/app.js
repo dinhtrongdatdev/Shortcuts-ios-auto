@@ -46,13 +46,10 @@ async function loadSettings() {
   if (!res.ok) return;
   const data = await res.json();
   document.getElementById("defaultPassAlert").style.display = data.admin.must_change_pass ? "flex" : "none";
-  document.getElementById("deviceTokenDisplay").value = data.settings.device_api_token;
   defaultPollSec = data.settings.default_poll_sec || 6;
   // Don't overwrite the form while the admin is editing it.
   if (!document.getElementById("settingsForm").contains(document.activeElement)) {
     document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
-    document.getElementById("randomAlbumOrder").checked = !!data.settings.random_album_order;
-    document.getElementById("autoStartDevices").checked = !!data.settings.auto_start_devices;
     document.getElementById("alertEnabled").checked = !!data.settings.alert_enabled;
     document.getElementById("alertWebhookUrl").value = data.settings.alert_webhook_url || "";
     document.getElementById("alertOfflineAfter").value = data.settings.alert_offline_after_sec || 90;
@@ -78,7 +75,7 @@ async function loadDevices() {
 
   const tbody = document.getElementById("deviceTableBody");
   if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở App Swift trên iPhone và nhập Backend URL + Device API Token.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở app MusicBridge trên iPhone và bấm Kết nối.</td></tr>`;
     return;
   }
 
@@ -482,29 +479,6 @@ async function importCatalog() {
   }
 }
 
-async function syncCatalogURL() {
-  const url = document.getElementById("syncUrlInput").value.trim();
-  if (!url) return showToast("Vui lòng nhập URL danh sách");
-  const preset = readPreset();
-  if (!preset) return;
-  const res = await apiFetch("/api/v1/admin/catalog/sync-url", {
-    method: "POST",
-    body: JSON.stringify({
-      url,
-      format: document.getElementById("syncUrlFormat").value,
-      mode: document.getElementById("syncUrlMode").value,
-      preset
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(importResultText(data, "Đã đồng bộ"));
-    loadCatalog();
-  } else {
-    showToast("Lỗi đồng bộ: " + (data.error || "Thất bại"));
-  }
-}
-
 async function deleteCatalogItem(id) {
   await apiFetch(`/api/v1/admin/catalog/${id}`, { method: "DELETE" });
   showToast("Đã xóa album khỏi hàng đợi");
@@ -646,8 +620,6 @@ document.getElementById("settingsForm").addEventListener("submit", async (e) => 
     method: "PUT",
     body: JSON.stringify({
       default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
-      random_album_order: document.getElementById("randomAlbumOrder").checked,
-      auto_start_devices: document.getElementById("autoStartDevices").checked,
       alert_enabled: document.getElementById("alertEnabled").checked,
       alert_webhook_url: document.getElementById("alertWebhookUrl").value.trim(),
       alert_offline_after_sec: parseInt(document.getElementById("alertOfflineAfter").value, 10) || 90,
@@ -700,12 +672,6 @@ async function testAlert() {
   const data = await res.json();
   if (res.ok) showToast("Đã gửi tin nhắn thử. Kiểm tra nhóm Zalo.");
   else showToast("Lỗi: " + (data.error || "Không gửi được"));
-}
-
-function copyDeviceToken() {
-  const input = document.getElementById("deviceTokenDisplay");
-  navigator.clipboard.writeText(input.value);
-  showToast("Đã copy Device API Token!");
 }
 
 async function logout() {

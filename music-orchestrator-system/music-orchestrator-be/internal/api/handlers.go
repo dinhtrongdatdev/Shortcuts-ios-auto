@@ -102,26 +102,33 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"updated": true})
 }
 
+// dashboardSettings is the settings as the dashboard gets them. The device
+// token is left out: it is fixed by the server's DEVICE_API_TOKEN and built
+// into the iPhone app, so the dashboard neither shows nor changes it.
+func dashboardSettings(st models.SystemSettings) models.SystemSettings {
+	st.DeviceAPIToken = ""
+	return st
+}
+
 func (h *Handler) GetAdminProfileAndSettings(w http.ResponseWriter, r *http.Request) {
 	adm := h.store.GetAdmin()
-	st := h.store.GetSettings()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"admin": map[string]any{
 			"username":            adm.Username,
 			"must_change_pass":    adm.MustChangePass,
 			"password_updated_at": adm.PasswordUpdatedAt,
 		},
-		"settings": st,
+		"settings": dashboardSettings(h.store.GetSettings()),
 	})
 }
 
 func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	// Pointers so a field left out of the request keeps its current value
 	// (a missing int would otherwise decode as 0 and reset the poll interval).
+	// random_album_order and auto_start_devices are always on
+	// (SystemSettings.PinAlwaysOn): an old dashboard sending them is ignored.
 	var req struct {
-		DefaultPollSec   *int  `json:"default_poll_sec"`
-		RandomAlbumOrder *bool `json:"random_album_order"`
-		AutoStartDevices *bool `json:"auto_start_devices"`
+		DefaultPollSec *int `json:"default_poll_sec"`
 		// Network alerts to a webhook (n8n → Zalo).
 		AlertEnabled         *bool   `json:"alert_enabled"`
 		AlertWebhookURL      *string `json:"alert_webhook_url"`
@@ -175,14 +182,8 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.DefaultPollSec != nil && *req.DefaultPollSec >= 2 && *req.DefaultPollSec <= 60 {
 			st.DefaultPollSec = *req.DefaultPollSec
 		}
-		if req.RandomAlbumOrder != nil {
-			st.RandomAlbumOrder = *req.RandomAlbumOrder
-		}
-		if req.AutoStartDevices != nil {
-			st.AutoStartDevices = *req.AutoStartDevices
-		}
 	})
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, dashboardSettings(updated))
 }
 
 func validWebhookURL(raw string) bool {
@@ -493,37 +494,6 @@ func (h *Handler) writeImportResult(w http.ResponseWriter, items []models.MediaI
 		"total":      len(updated),
 		"items":      updated,
 	})
-}
-
-func (h *Handler) SyncCatalogURL(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		URL    string             `json:"url"`
-		Format string             `json:"format"`
-		Mode   string             `json:"mode"`
-		Preset *models.RulePreset `json:"preset"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.URL == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "URL không hợp lệ"})
-		return
-	}
-	if req.Format == "" {
-		req.Format = "txt"
-	}
-	if err := req.Preset.Validate(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
-	items, skipped, err := parser.FetchAndParseURLWithPreset(req.URL, req.Format, req.Preset)
-	if err != nil {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
-		return
-	}
-	// A remote error page or a wrong format must not wipe the current list.
-	if len(items) == 0 {
-		writeJSON(w, http.StatusBadRequest, noItemsError(skipped))
-		return
-	}
-	h.writeImportResult(w, items, skipped, req.Mode != "append")
 }
 
 // UpdateCatalogItem saves the playback rule and track total edited on the

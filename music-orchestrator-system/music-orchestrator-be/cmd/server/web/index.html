@@ -207,12 +207,11 @@
             <div class="range"><input id="pFullProb" type="number" min="0" max="100" value="15" /> %</div>
           </div>
         </div>
-        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong> và <strong>Đồng bộ URL</strong>. Preset được nhớ trên trình duyệt này. Album đã có trong hàng đợi: bấm <strong>Sửa</strong> ở bảng bên dưới.</div>
+        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong>. Preset được nhớ trên trình duyệt này. Album đã có trong hàng đợi: bấm <strong>Sửa</strong> ở bảng bên dưới.</div>
         <div class="hint"><strong>Số bài theo %</strong> tính trên tổng số bài của từng album, ví dụ <code>100</code>–<code>100</code> % là phát hết album, <code>50</code>–<code>80</code> % là phát ngẫu nhiên 50–80% số bài. Album Apple Music được server tự lấy tổng số bài từ Apple. Nền tảng khác thì nhập tổng ở nút Sửa; khi chưa biết tổng, album phát 4–6 bài.</div>
       </div>
 
-      <div class="form-grid">
-        <div class="card">
+      <div class="card">
           <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
           <div class="actions" style="margin-bottom:10px;">
             <select id="importFormat">
@@ -234,27 +233,6 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
           <div class="hint">
             Mỗi dòng 1 link, thông số lấy theo Preset phía trên. Link đã có trong hàng đợi (hoặc lặp lại trong ô này) được bỏ qua, không thêm lần nữa.
           </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><h2>Đồng Bộ Từ URL Online</h2></div>
-          <div class="field">
-            <label>Đường dẫn tệp danh sách (.txt / .xml / .json)</label>
-            <input id="syncUrlInput" type="url" placeholder="https://example.com/albums.txt" />
-          </div>
-          <div class="actions">
-            <select id="syncUrlFormat">
-              <option value="txt">Định dạng TXT</option>
-              <option value="xml">Định dạng XML</option>
-              <option value="json">Định dạng JSON</option>
-            </select>
-            <select id="syncUrlMode">
-              <option value="replace">Ghi đè danh sách cũ</option>
-              <option value="append">Nối thêm vào cuối</option>
-            </select>
-            <button class="btn" onclick="syncCatalogURL()">Tải & Đồng Bộ Ngay</button>
-          </div>
-        </div>
       </div>
 
       <div class="card">
@@ -328,34 +306,16 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
         </div>
 
         <div class="card">
-          <div class="card-header"><h2>Device API Token & Cấu hình hệ thống</h2></div>
-          <div class="field">
-            <label>Token kết nối cho App Swift trên iPhone</label>
-            <div class="actions">
-              <input id="deviceTokenDisplay" type="text" readonly style="flex:1; font-family:monospace;" />
-              <button class="btn secondary" type="button" onclick="copyDeviceToken()">Copy</button>
-            </div>
-            <div class="hint">Token cố định, dùng nội bộ. Nhập đúng token này trên mọi iPhone.</div>
-          </div>
-          <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
+          <div class="card-header"><h2>Cấu hình hệ thống</h2></div>
           <form id="settingsForm">
             <div class="field">
               <label>Chu kỳ Polling mặc định (giây)</label>
               <input id="defaultPoll" type="number" min="2" max="60" required />
             </div>
-            <div class="field">
-              <label class="check">
-                <input id="randomAlbumOrder" type="checkbox" />
-                <span>Phát ngẫu nhiên thứ tự album/nền tảng trên từng máy<br>
-                  <small style="color:var(--muted)">Mỗi iPhone tự chọn ngẫu nhiên album xuất phát khi được bật và chọn ngẫu nhiên album kế tiếp ở mỗi lượt chuyển (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.</small></span>
-              </label>
-            </div>
-            <div class="field">
-              <label class="check">
-                <input id="autoStartDevices" type="checkbox" />
-                <span>Tự động bật phát cho iPhone mới kết nối<br>
-                  <small style="color:var(--muted)">Áp dụng cho máy chưa từng được bật/tắt trên dashboard: khi kết nối (kể cả sau khi server khởi động lại) và danh sách album không trống, máy tự bật phát. Máy đã bật thì luôn tự phát lại khi kết nối, dù ô này tắt. Máy đã tắt (hoặc Dừng hàng loạt) thì dừng nhạc ngay và giữ trạng thái tắt cho tới khi bật lại.</small></span>
-              </label>
+            <div class="hint" style="margin:-4px 0 4px;">
+              <strong>Luôn bật:</strong>
+              <br>• Phát ngẫu nhiên thứ tự album/nền tảng trên từng máy: mỗi iPhone chọn ngẫu nhiên album xuất phát và album kế tiếp (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.
+              <br>• Tự động bật phát cho iPhone mới kết nối, khi danh sách album không trống. Máy đã tắt trên dashboard thì giữ trạng thái tắt cho tới khi bật lại.
             </div>
 
             <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />

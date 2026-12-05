@@ -14,6 +14,7 @@ import (
 	"music-orchestrator-be/internal/api"
 	"music-orchestrator-be/internal/auth"
 	"music-orchestrator-be/internal/config"
+	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/store"
 	"music-orchestrator-be/internal/trackcount"
@@ -31,6 +32,10 @@ func main() {
 		log.Fatalf("failed to initialize store: %v", err)
 	}
 
+	// Random album order and auto start are no longer settings: always on,
+	// also for a state.json saved with them off.
+	st.UpdateSettings(func(s *models.SystemSettings) { s.PinAlwaysOn() })
+
 	// Frequent updates are written once a second; save what is pending
 	// when the server is stopped (Ctrl+C, systemd/docker stop).
 	stopSig := make(chan os.Signal, 1)
@@ -45,8 +50,7 @@ func main() {
 	authMgr := auth.NewManager(st, cfg.SessionTTLHours)
 	hub := ws.NewHub(st)
 	engine := scheduler.NewEngine(st, hub)
-	// Auto-pilot: start a device's worker when it connects (if enabled in
-	// settings).
+	// Auto-pilot: a phone that connects plays, unless it was turned Off.
 	hub.OnDeviceConnected = engine.AutoStartOnConnect
 	// Network alerts: report phones that stay disconnected to the webhook
 	// set on the dashboard (n8n → Zalo group).
@@ -95,7 +99,6 @@ func main() {
 
 	mux.HandleFunc("GET /api/v1/admin/catalog", authMgr.RequireAdminAPI(h.GetCatalog))
 	mux.HandleFunc("POST /api/v1/admin/catalog/import", authMgr.RequireAdminAPI(h.ImportCatalog))
-	mux.HandleFunc("POST /api/v1/admin/catalog/sync-url", authMgr.RequireAdminAPI(h.SyncCatalogURL))
 	mux.HandleFunc("PUT /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.UpdateCatalogItem))
 	mux.HandleFunc("DELETE /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.DeleteCatalogItem))
 

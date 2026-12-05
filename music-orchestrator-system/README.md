@@ -9,7 +9,7 @@ go run ./cmd/server
 ```
 - Truy cập giao diện quản trị: `http://localhost:8090/admin`
 - Tài khoản mặc định: `admin` / `admin123` (Hệ thống sẽ nhắc đổi mật khẩu ngay sau lần đăng nhập đầu tiên).
-- `Device API Token` cố định là `dev-token-2026-change-me` (dùng nội bộ, không đổi trên Dashboard). Nhập token này vào App Swift trên mọi iPhone; tab **4. Tài khoản & Cài đặt** có nút Copy. Muốn dùng token khác thì đặt biến môi trường `DEVICE_API_TOKEN` khi chạy server.
+- `Device API Token` cố định là `dev-token-2026-change-me` và đã cài sẵn trong app MusicBridge. Dashboard không hiển thị và không đổi được token này. Muốn dùng token khác: đặt biến môi trường `DEVICE_API_TOKEN` khi chạy server và build lại app với cùng token (`BackendConfig.token` trong `StatusView.swift`).
 - Dữ liệu lưu ở `DATA_FILE` (mặc định `data/state.json`, tính theo thư mục đang chạy lệnh). Khi deploy nên đặt đường dẫn tuyệt đối.
 
 ## 2. Triển khai Production (Linux Binary / Docker / Caddy SSL)
@@ -30,9 +30,9 @@ Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1
 
 ## 4. Định dạng danh sách album
 
-**Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ (áp dụng cho cả *Đồng bộ URL*).
+**Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ.
 
-Ô *Nhập Danh Sách Thủ Công* chỉ nhận TXT (mỗi dòng 1 link) và mặc định **Nối thêm vào cuối**. Album đã có trong hàng đợi thì **không thêm lần nữa**. Album lặp lại ngay trong ô dán cũng chỉ thêm một lần. Hai link được coi là cùng một album khi giống nhau sau khi bỏ `www.`, dấu `/` cuối, phần `#...` và các tham số chia sẻ như `?si=` của Spotify, `?uo=` của Apple, `utm_*`. Các tham số chọn nội dung như `?list=` của YouTube hay `?i=` của Apple vẫn được so sánh. Kết quả nhập báo số album bị bỏ qua (`duplicates` trong API). Quy tắc này áp dụng cả cho *Đồng bộ URL*. Khi chọn *Ghi đè*, danh sách cũ bị xoá nên chỉ bỏ các link lặp trong chính lô mới.
+Ô *Nhập Danh Sách Thủ Công* chỉ nhận TXT (mỗi dòng 1 link) và mặc định **Nối thêm vào cuối**. Album đã có trong hàng đợi thì **không thêm lần nữa**. Album lặp lại ngay trong ô dán cũng chỉ thêm một lần. Hai link được coi là cùng một album khi giống nhau sau khi bỏ `www.`, dấu `/` cuối, phần `#...` và các tham số chia sẻ như `?si=` của Spotify, `?uo=` của Apple, `utm_*`. Các tham số chọn nội dung như `?list=` của YouTube hay `?i=` của Apple vẫn được so sánh. Kết quả nhập báo số album bị bỏ qua (`duplicates` trong API). Khi chọn *Ghi đè*, danh sách cũ bị xoá nên chỉ bỏ các link lặp trong chính lô mới.
 ```
 https://music.apple.com/us/album/midnight-memories-deluxe/710688867
 https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
@@ -51,7 +51,7 @@ apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15
 | `switch_delay` | Nghỉ ngẫu nhiên (giây) trước khi mở album kế tiếp. Nhạc vẫn phát tiếp bài đang nghe trong lúc chờ | `8-25` |
 | `full_listen_prob` | Xác suất một bài được nghe 150–240s thay vì nghe ngắn. `0` = tắt | `0.15` |
 
-XML/JSON có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `tracks_pct_min`, `tracks_pct_max` (số bài theo %) và phần tử `total_tracks` (tổng số bài của album). Xem `sample_data/catalog.xml`.
+XML/JSON chỉ nhập được qua API `POST /api/v1/admin/catalog/import` (`{"format": "xml", "mode": "append", "raw": "..."}`), Dashboard chỉ nhận TXT. Hai định dạng này có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `tracks_pct_min`, `tracks_pct_max` (số bài theo %) và phần tử `total_tracks` (tổng số bài của album). Xem `sample_data/catalog.xml`.
 
 File cũ còn cột `voice` (TXT) hoặc thuộc tính `assistive*` (XML) vẫn nhập được: phần đó bị bỏ qua vì tính năng Voice Control đã gỡ.
 
@@ -107,7 +107,7 @@ Bảng *Danh sách Thiết bị iOS Kết nối* chỉ còn **một công tắc 
 **Bật** để máy tự phát và không phải đụng tay nữa:
 - Máy online phát ngay. Máy đang phát thì giữ nguyên album.
 - Máy offline vẫn bật được: nó tự phát khi kết nối (`RESUMED_ON_CONNECT` trong Nhật ký). Dòng thiết bị hiện *"Đang bật: sẽ tự phát khi iPhone kết nối"*.
-- Trạng thái Bật được lưu lại. Máy rớt mạng lâu, kết nối lại, hay server khởi động lại đều tự phát tiếp, không phụ thuộc ô *Tự động bật phát* ở tab 4.
+- Trạng thái Bật được lưu lại. Máy rớt mạng lâu, kết nối lại, hay server khởi động lại đều tự phát tiếp.
 - Danh sách album trống: máy chờ ở trạng thái *"Chờ danh sách album"* và phát ngay khi có album.
 - **Tự thử lại cho tới khi phát được nhạc** (app iOS v4.2 trở lên, loại báo được trạng thái nhạc):
   - Nhạc dừng ngoài ý muốn hơn 25 giây thì server mở lại album.
@@ -117,13 +117,25 @@ Bảng *Danh sách Thiết bị iOS Kết nối* chỉ còn **một công tắc 
 
 **Tắt** thì dừng điều phối và dừng nhạc ngay. Máy offline sẽ dừng nhạc khi kết nối lại. Máy giữ trạng thái tắt, kể cả khi kết nối lại hay server khởi động lại, cho tới khi được bật lại.
 
-Ô *Tự động bật phát cho iPhone mới kết nối* (tab 4) giờ chỉ áp dụng cho máy chưa từng được bật hay tắt trên dashboard.
+iPhone mới kết nối lần đầu (chưa từng bật hay tắt trên dashboard) tự bật phát (xem mục *Cài đặt luôn bật* bên dưới).
 
 API (cho script ngoài):
 - `POST /api/v1/admin/devices/{id}/start` là Bật. Máy offline cũng trả 200, kèm `"waiting": true`.
 - `POST /api/v1/admin/devices/{id}/stop` là Tắt.
 - `POST /api/v1/admin/devices/batch-action` với `{"action": "enable_all"}` hoặc `{"action": "stop_all"}`.
 - Các lệnh cũ (`start_all`, `play`, `pause`, `next` và `POST /api/v1/admin/devices/{id}/command`) vẫn còn trong API nhưng không còn nút trên dashboard.
+
+### Cài đặt luôn bật, gỡ Đồng bộ URL, ẩn token
+
+Tab *4. Tài khoản & Cài đặt* không còn hai ô bật/tắt sau. Cả hai **luôn bật**, kể cả với `state.json` cũ đã lưu ở trạng thái tắt:
+- **Phát ngẫu nhiên thứ tự album/nền tảng trên từng máy:** mỗi iPhone chọn ngẫu nhiên album xuất phát và album kế tiếp (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.
+- **Tự động bật phát cho iPhone mới kết nối:** máy chưa từng bật hay tắt trên dashboard tự phát khi kết nối, nếu danh sách album không trống. Máy đã tắt thì giữ trạng thái tắt cho tới khi bật lại.
+
+API `PUT /api/v1/admin/settings` bỏ qua `random_album_order` và `auto_start_devices`.
+
+Đã gỡ thẻ **Đồng Bộ Từ URL Online** ở tab *2. Danh mục Album*, cùng API `POST /api/v1/admin/catalog/sync-url`: server không còn tự tải danh sách từ một đường dẫn ngoài. Thêm album bằng ô *Nhập Danh Sách Thủ Công*, hoặc API `POST /api/v1/admin/catalog/import` cho TXT/XML/JSON.
+
+Ô **Token kết nối cho App Swift trên iPhone** (kèm nút Copy) đã ẩn khỏi Dashboard, vì token đã cài sẵn trong app. API settings cũng không trả token về trình duyệt nữa.
 
 ### Đặt tên hiển thị cho iPhone
 

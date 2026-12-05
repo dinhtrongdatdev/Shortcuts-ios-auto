@@ -51,14 +51,17 @@ type Session struct {
 }
 
 type SystemSettings struct {
-	DeviceAPIToken string `json:"device_api_token"`
+	// Fixed by DEVICE_API_TOKEN; never sent to the dashboard.
+	DeviceAPIToken string `json:"device_api_token,omitempty"`
 	DefaultPollSec int    `json:"default_poll_sec"`
 	// RandomAlbumOrder makes each device start at a random album and pick a
 	// random next album (never the one it just finished), preferring albums
 	// no other running device is on, so iPhones do not play in lockstep.
+	// Always on in the server (PinAlwaysOn); off only in tests.
 	RandomAlbumOrder bool `json:"random_album_order"`
-	// AutoStartDevices starts a device's worker as soon as it connects,
-	// without pressing Start on the dashboard.
+	// AutoStartDevices turns a phone never switched On or Off on the
+	// dashboard On as soon as it connects. Always on in the server
+	// (PinAlwaysOn); off only in tests.
 	AutoStartDevices bool `json:"auto_start_devices"`
 	// Network alerts: POST to AlertWebhookURL (e.g. an n8n workflow that
 	// forwards to a Zalo group) when a device stays disconnected longer than
@@ -281,6 +284,15 @@ type Device struct {
 	// A pause (or Play/Pause toggle that paused) pressed on the dashboard;
 	// zero after Play. The engine does not reopen an album the user paused.
 	ManualPauseAt time.Time `json:"manual_pause_at"`
+}
+
+// PinAlwaysOn turns on the settings the dashboard no longer offers: every
+// phone plays the albums in its own random order, and a newly connected
+// phone starts playing. The server pins them at start, and the settings
+// API ignores them.
+func (s *SystemSettings) PinAlwaysOn() {
+	s.RandomAlbumOrder = true
+	s.AutoStartDevices = true
 }
 
 // MaxDisplayNameLen bounds, in characters, the name typed for a phone.

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
-	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -53,28 +51,6 @@ func ParseCatalogWithPreset(format string, raw []byte, preset *models.RulePreset
 		}
 	}
 	return out, skipped, nil
-}
-
-func FetchAndParseURL(remoteURL, format string) ([]models.MediaItem, error) {
-	items, _, err := FetchAndParseURLWithPreset(remoteURL, format, nil)
-	return items, err
-}
-
-func FetchAndParseURLWithPreset(remoteURL, format string, preset *models.RulePreset) ([]models.MediaItem, int, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(remoteURL)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, 0, fmt.Errorf("HTTP status %d từ %s", resp.StatusCode, remoteURL)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
-	if err != nil {
-		return nil, 0, err
-	}
-	return ParseCatalogWithPreset(format, body, preset)
 }
 
 // finalizeItem cleans one parsed entry. It reports false when the entry has
