@@ -17,12 +17,11 @@ struct StatusView: View {
     /// so the address and token are built in instead of typed on the phone.
     private let backendURL = BackendConfig.url
     private let deviceToken = BackendConfig.token
-    @AppStorage("device_id") private var deviceID = UIDevice.current.identifierForVendor?.uuidString ?? "iphone-01"
     @AppStorage(ShortcutWatchdog.shortcutNameKey) private var shortcutName = ShortcutWatchdog.defaultShortcutName
-    @AppStorage(ShortcutWatchdog.autoRelaunchKey) private var autoRelaunch = true
     @State private var checking = false
     @State private var checkResult: (ok: Bool, message: String)?
-    @State private var confirmNewDeviceID = false
+
+    private var deviceID: String { DeviceIdentity.id }
 
     init() {
         let queue = CommandQueue()
@@ -83,7 +82,7 @@ struct StatusView: View {
                 }
 
                 Section(header: Text("Điều khiển"),
-                        footer: Text("Khi bật tự chạy lại, app mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
+                        footer: Text("App tự mở lại phím tắt nếu nó ngừng lấy lệnh quá 45 giây (lâu hơn nếu chu kỳ poll dài) khi app đang mở, hoặc gửi thông báo \"Shortcuts đã dừng\" khi app chạy nền.")) {
                     VStack(spacing: 10) {
                         connectButton
                         Button {
@@ -103,8 +102,6 @@ struct StatusView: View {
                             .foregroundColor(check.ok ? .green : .orange)
                     }
 
-                    Toggle("Tự chạy lại phím tắt khi bị dừng", isOn: $autoRelaunch)
-
                     if wsManager.wantsConnection {
                         Button("Dừng toàn bộ dịch vụ", role: .destructive) {
                             watchdog.stop()
@@ -115,14 +112,6 @@ struct StatusView: View {
                             keepAlive.stop()
                             checkResult = nil
                         }
-                    }
-                }
-
-                Section(footer: Text("Bắt buộc thiết lập cả Apple Shortcuts: app chạy nền không tự mở được ứng dụng nhạc. Trong hướng dẫn có nút sao chép URL, tên phím tắt và các khoá cần gõ.")) {
-                    NavigationLink(destination: SetupGuideView(shortcutName: shortcutName,
-                                                               backendURL: backendURL,
-                                                               localServer: localServer)) {
-                        Label("Hướng dẫn thiết lập iPhone (3 bước)", systemImage: "list.number")
                     }
                 }
 
@@ -197,11 +186,7 @@ struct StatusView: View {
                     }
                 }
 
-                // The ID is kept in the app's settings, which a backup
-                // carries: phones set up from one backup share it, and the
-                // dashboard then asks to change it on one of them.
-                Section(header: Text("Thiết bị"),
-                        footer: Text("Chỉ tạo ID mới khi Dashboard báo hai iPhone dùng chung Device ID (thường do cài máy từ cùng một bản sao lưu).")) {
+                Section(header: Text("Thiết bị")) {
                     HStack {
                         Text("Device ID")
                         Spacer()
@@ -212,18 +197,9 @@ struct StatusView: View {
                             .minimumScaleFactor(0.6)
                             .textSelection(.enabled)
                     }
-                    Button("Tạo Device ID mới") {
-                        confirmNewDeviceID = true
-                    }
                 }
             }
             .navigationTitle("MusicBridge Client")
-            .alert("Tạo Device ID mới?", isPresented: $confirmNewDeviceID) {
-                Button("Tạo mới", role: .destructive, action: renewDeviceID)
-                Button("Huỷ", role: .cancel) {}
-            } message: {
-                Text("Dashboard sẽ thấy máy này là một thiết bị mới; dòng của ID cũ còn lại ở trạng thái offline.")
-            }
         }
         .onChange(of: scenePhase) { phase in
             // Opening the app (e.g. from the "Shortcuts stopped" notification)
@@ -242,10 +218,9 @@ struct StatusView: View {
 /// runs in the background (iOS does not let a background app open Shortcuts).
 final class ShortcutWatchdog: ObservableObject {
     static let shortcutNameKey = "shortcut_name"
-    static let autoRelaunchKey = "auto_relaunch_shortcut"
     static let defaultShortcutName = "MusicBridgeRunner"
-    /// The Shortcuts "Notification" automation filters on this exact text,
-    /// and the setup guide copies it, so both always match.
+    /// The Shortcuts "Notification" automation filters on this exact text
+    /// (shortcuts/SHORTCUT_SETUP_GUIDE.md gives it), so keep both the same.
     static let stalledPhrase = "Shortcuts đã dừng"
 
     @Published private(set) var stalled = false
@@ -260,10 +235,6 @@ final class ShortcutWatchdog: ObservableObject {
     private var shortcutName: String {
         let name = UserDefaults.standard.string(forKey: Self.shortcutNameKey) ?? ""
         return name.isEmpty ? Self.defaultShortcutName : name
-    }
-
-    private var autoRelaunch: Bool {
-        UserDefaults.standard.object(forKey: Self.autoRelaunchKey) as? Bool ?? true
     }
 
     func start(server: LocalHttpServer) {
@@ -306,7 +277,8 @@ final class ShortcutWatchdog: ObservableObject {
         // A poll from before the server restarted must not count as stalled.
         let lastPoll = max(server.lastPollAt ?? .distantPast, startedAt)
         stalled = Date().timeIntervalSince(lastPoll) > staleAfter(pollSec: server.pollIntervalSec)
-        guard stalled, autoRelaunch else { return }
+        // Always on: an older build's "off" setting is ignored.
+        guard stalled else { return }
 
         if UIApplication.shared.applicationState == .active {
             // At most once a minute, so a shortcut that fails to start does
@@ -365,16 +337,6 @@ extension StatusView {
             }
             .buttonStyle(.borderedProminent)
             .tint(.blue)
-        }
-    }
-
-    /// Gives this phone a fresh ID and, when connected, reconnects with it
-    /// (connect replaces the open socket).
-    private func renewDeviceID() {
-        deviceID = UUID().uuidString
-        checkResult = nil
-        if wsManager.wantsConnection {
-            wsManager.connect(serverURL: backendURL, token: deviceToken, deviceID: deviceID)
         }
     }
 
@@ -495,6 +457,20 @@ private struct ButtonLabel: View {
         }
         .font(.headline)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// This iPhone's ID on the dashboard: iOS's vendor ID, which differs on
+/// every phone and is not copied to another phone by a backup, so two
+/// phones never share one and there is nothing to set or renew. It stays
+/// the same across app updates.
+enum DeviceIdentity {
+    /// Only if iOS has no vendor ID yet (before the first unlock after a
+    /// restart): unique for this run, never shared with another phone.
+    private static let fallback = UUID().uuidString
+
+    static var id: String {
+        UIDevice.current.identifierForVendor?.uuidString ?? fallback
     }
 }
 

@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="70%">
+      <stop offset="0" stop-color="#2b2b2b"/>
+      <stop offset="1" stop-color="#000000"/>
+    </radialGradient>
+    <radialGradient id="face" cx="50%" cy="38%" r="65%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.75" stop-color="#ececec"/>
+      <stop offset="1" stop-color="#bdbdbd"/>
+    </radialGradient>
+    <linearGradient id="note" gradientUnits="userSpaceOnUse" x1="0" y1="130" x2="0" y2="740">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#c8c8c8"/>
+    </linearGradient>
+    <radialGradient id="cheek" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#000" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </radialGradient>
+    <path id="maskShape" d="M0,-360 C165,-360 272,-258 276,-80 C280,78 222,198 142,288 C92,344 42,370 0,376 C-42,370 -92,344 -142,288 C-222,198 -280,78 -276,-80 C-272,-258 -165,-360 0,-360 Z"/>
+  </defs>
+
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- Beamed eighth notes behind the mask -->
+  <g fill="url(#note)">
+    <path d="M598,214 L888,140 L888,236 L598,310 Z"/>
+    <rect x="598" y="230" width="44" height="430"/>
+    <rect x="844" y="160" width="44" height="430"/>
+    <ellipse cx="560" cy="664" rx="96" ry="70" transform="rotate(-22 560 664)"/>
+    <ellipse cx="806" cy="594" rx="96" ry="70" transform="rotate(-22 806 594)"/>
+  </g>
+
+  <!-- Mask -->
+  <g transform="translate(410 585) scale(0.92)">
+    <use href="#maskShape" fill="none" stroke="#000" stroke-width="44"/>
+    <use href="#maskShape" fill="url(#face)"/>
+    <!-- cheeks -->
+    <ellipse cx="-150" cy="40" rx="85" ry="70" fill="url(#cheek)"/>
+    <ellipse cx="150" cy="40" rx="85" ry="70" fill="url(#cheek)"/>
+    <g fill="#111">
+      <!-- eyebrows -->
+      <path d="M-34,-150 C-70,-190 -120,-232 -168,-236 C-200,-238 -232,-214 -246,-184 C-222,-204 -196,-214 -168,-210 C-128,-204 -78,-176 -34,-150 Z"/>
+      <path d="M34,-150 C70,-190 120,-232 168,-236 C200,-238 232,-214 246,-184 C222,-204 196,-214 168,-210 C128,-204 78,-176 34,-150 Z"/>
+      <!-- eyes -->
+      <path d="M-62,-104 C-100,-150 -170,-152 -214,-112 C-170,-92 -104,-86 -62,-104 Z"/>
+      <path d="M62,-104 C100,-150 170,-152 214,-112 C170,-92 104,-86 62,-104 Z"/>
+      <!-- moustache -->
+      <path d="M0,60 C40,48 96,66 140,52 C176,40 198,12 202,-20 L208,-18 C208,22 182,70 140,82 C94,96 42,86 0,98 C-42,86 -94,96 -140,82 C-182,70 -208,22 -208,-18 L-202,-20 C-198,12 -176,40 -140,52 C-96,66 -40,48 0,60 Z"/>
+      <!-- goatee -->
+      <path d="M-15,166 L15,166 L8,318 L0,352 L-8,318 Z"/>
+    </g>
+    <g fill="none" stroke="#111" stroke-linecap="round">
+      <!-- moustache curls -->
+      <path d="M205,-19 C204,-50 232,-62 242,-42 C250,-26 238,-12 226,-20" stroke-width="12"/>
+      <path d="M-205,-19 C-204,-50 -232,-62 -242,-42 C-250,-26 -238,-12 -226,-20" stroke-width="12"/>
+      <!-- smile -->
+      <path d="M-118,124 C-60,156 60,156 118,124" stroke-width="9"/>
+    </g>
+    <!-- nose -->
+    <path d="M-8,-120 C-18,-60 -30,-10 -26,24 C-20,36 0,40 18,30" fill="none" stroke="#8a8a8a" stroke-linecap="round" stroke-width="7"/>
+  </g>
+</svg>

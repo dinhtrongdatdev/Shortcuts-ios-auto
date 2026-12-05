@@ -26,7 +26,7 @@ go run ./cmd/server
 ## 3. Thiết lập iPhone (bắt buộc cả App Swift lẫn Apple Shortcuts)
 App Swift chỉ nhận lệnh, giữ chạy nền và mở cổng `127.0.0.1:8080`. iOS không cho app chạy nền tự mở ứng dụng nhạc hay bấm Play/Next, nên phải có phím tắt `MusicBridgeRunner` để làm việc đó. Thiếu phím tắt, Dashboard báo *"Shortcuts: chưa chạy"* và server tạm dừng điều phối.
 
-Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1, chạy khi khoá và Apple Music, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md). Trong App MusicBridge có sẵn mục **Hướng dẫn thiết lập iPhone (3 bước)** với nút sao chép URL, tên phím tắt và các khoá cần gõ.
+Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1, chạy khi khoá và Apple Music, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md).
 
 ## 4. Định dạng danh sách album
 
