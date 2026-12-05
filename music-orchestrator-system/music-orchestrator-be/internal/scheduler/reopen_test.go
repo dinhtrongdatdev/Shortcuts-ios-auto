@@ -22,9 +22,13 @@ func (d *fakeDevice) reportPlayback(state string) {
 }
 
 // Music that stops on its own mid-album (a music app closed from the app
-// switcher, a call) gets the album opened again, at most maxReopens times.
+// switcher, a call) gets the album opened again, maxReopens times; then the
+// next album is tried, and so on until music plays.
 func TestReopensAlbumWhenMusicStops(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{longItem("a1", models.PlatformAppleMusic)})
+	h := newHarness(t, []models.MediaItem{
+		longItem("a1", models.PlatformAppleMusic),
+		longItem("a2", models.PlatformAppleMusic),
+	})
 	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
@@ -38,12 +42,32 @@ func TestReopensAlbumWhenMusicStops(t *testing.T) {
 	if n := countTelemetry(h, "MUSIC_REOPENED"); n != 1 {
 		t.Fatalf("MUSIC_REOPENED logged %d times, want 1", n)
 	}
-	// Still paused: one more reopen, then it gives up for this album.
-	waitFor(t, "gave up", func() bool { return countTelemetry(h, "MUSIC_STILL_STOPPED") == 1 })
-	time.Sleep(3 * reopenAfterSec * testUnit)
-	if n := dev.count(models.ActionOpenURL); n != 1+maxReopens {
-		t.Fatalf("album opened %d times, want %d", n, 1+maxReopens)
+	// Still paused: one more reopen, then the next album is tried at once.
+	waitFor(t, "next album tried", func() bool { return opensOf(dev, "a2") == 1 })
+	if n := opensOf(dev, "a1"); n != 1+maxReopens {
+		t.Fatalf("album a1 opened %d times, want %d", n, 1+maxReopens)
 	}
+	if n := countTelemetry(h, "MUSIC_STILL_STOPPED"); n != 1 {
+		t.Fatalf("MUSIC_STILL_STOPPED logged %d times, want 1", n)
+	}
+
+	// Music plays on the new album: no more reopens.
+	dev.reportPlayback(models.PlaybackPlaying)
+	time.Sleep(3 * reopenAfterSec * testUnit)
+	if n := opensOf(dev, "a2"); n != 1 {
+		t.Fatalf("playing album a2 opened %d times, want 1", n)
+	}
+}
+
+// opensOf counts the open_url commands for one album of fastItem's links.
+func opensOf(d *fakeDevice, albumID string) int {
+	n := 0
+	for _, c := range d.commands() {
+		if c.Action == models.ActionOpenURL && strings.HasSuffix(c.URL, "/"+albumID) {
+			n++
+		}
+	}
+	return n
 }
 
 // A Spotify album reopened after the music stopped gets Play again.

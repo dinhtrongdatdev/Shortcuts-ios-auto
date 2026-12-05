@@ -15,16 +15,17 @@ import (
 
 // Timings in "seconds" (scaled by Engine.unit).
 const (
-	launchSettleSec   = 7  // wait after open_url before the first track counts
-	switchPauseSec    = 2  // after pausing the old platform, before opening the new one
-	afterPlaySec      = 2  // after pressing Play on a freshly opened album
-	reopenAfterSec    = 25 // music paused on its own this long mid-album: open the album again
-	reopenCheckSec    = 5  // how often a listen looks at the playback state
-	maxReopens        = 2  // reopens per album before giving up on it
-	afterNextSec      = 2  // gap after a "next" before the next track counts
-	failureBackoffSec = 5  // wait before retrying after a failed album start
-	offlineGraceSec   = 60 // how long a worker survives a WebSocket drop
-	stallCheckSec     = 3  // how often to re-check a stalled Shortcuts loop
+	launchSettleSec   = 7   // wait after open_url before the first track counts
+	switchPauseSec    = 2   // after pausing the old platform, before opening the new one
+	afterPlaySec      = 2   // after pressing Play on a freshly opened album
+	reopenAfterSec    = 25  // music paused on its own this long mid-album: open the album again
+	reopenCheckSec    = 5   // how often a listen looks at the playback state
+	maxReopens        = 2   // reopens per album before moving to the next one
+	silentRetryMaxSec = 300 // longest wait between albums that would not play
+	afterNextSec      = 2   // gap after a "next" before the next track counts
+	failureBackoffSec = 5   // wait before retrying after a failed album start
+	offlineGraceSec   = 60  // how long a worker survives a WebSocket drop
+	stallCheckSec     = 3   // how often to re-check a stalled Shortcuts loop
 	minAckTimeoutSec  = 30
 	minStaleAfterSec  = 45
 )
@@ -57,13 +58,11 @@ func (e *Engine) secs(n float64) time.Duration {
 	return time.Duration(n * float64(e.unit))
 }
 
+// StartDeviceWorker starts (or restarts) playback on an online phone and
+// turns it On. With an empty album list the worker waits for albums.
 func (e *Engine) StartDeviceWorker(deviceID string) error {
 	if !e.hub.IsOnline(deviceID) {
 		return fmt.Errorf("thiết bị %s đang offline", deviceID)
-	}
-	catalog := e.store.GetCatalog()
-	if len(catalog) == 0 {
-		return fmt.Errorf("danh sách album đang trống")
 	}
 
 	// A restart: the new album's open_url replaces whatever the phone still
@@ -82,12 +81,105 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 		d.WorkerRunning = true
 		d.CurrentState = "Starting"
 		d.ConsecutiveFails = 0
+		d.Enabled = true
 		d.StoppedByUser = false
 		d.StopUndelivered = false
 	})
 
 	go e.runLoop(ctx, deviceID, w.id)
 	return nil
+}
+
+func (e *Engine) workerRunning(deviceID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, ok := e.workers[deviceID]
+	return ok
+}
+
+// Enable result: what turning a phone On did.
+type EnableResult int
+
+const (
+	EnabledStarted EnableResult = iota // the phone started playing
+	EnabledRunning                     // it was already playing: left as it is
+	EnabledOffline                     // it starts when it connects
+)
+
+// EnableDevice is the dashboard's On switch. The phone plays from now on
+// and keeps at it until it is turned Off: the worker retries until music
+// plays, and a phone that drops, reconnects or meets a server restart
+// starts again by itself. A phone already playing is left alone, and an
+// offline phone starts when it connects.
+func (e *Engine) EnableDevice(deviceID string) (EnableResult, error) {
+	if _, ok := e.store.GetDevice(deviceID); !ok {
+		return 0, fmt.Errorf("không tìm thấy thiết bị %s", deviceID)
+	}
+	if e.workerRunning(deviceID) {
+		e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+			d.Enabled = true
+			d.StoppedByUser = false
+		})
+		return EnabledRunning, nil
+	}
+	if !e.hub.IsOnline(deviceID) {
+		e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+			d.Enabled = true
+			d.StoppedByUser = false
+			d.StopUndelivered = false
+		})
+		return EnabledOffline, nil
+	}
+	if err := e.StartDeviceWorker(deviceID); err != nil {
+		return 0, err
+	}
+	return EnabledStarted, nil
+}
+
+// EnableOne is the On switch of one phone, logged.
+func (e *Engine) EnableOne(deviceID string) (EnableResult, error) {
+	res, err := e.EnableDevice(deviceID)
+	if err != nil {
+		return res, err
+	}
+	switch res {
+	case EnabledStarted:
+		e.logEvent(deviceID, "", "", "ENABLED", "OK", "Đã bật: bắt đầu phát nhạc. Máy tự thử lại cho tới khi phát được nhạc.")
+	case EnabledOffline:
+		e.logEvent(deviceID, "", "", "ENABLED", "OK", "Đã bật, nhưng iPhone đang offline: máy sẽ tự phát khi kết nối.")
+	}
+	return res, nil
+}
+
+// EnableAll turns every known phone On, logged as one line. Phones already
+// playing keep their album. It returns how many started now and how many
+// will start when they connect.
+func (e *Engine) EnableAll() (started, waiting, running int) {
+	for _, d := range e.store.ListDevices() {
+		res, err := e.EnableDevice(d.ID)
+		if err != nil {
+			continue
+		}
+		switch res {
+		case EnabledStarted:
+			started++
+		case EnabledOffline:
+			waiting++
+		case EnabledRunning:
+			running++
+		}
+	}
+	if started+waiting+running > 0 {
+		msg := fmt.Sprintf("Bật phát hàng loạt: %d máy bắt đầu phát", started)
+		if running > 0 {
+			msg += fmt.Sprintf(", %d máy đang phát giữ nguyên", running)
+		}
+		if waiting > 0 {
+			msg += fmt.Sprintf(", %d máy offline sẽ tự phát khi kết nối", waiting)
+		}
+		e.logEvent("", "", "", "ENABLE_ALL", "OK", msg+".")
+	}
+	return started, waiting, running
 }
 
 // cancelWorker ends the device's worker, if it has one, without telling the
@@ -142,29 +234,31 @@ func (e *Engine) stopDevice(deviceID string) (delivered bool) {
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 		d.WorkerRunning = false
 		d.CurrentState = "Stopped"
+		d.Enabled = false
 		d.StoppedByUser = true
 		d.StopUndelivered = !delivered
 	})
 	return delivered
 }
 
-// StopDeviceWorker is the Stop button of one phone (also used when a device
+// StopDeviceWorker is the Off switch of one phone (also used when a device
 // is deleted).
 func (e *Engine) StopDeviceWorker(deviceID string) {
 	if e.stopDevice(deviceID) {
-		e.logEvent(deviceID, "", "", "STOPPED", "OK", "Đã dừng: lệnh dừng nhạc đã gửi tới iPhone. Máy giữ trạng thái dừng cho tới khi bấm Start.")
+		e.logEvent(deviceID, "", "", "STOPPED", "OK", "Đã tắt: lệnh dừng nhạc đã gửi tới iPhone. Máy giữ trạng thái tắt cho tới khi bật lại.")
 	} else {
-		e.logEvent(deviceID, "", "", "STOPPED", "WARN", "Đã dừng điều phối, nhưng iPhone đang offline: lệnh dừng nhạc sẽ gửi khi máy kết nối lại.")
+		e.logEvent(deviceID, "", "", "STOPPED", "WARN", "Đã tắt, nhưng iPhone đang offline: lệnh dừng nhạc sẽ gửi khi máy kết nối lại.")
 	}
 }
 
-// AutoStartOnConnect runs when a device connects. A phone stopped from the
-// dashboard stays stopped (and gets a stop it missed while offline).
-// Otherwise it starts the worker when AutoStartDevices is on and there is
-// something to play; a device that comes back after a short drop keeps its
-// running worker instead of restarting.
+// AutoStartOnConnect runs when a device connects. A phone turned Off stays
+// off (and gets a stop it missed while offline). A phone turned On starts
+// again. A phone never switched either way starts when AutoStartDevices is
+// on and there is something to play. A device that comes back after a short
+// drop keeps its running worker instead of restarting.
 func (e *Engine) AutoStartOnConnect(deviceID string) {
-	if dev, ok := e.store.GetDevice(deviceID); ok && dev.StoppedByUser {
+	dev, ok := e.store.GetDevice(deviceID)
+	if ok && dev.StoppedByUser {
 		if dev.StopUndelivered && e.sendStop(deviceID) {
 			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 				d.StopUndelivered = false
@@ -173,13 +267,18 @@ func (e *Engine) AutoStartOnConnect(deviceID string) {
 		}
 		return
 	}
-	if !e.store.GetSettings().AutoStartDevices || len(e.store.GetCatalog()) == 0 {
+	if e.workerRunning(deviceID) {
 		return
 	}
-	e.mu.Lock()
-	_, running := e.workers[deviceID]
-	e.mu.Unlock()
-	if running {
+	if ok && dev.Enabled {
+		if err := e.StartDeviceWorker(deviceID); err != nil {
+			e.logEvent(deviceID, "", "", "AUTO_START_FAILED", "WARN", fmt.Sprintf("Không tự phát lại được: %v", err))
+			return
+		}
+		e.logEvent(deviceID, "", "", "RESUMED_ON_CONNECT", "OK", "Máy đang bật: iPhone kết nối nên tự phát nhạc lại.")
+		return
+	}
+	if !e.store.GetSettings().AutoStartDevices || len(e.store.GetCatalog()) == 0 {
 		return
 	}
 	if err := e.StartDeviceWorker(deviceID); err != nil {
@@ -199,7 +298,7 @@ func (e *Engine) StartAllOnline() int {
 	return started
 }
 
-// StopAll is Stop for every known phone, logged as one line. It returns how
+// StopAll is Off for every known phone, logged as one line. It returns how
 // many phones were stopped and how many of them were offline (they get the
 // stop when they reconnect).
 func (e *Engine) StopAll() (stopped, offline int) {
@@ -210,7 +309,7 @@ func (e *Engine) StopAll() (stopped, offline int) {
 		}
 	}
 	if stopped > 0 {
-		msg := fmt.Sprintf("Stop All: đã dừng %d máy.", stopped)
+		msg := fmt.Sprintf("Dừng hàng loạt: đã tắt %d máy.", stopped)
 		if offline > 0 {
 			msg += fmt.Sprintf(" %d máy đang offline sẽ nhận lệnh dừng khi kết nối lại.", offline)
 		}
@@ -396,6 +495,7 @@ const (
 	albumDone    albumOutcome = iota
 	albumChanged              // the album was removed from the list mid-play
 	albumFailed               // a command was not delivered or not picked up
+	albumSilent               // the music would not play, even after reopens
 	albumStopped              // worker cancelled or device gone
 )
 
@@ -440,6 +540,9 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 	}()
 
+	// Albums in a row that would not play: each one waits longer before the
+	// next, so a phone that cannot play is not hammered.
+	silentAlbums := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -447,6 +550,7 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 
 		catalog := e.store.GetCatalog()
 		if len(catalog) == 0 {
+			e.setState(deviceID, "Chờ danh sách album")
 			if !e.sleep(ctx, 10) {
 				return
 			}
@@ -475,11 +579,21 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 
 		switch e.playAlbum(ctx, rng, deviceID, item, rule) {
 		case albumDone:
+			silentAlbums = 0
 			e.store.AdvanceAlbum(deviceID, item, rng)
 			delay := randRange(rng, rule.SwitchDelayMinSec, rule.SwitchDelayMaxSec)
 			if delay > 0 {
 				e.setState(deviceID, fmt.Sprintf("Nghỉ trước album kế tiếp (%ds)", delay))
 				if !e.sleep(ctx, float64(delay)) {
+					return
+				}
+			}
+		case albumSilent:
+			silentAlbums++
+			e.store.AdvanceAlbum(deviceID, item, rng)
+			if wait := silentRetrySec(silentAlbums); wait > 0 {
+				e.setState(deviceID, fmt.Sprintf("Nhạc chưa phát được: thử album kế tiếp sau %ds", wait))
+				if !e.sleep(ctx, float64(wait)) {
 					return
 				}
 			}
@@ -500,15 +614,29 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	}
 }
 
+// silentRetrySec is the wait before the next album after n albums in a row
+// would not play: none after the first (the album already got its reopens),
+// then 30s, 60s, 120s... up to silentRetryMaxSec.
+func silentRetrySec(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	wait := 30
+	for i := 2; i < n && wait < silentRetryMaxSec; i++ {
+		wait *= 2
+	}
+	return min(wait, silentRetryMaxSec)
+}
+
 // logStoppedOffline says why a worker ended on its own: the iPhone stayed
 // offline longer than offlineGraceSec. Without it the dashboard just showed
 // the worker off, with nothing in the log.
 func (e *Engine) logStoppedOffline(deviceID string) {
-	msg := fmt.Sprintf("iPhone mất kết nối quá %ds nên đã dừng điều phối máy này. ", offlineGraceSec)
-	if e.store.GetSettings().AutoStartDevices {
-		msg += "Máy sẽ tự chạy lại khi kết nối lại."
+	msg := fmt.Sprintf("iPhone mất kết nối quá %ds nên tạm ngừng điều phối máy này. ", offlineGraceSec)
+	if dev, ok := e.store.GetDevice(deviceID); ok && dev.Enabled {
+		msg += "Máy đang bật: sẽ tự phát lại khi kết nối lại."
 	} else {
-		msg += "Khi máy kết nối lại, bấm Start (hoặc bật Tự động khởi chạy ở tab 4)."
+		msg += "Khi máy kết nối lại, bật lại máy trên dashboard."
 	}
 	e.logEvent(deviceID, "", "", "WORKER_STOPPED_OFFLINE", "WARN", msg)
 }
@@ -526,7 +654,6 @@ type albumRun struct {
 	// longer than reopenAfterSec, stopped on its own.
 	wantPlayingSince time.Time
 	reopens          int
-	gaveUp           bool
 }
 
 // pressPlay starts an album the iOS app cannot start itself. The link only
@@ -602,8 +729,9 @@ func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pau
 
 // listen lets the music play for sec. When the app reports the playback
 // state, music paused on its own for reopenAfterSec gets the album opened
-// again (at most maxReopens times per album) and the time starts over;
-// state is the dashboard line to show again afterwards.
+// again and the time starts over; after maxReopens the album is given up
+// (albumSilent) and the next one is tried. state is the dashboard line to
+// show again afterwards.
 func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec int, state string) (albumOutcome, bool) {
 	end := time.Now().Add(e.secs(float64(sec)))
 	for {
@@ -614,19 +742,15 @@ func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec
 		if !e.sleepFor(ctx, min(left, e.secs(reopenCheckSec))) {
 			return albumStopped, false
 		}
-		if run.gaveUp {
-			continue
-		}
 		paused := e.stoppedFor(deviceID, run)
 		if paused < e.secs(reopenAfterSec) {
 			continue
 		}
 		if run.reopens >= maxReopens {
-			run.gaveUp = true
 			e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_STILL_STOPPED", "WARN",
-				fmt.Sprintf("Nhạc vẫn dừng sau %d lần mở lại album '%s'. Không mở lại nữa cho tới album kế tiếp: kiểm tra iPhone (app nhạc, tài khoản, mạng).",
+				fmt.Sprintf("Nhạc vẫn dừng sau %d lần mở lại album '%s': chuyển sang album kế tiếp và thử tiếp. Nếu cứ lặp lại, kiểm tra iPhone (app nhạc, tài khoản, mạng).",
 					maxReopens, run.item.Title))
-			continue
+			return albumSilent, false
 		}
 		if out, ok := e.reopen(ctx, deviceID, run, paused); !ok {
 			return out, false

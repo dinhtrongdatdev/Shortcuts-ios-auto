@@ -100,6 +100,31 @@ App iOS v3 vẫn kết nối được với server v4 nhưng chạy theo kiểu 
 - **Không cần sửa phím tắt** `MusicBridgeRunner`: app vẫn chỉ đưa cho Shortcuts chữ `play_pause` như cũ.
 - App iOS cũ (v4.1 trở xuống) vẫn chạy: server đổi `play`/`pause` thành `play_pause` cho các máy này, Dashboard hiện *"không rõ đang phát hay dừng"* và giữ nút Play/Pause cũ. Stop không gửi lệnh tạm dừng tới app cũ, vì lệnh đảo có thể làm nhạc đang dừng phát lên.
 
+### Bật/Tắt phát nhạc thay cho các nút Start, Stop, Play/Pause, Next
+
+Bảng *Danh sách Thiết bị iOS Kết nối* chỉ còn **một công tắc Bật/Tắt** mỗi máy (cột *Phát nhạc*) và nút Xóa. Thao tác hàng loạt chỉ còn **▶ Bật phát hàng loạt** và **■ Dừng hàng loạt**, cả hai đều hỏi xác nhận. Các nút Start Auto, Stop, Play/Pause, Next, Start All Online, Pause/Play tất cả và Batch Next đã bỏ.
+
+**Bật** để máy tự phát và không phải đụng tay nữa:
+- Máy online phát ngay. Máy đang phát thì giữ nguyên album.
+- Máy offline vẫn bật được: nó tự phát khi kết nối (`RESUMED_ON_CONNECT` trong Nhật ký). Dòng thiết bị hiện *"Đang bật: sẽ tự phát khi iPhone kết nối"*.
+- Trạng thái Bật được lưu lại. Máy rớt mạng lâu, kết nối lại, hay server khởi động lại đều tự phát tiếp, không phụ thuộc ô *Tự động bật phát* ở tab 4.
+- Danh sách album trống: máy chờ ở trạng thái *"Chờ danh sách album"* và phát ngay khi có album.
+- **Tự thử lại cho tới khi phát được nhạc** (app iOS v4.2 trở lên, loại báo được trạng thái nhạc):
+  - Nhạc dừng ngoài ý muốn hơn 25 giây thì server mở lại album.
+  - Sau 2 lần mở lại mà vẫn dừng, server ghi `MUSIC_STILL_STOPPED` và chuyển sang album kế tiếp để thử tiếp. Trước đây máy bỏ cuộc và đếm bài trong im lặng tới hết album.
+  - Nếu nhiều album liên tiếp đều không phát được, mỗi album sau chờ lâu hơn trước khi thử: 30 giây, 1 phút, 2 phút, 4 phút, tối đa 5 phút. Dòng tiến trình hiện *"Nhạc chưa phát được: thử album kế tiếp sau …"*. Khi một album phát hết bình thường, thời gian chờ trở về 0.
+  - Lệnh không tới được iPhone (không ACK) vẫn thử lại như cũ. Phím tắt ngừng chạy thì app iOS tự mở lại phím tắt, hoặc gửi thông báo.
+
+**Tắt** thì dừng điều phối và dừng nhạc ngay. Máy offline sẽ dừng nhạc khi kết nối lại. Máy giữ trạng thái tắt, kể cả khi kết nối lại hay server khởi động lại, cho tới khi được bật lại.
+
+Ô *Tự động bật phát cho iPhone mới kết nối* (tab 4) giờ chỉ áp dụng cho máy chưa từng được bật hay tắt trên dashboard.
+
+API (cho script ngoài):
+- `POST /api/v1/admin/devices/{id}/start` là Bật. Máy offline cũng trả 200, kèm `"waiting": true`.
+- `POST /api/v1/admin/devices/{id}/stop` là Tắt.
+- `POST /api/v1/admin/devices/batch-action` với `{"action": "enable_all"}` hoặc `{"action": "stop_all"}`.
+- Các lệnh cũ (`start_all`, `play`, `pause`, `next` và `POST /api/v1/admin/devices/{id}/command`) vẫn còn trong API nhưng không còn nút trên dashboard.
+
 ### Đặt tên hiển thị cho iPhone
 
 Từ iOS 16 tên máy thường chỉ là "iPhone", nên nhiều máy trùng tên. Bảng *Danh sách Thiết bị iOS Kết nối* có nút ✏️ cạnh tên để đặt tên riêng, ví dụ `Máy 01 - Kệ A`:

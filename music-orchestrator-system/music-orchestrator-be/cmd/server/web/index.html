@@ -102,6 +102,22 @@
     }
     .icon-btn:hover, .icon-btn:focus-visible { opacity: 1; border-color: var(--border); }
     dialog.modal.narrow { width: min(460px, 94vw); }
+    .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+    .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .switch .track {
+      position: relative; flex-shrink: 0; width: 46px; height: 26px; border-radius: 999px;
+      background: #475569; transition: background .15s;
+    }
+    .switch .track::after {
+      content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
+      border-radius: 50%; background: #f8fafc; transition: transform .15s;
+    }
+    .switch input:checked + .track { background: var(--success); }
+    .switch input:checked + .track::after { transform: translateX(20px); }
+    .switch input:focus-visible + .track { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .switch input:disabled + .track { opacity: .5; }
+    .switch-label { font-weight: 700; font-size: 0.85rem; min-width: 26px; color: var(--muted); }
+    .switch input:checked ~ .switch-label { color: var(--success); }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -140,11 +156,8 @@
         <div class="card-header">
           <h2>Danh sách Thiết bị iOS Kết nối</h2>
           <div class="actions">
-            <button class="btn success sm" onclick="batchAction('start_all')">Start All Online</button>
-            <button class="btn danger sm" onclick="batchAction('stop_all')">Stop All</button>
-            <button class="btn secondary sm" onclick="batchAction('pause')" title="Chỉ máy đang phát mới bị dừng. App iOS cũ không biết trạng thái nên được bỏ qua.">⏸ Pause tất cả</button>
-            <button class="btn secondary sm" onclick="batchAction('play')" title="Chỉ máy đang dừng mới được bật. App iOS cũ không biết trạng thái nên được bỏ qua.">▶ Play tất cả</button>
-            <button class="btn secondary sm" onclick="batchAction('next')">Batch Next</button>
+            <button class="btn success sm" onclick="batchAction('enable_all')" title="Bật tất cả máy: máy online phát ngay, máy offline tự phát khi kết nối. Máy đang phát giữ nguyên album.">▶ Bật phát hàng loạt</button>
+            <button class="btn danger sm" onclick="batchAction('stop_all')" title="Tắt tất cả máy và dừng nhạc. Máy offline dừng nhạc khi kết nối lại.">■ Dừng hàng loạt</button>
           </div>
         </div>
         <div style="overflow-x:auto;">
@@ -154,8 +167,7 @@
                 <th>Thiết bị</th>
                 <th>Trạng thái</th>
                 <th>Tiến trình hiện tại</th>
-                <th>Scheduler Worker</th>
-                <th>Lệnh tức thời</th>
+                <th>Phát nhạc (Bật/Tắt)</th>
               </tr>
             </thead>
             <tbody id="deviceTableBody"></tbody>
@@ -335,14 +347,14 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
               <label class="check">
                 <input id="randomAlbumOrder" type="checkbox" />
                 <span>Phát ngẫu nhiên thứ tự album/nền tảng trên từng máy<br>
-                  <small style="color:var(--muted)">Mỗi iPhone tự chọn ngẫu nhiên album xuất phát khi bấm Start và chọn ngẫu nhiên album kế tiếp ở mỗi lượt chuyển (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.</small></span>
+                  <small style="color:var(--muted)">Mỗi iPhone tự chọn ngẫu nhiên album xuất phát khi được bật và chọn ngẫu nhiên album kế tiếp ở mỗi lượt chuyển (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.</small></span>
               </label>
             </div>
             <div class="field">
               <label class="check">
                 <input id="autoStartDevices" type="checkbox" />
-                <span>Tự động khởi chạy Auto ngay khi iPhone kết nối<br>
-                  <small style="color:var(--muted)">Không cần bấm Start: mỗi khi một iPhone kết nối WebSocket (kể cả sau khi server khởi động lại) và danh sách album không trống, máy đó tự chạy. Máy rớt mạng rồi kết nối lại thì tiếp tục phiên đang chạy. Máy đã bấm Stop (hoặc Stop All) thì dừng nhạc ngay và giữ trạng thái dừng, kể cả khi kết nối lại hay server khởi động lại, cho tới khi bấm Start Auto hoặc Start All.</small></span>
+                <span>Tự động bật phát cho iPhone mới kết nối<br>
+                  <small style="color:var(--muted)">Áp dụng cho máy chưa từng được bật/tắt trên dashboard: khi kết nối (kể cả sau khi server khởi động lại) và danh sách album không trống, máy tự bật phát. Máy đã bật thì luôn tự phát lại khi kết nối, dù ô này tắt. Máy đã tắt (hoặc Dừng hàng loạt) thì dừng nhạc ngay và giữ trạng thái tắt cho tới khi bật lại.</small></span>
               </label>
             </div>
 

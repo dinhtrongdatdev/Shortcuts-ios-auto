@@ -326,15 +326,26 @@ func (h *Handler) noteManualPlayback(deviceID string, action models.ActionType) 
 	}
 }
 
+// StartWorker is the On switch of one phone. An offline phone is turned On
+// too and starts when it connects ("waiting": true); a phone already
+// playing keeps its album.
 func (h *Handler) StartWorker(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
-	if err := h.engine.StartDeviceWorker(deviceID); err != nil {
+	res, err := h.engine.EnableOne(deviceID)
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"worker_running": true, "device_id": deviceID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":        true,
+		"worker_running": res != scheduler.EnabledOffline,
+		"waiting":        res == scheduler.EnabledOffline,
+		"device_id":      deviceID,
+	})
 }
 
+// StopWorker is the Off switch of one phone: playback ends and the music is
+// paused now, or when an offline phone reconnects.
 func (h *Handler) StopWorker(w http.ResponseWriter, r *http.Request) {
 	deviceID := r.PathValue("id")
 	h.engine.StopDeviceWorker(deviceID)
@@ -350,6 +361,9 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
+	case "enable_all":
+		started, waiting, running := h.engine.EnableAll()
+		writeJSON(w, http.StatusOK, map[string]any{"started": started, "waiting": waiting, "running": running})
 	case "start_all":
 		count := h.engine.StartAllOnline()
 		writeJSON(w, http.StatusOK, map[string]any{"started": count})

@@ -1,6 +1,7 @@
 package scheduler
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -76,8 +77,9 @@ func TestShortDropKeepsWorkerOnDashboard(t *testing.T) {
 	}
 }
 
-// A drop longer than the grace period ends the worker; the log says why,
-// and the row shows Idle (not Offline) once the phone is back.
+// A drop longer than the grace period ends the worker and the log says why.
+// The phone is still On, so it plays again as soon as it is back, even with
+// auto start off.
 func TestLongDropStopsWorkerAndSaysWhy(t *testing.T) {
 	h := newHarness(t, []models.MediaItem{fastItem("a1", models.PlatformAppleMusic)})
 	dev := h.connect("ip1", "ack,heartbeat", true, true)
@@ -91,17 +93,17 @@ func TestLongDropStopsWorkerAndSaysWhy(t *testing.T) {
 	if n := countTelemetry(h, "WORKER_STOPPED_OFFLINE"); n != 1 {
 		t.Fatalf("WORKER_STOPPED_OFFLINE logged %d times, want 1", n)
 	}
-	if d := deviceRow(h, "ip1"); d.CurrentState != "Offline" {
-		t.Fatalf("still offline, state=%q", d.CurrentState)
+	if d := deviceRow(h, "ip1"); d.CurrentState != "Offline" || !d.Enabled {
+		t.Fatalf("still offline: state=%q enabled=%v, want Offline and still On", d.CurrentState, d.Enabled)
+	}
+	if !strings.Contains(lastTelemetry(h, "WORKER_STOPPED_OFFLINE"), "tự phát lại") {
+		t.Fatalf("the log should say the phone plays again when back: %q", lastTelemetry(h, "WORKER_STOPPED_OFFLINE"))
 	}
 
 	dev2 := h.connect("ip1", "ack,heartbeat", true, true)
-	if d := deviceRow(h, "ip1"); d.CurrentState != "Idle" || d.WorkerRunning {
-		t.Fatalf("back online without a worker: state=%q worker_running=%v, want Idle / false", d.CurrentState, d.WorkerRunning)
-	}
-	time.Sleep(30 * testUnit)
-	if n := len(dev2.commands()); n != 0 {
-		t.Fatalf("auto start is off, but the phone got %d commands after reconnecting", n)
+	waitFor(t, "plays again on reconnect", func() bool { return dev2.count(models.ActionOpenURL) >= 1 })
+	if n := countTelemetry(h, "RESUMED_ON_CONNECT"); n != 1 {
+		t.Fatalf("RESUMED_ON_CONNECT logged %d times, want 1", n)
 	}
 }
 

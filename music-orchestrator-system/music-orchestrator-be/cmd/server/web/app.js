@@ -78,7 +78,7 @@ async function loadDevices() {
 
   const tbody = document.getElementById("deviceTableBody");
   if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở App Swift trên iPhone và nhập Backend URL + Device API Token.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở App Swift trên iPhone và nhập Backend URL + Device API Token.</td></tr>`;
     return;
   }
 
@@ -96,17 +96,12 @@ async function loadDevices() {
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
-        ${stoppedHtml(d)}
+        ${switchNoteHtml(d)}
         ${shortcutStatusHtml(d)}
       </td>
-      <td><div class="actions">
-        <button class="btn success sm" onclick="deviceWorker('${d.id}', 'start')" ${!d.online ? 'disabled' : ''}>Start Auto</button>
-        <button class="btn danger sm" onclick="deviceWorker('${d.id}', 'stop')" title="${d.supports_playback ? "Dừng Auto và tạm dừng nhạc nếu đang phát" : "Dừng Auto (app iOS cũ: nhạc vẫn phát tiếp)"}">Stop</button>
-      </div></td>
-      <td><div class="actions">
-        ${playbackButtonHtml(d)}
-        <button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'next')" ${!d.online ? 'disabled' : ''}>Next</button>
-        <button class="btn danger sm" onclick="deleteDevice('${d.id}')">Xóa</button>
+      <td><div class="actions" style="align-items:center; justify-content:space-between;">
+        ${deviceSwitchHtml(d)}
+        <button class="btn danger sm" data-id="${escapeHtml(d.id)}" onclick="deleteDevice(this.dataset.id)">Xóa</button>
       </div></td>
     </tr>
   `).join("");
@@ -177,17 +172,42 @@ function playbackHtml(d) {
   return `<span class="sub" style="color:var(--muted)">Nhạc: chờ iPhone báo trạng thái…</span>`;
 }
 
-// One button that does what the current state calls for. Without a known
-// state (old app), only the blind toggle is possible.
-function playbackButtonHtml(d) {
-  const off = !d.online ? "disabled" : "";
-  if (d.supports_playback && d.playback_state === "playing") {
-    return `<button class="btn warning sm" onclick="sendDeviceCmd('${d.id}', 'pause')" ${off}>⏸ Pause</button>`;
+// The On/Off switch of a phone. On: the server plays on it and keeps
+// retrying until music plays, also after drops and restarts. Off: playback
+// ends and the music is paused.
+function deviceSwitchHtml(d) {
+  const on = !!(d.enabled || d.worker_running);
+  const title = on
+    ? "Đang bật: bấm để tắt (dừng phát nhạc)"
+    : "Đang tắt: bấm để bật (tự phát nhạc, tự thử lại tới khi phát được)";
+  return `<label class="switch" title="${title}">
+      <input type="checkbox" data-id="${escapeHtml(d.id)}" ${on ? "checked" : ""} onchange="setDeviceEnabled(this)" />
+      <span class="track"></span>
+      <span class="switch-label">${on ? "Bật" : "Tắt"}</span>
+    </label>`;
+}
+
+async function setDeviceEnabled(input) {
+  const id = input.dataset.id;
+  const on = input.checked;
+  input.disabled = true;
+  try {
+    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/${on ? "start" : "stop"}`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast("Lỗi: " + (data.error || "Không đổi được trạng thái"));
+    } else if (on) {
+      showToast(data.waiting
+        ? `Đã bật ${deviceNameOf(id)}: iPhone đang offline, sẽ tự phát khi kết nối`
+        : `Đã bật ${deviceNameOf(id)}: đang phát nhạc, tự thử lại tới khi phát được`);
+    } else {
+      showToast(`Đã tắt ${deviceNameOf(id)}: dừng phát nhạc`);
+    }
+  } finally {
+    await loadDevices();
+    refreshDevicesSoon();
+    loadTelemetry();
   }
-  if (d.supports_playback && d.playback_state === "paused") {
-    return `<button class="btn success sm" onclick="sendDeviceCmd('${d.id}', 'play')" ${off}>▶ Play</button>`;
-  }
-  return `<button class="btn secondary sm" onclick="sendDeviceCmd('${d.id}', 'play_pause')" ${off} title="Không biết máy đang phát hay dừng: lệnh này chỉ đảo trạng thái">Play/Pause</button>`;
 }
 
 let cachedCatalog = [];
@@ -491,27 +511,6 @@ async function deleteCatalogItem(id) {
   loadCatalog();
 }
 
-async function deviceWorker(id, action) {
-  const res = await apiFetch(`/api/v1/admin/devices/${id}/${action}`, { method: "POST" });
-  const data = await res.json();
-  if (!res.ok) showToast("Lỗi: " + data.error);
-  else if (action === "stop") showToast(`Đã dừng ${deviceNameOf(id)}: máy giữ trạng thái dừng tới khi bấm Start Auto`);
-  else showToast(`Đã gửi lệnh ${action.toUpperCase()} tới ${deviceNameOf(id)}`);
-  loadDevices();
-  refreshDevicesSoon();
-  loadTelemetry();
-}
-
-async function sendDeviceCmd(id, action) {
-  const res = await apiFetch(`/api/v1/admin/devices/${id}/command`, {
-    method: "POST",
-    body: JSON.stringify({ action })
-  });
-  if (res.ok) showToast(`Đã đẩy lệnh ${action} tới ${deviceNameOf(id)}`);
-  else showToast("Lỗi: " + ((await res.json()).error || "Không gửi được lệnh"));
-  refreshDevicesSoon();
-}
-
 // "Máy 01 (ID abc…)" for toasts and confirms; the ID alone when unnamed.
 function deviceNameOf(id) {
   const d = cachedDevices.find(x => x.id === id);
@@ -519,8 +518,8 @@ function deviceNameOf(id) {
   return label ? `${label} (${id})` : id;
 }
 
-// The iPhone reports the new playback state a moment after Shortcuts runs
-// the command; look again then instead of waiting for the 5s refresh.
+// The iPhone reports the new playback state a moment after it gets the
+// command; look again then instead of waiting for the 5s refresh.
 function refreshDevicesSoon() {
   setTimeout(loadDevices, 1500);
   setTimeout(loadDevices, 4000);
@@ -532,26 +531,33 @@ async function deleteDevice(id) {
   loadDevices();
 }
 
+// The two batch actions: turn every phone On, or every phone Off.
 async function batchAction(action) {
+  const n = cachedDevices.length;
+  if (n === 0) return showToast("Chưa có thiết bị nào");
+  const question = action === "enable_all"
+    ? `Bật phát nhạc cho tất cả ${n} máy? Máy đang phát giữ nguyên album, máy offline sẽ tự phát khi kết nối.`
+    : `Dừng phát nhạc trên tất cả ${n} máy? Các máy giữ trạng thái tắt cho tới khi bật lại.`;
+  if (!confirm(question)) return;
   const res = await apiFetch("/api/v1/admin/devices/batch-action", {
     method: "POST",
     body: JSON.stringify({ action })
   });
-  if (res.ok) {
-    const data = await res.json();
-    let msg = `Đã thực thi lệnh hàng loạt: ${action}`;
-    if (action === "stop_all") {
-      msg = `Đã dừng ${data.stopped} máy`;
-      if (data.offline > 0) msg += ` (${data.offline} máy offline sẽ dừng khi kết nối lại)`;
-    } else if (data.sent !== undefined) {
-      msg = `Đã gửi ${action} tới ${data.sent} máy`;
-      if (data.skipped) msg += ` (bỏ qua ${data.skipped} máy dùng app iOS cũ, không biết đang phát hay dừng)`;
-    }
-    showToast(msg);
-    loadDevices();
-    refreshDevicesSoon();
-    loadTelemetry();
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không thực hiện được"));
+  let msg;
+  if (action === "enable_all") {
+    msg = `Đã bật: ${data.started} máy bắt đầu phát`;
+    if (data.running) msg += `, ${data.running} máy đang phát giữ nguyên`;
+    if (data.waiting) msg += `, ${data.waiting} máy offline sẽ tự phát khi kết nối`;
+  } else {
+    msg = `Đã tắt ${data.stopped} máy`;
+    if (data.offline) msg += ` (${data.offline} máy offline sẽ dừng nhạc khi kết nối lại)`;
   }
+  showToast(msg);
+  loadDevices();
+  refreshDevicesSoon();
+  loadTelemetry();
 }
 
 async function loadTelemetry() {
@@ -724,10 +730,17 @@ function fmtAgo(sec) {
 // What the iPhone itself reports, as opposed to the server's own timers.
 // A phone stopped from the dashboard stays stopped (auto-start skips it)
 // until Start is pressed.
-function stoppedHtml(d) {
-  if (!d.stopped_by_user) return "";
-  const pending = d.stop_undelivered ? " Lệnh dừng sẽ gửi khi iPhone kết nối lại." : "";
-  return `<span class="sub warn-text">Đã dừng bằng tay: không tự chạy lại cho tới khi bấm Start Auto.${pending}</span>`;
+// What the switch means for this phone right now, when it is not obvious
+// from the state line.
+function switchNoteHtml(d) {
+  if (d.stopped_by_user) {
+    const pending = d.stop_undelivered ? " Lệnh dừng nhạc sẽ gửi khi iPhone kết nối lại." : "";
+    return `<span class="sub warn-text">Đã tắt: không tự phát lại cho tới khi bật.${pending}</span>`;
+  }
+  if (d.enabled && !d.online) {
+    return `<span class="sub" style="color:var(--muted)">Đang bật: sẽ tự phát khi iPhone kết nối</span>`;
+  }
+  return "";
 }
 
 function shortcutStatusHtml(d) {
