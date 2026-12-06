@@ -41,7 +41,19 @@ type Store struct {
 	closeOnce  sync.Once
 	// rng picks random albums when the list is replaced (under mu).
 	rng *rand.Rand
+	// hints are what the iPhone last said about a platform failing
+	// (AUTOPLAY_FAILED), by deviceID|platform, for the message written when
+	// the platform is paused. Memory only (under mu).
+	hints map[string]platformHint
 }
+
+type platformHint struct {
+	msg string
+	at  time.Time
+}
+
+// platformHintTTL: an older hint is not about the albums failing now.
+const platformHintTTL = 10 * time.Minute
 
 func New(cfg *config.Config) (*Store, error) {
 	s := &Store{
@@ -61,6 +73,7 @@ func New(cfg *config.Config) (*Store, error) {
 	s.stop = make(chan struct{})
 	s.stopped = make(chan struct{})
 	s.rng = rand.New(rand.NewSource(time.Now().UnixNano()))
+	s.hints = make(map[string]platformHint)
 	if err := s.load(cfg); err != nil {
 		return nil, err
 	}
@@ -450,6 +463,97 @@ func (s *Store) ClearIdentify(id, pingID string) {
 	}
 }
 
+// RecordPlatformSilent counts album (a catalog ID) of platform p that opened
+// on the phone but never played, and pauses p there after PlatformBlockAfter
+// different albums in a row or a failed retry; the album that failed last
+// time failing again is not counted (see models.RecordPlatformSilent). msg is the reason
+// kept for the dashboard when p is paused; retry gives the pause length for
+// a level. It returns p's issue and whether p was paused just now; a pause is
+// saved at once.
+func (s *Store) RecordPlatformSilent(id string, p models.Platform, album, msg string, now time.Time, retry func(level int) time.Duration) (models.PlatformIssue, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.PlatformIssue{}, false
+	}
+	var iss models.PlatformIssue
+	var blocked bool
+	dev.PlatformIssues, iss, blocked = models.RecordPlatformSilent(dev.PlatformIssues, p, album, msg, now, retry)
+	if blocked {
+		_ = s.saveLocked()
+	} else {
+		s.markDirtyLocked()
+	}
+	return iss, blocked
+}
+
+// PlatformPlayed notes that an album of p plays on the phone: p's issue, if
+// any, is over. It returns the issue when p had been paused (Level > 0),
+// so the engine can log that p plays again.
+func (s *Store) PlatformPlayed(id string, p models.Platform) (models.PlatformIssue, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.PlatformIssue{}, false
+	}
+	var removed models.PlatformIssue
+	var had bool
+	dev.PlatformIssues, removed, had = models.RemovePlatformIssue(dev.PlatformIssues, p)
+	if !had {
+		return models.PlatformIssue{}, false
+	}
+	if removed.Level == 0 {
+		s.markDirtyLocked()
+		return removed, false
+	}
+	_ = s.saveLocked()
+	return removed, true
+}
+
+// RetryPlatformNow ends the pause of p on the phone ("Thử lại ngay" on the
+// dashboard): its next album is the retry (see models.RetryPlatformNow). It
+// returns p's issue, and false when p is not paused there. Saved at once.
+func (s *Store) RetryPlatformNow(id string, p models.Platform, now time.Time) (models.PlatformIssue, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.PlatformIssue{}, false
+	}
+	var iss models.PlatformIssue
+	var paused bool
+	dev.PlatformIssues, iss, paused = models.RetryPlatformNow(dev.PlatformIssues, p, now)
+	if paused {
+		_ = s.saveLocked()
+	}
+	return iss, paused
+}
+
+// NotePlatformHint keeps what the iPhone said about platform p failing
+// (AUTOPLAY_FAILED from the app), for the message written if p gets paused.
+func (s *Store) NotePlatformHint(id string, p models.Platform, msg string, at time.Time) {
+	if msg == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.hints[id+"|"+string(p)] = platformHint{msg: msg, at: at}
+}
+
+// PlatformHint is the iPhone's last word on platform p failing, if it came
+// within platformHintTTL of now; else "".
+func (s *Store) PlatformHint(id string, p models.Platform, now time.Time) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	h, ok := s.hints[id+"|"+string(p)]
+	if !ok || now.Sub(h.at) > platformHintTTL {
+		return ""
+	}
+	return h.msg
+}
+
 // SetManualPause records a pause pressed on the dashboard; a zero time
 // (Play pressed) clears it. Unlike UpdateDeviceProgress it leaves LastSeen
 // alone: the phone did nothing.
@@ -491,6 +595,9 @@ func (s *Store) DeleteDevice(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.data.Devices, id)
+	for _, p := range models.AllPlatforms {
+		delete(s.hints, id+"|"+string(p))
+	}
 	_ = s.saveLocked()
 }
 
@@ -827,9 +934,10 @@ func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) in
 }
 
 // allowedLocked reports whether album i of the list may play on dev: its
-// platform is on for the phone. A nil dev (not saved yet) plays anything.
+// platform is on for the phone and not paused for errors. A nil dev (not
+// saved yet) plays anything.
 func (s *Store) allowedLocked(dev *models.Device, i int) bool {
-	return dev == nil || dev.PlatformOn(s.data.Catalog[i].Platform)
+	return dev == nil || dev.PlatformUsable(s.data.Catalog[i].Platform, time.Now())
 }
 
 // nextAllowedLocked is the first album at or after from (wrapping round the

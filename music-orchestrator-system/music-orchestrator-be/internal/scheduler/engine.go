@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
@@ -54,15 +55,22 @@ type Engine struct {
 	spotify SpotifyLinks
 	// unit is the real length of one rule "second". Tests shrink it.
 	unit time.Duration
+	// platformRetry is how long pause number level of a failing platform
+	// lasts (models.PlatformRetrySec). Tests shorten it.
+	platformRetry func(level int) time.Duration
 }
 
 func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
-	return &Engine{
+	e := &Engine{
 		workers: make(map[string]worker),
 		store:   st,
 		hub:     hub,
 		unit:    time.Second,
 	}
+	e.platformRetry = func(level int) time.Duration {
+		return e.secs(float64(models.PlatformRetrySec(level)))
+	}
+	return e
 }
 
 // SetSpotifyLinks makes Spotify albums open with a link that plays them.
@@ -561,9 +569,11 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	// Albums in a row that would not play: each one waits longer before the
 	// next, so a phone that cannot play is not hammered.
 	silentAlbums := 0
-	// Whether the list has no album of the platforms on for this phone; the
-	// log says so once each time it starts.
+	// Whether the list has no album of the platforms on for this phone, and
+	// whether every platform with albums is paused for errors; the log says
+	// so once each time it starts.
 	noAllowedAlbum := false
+	allPaused := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -595,10 +605,25 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 		albumIdx %= len(catalog)
 		item := catalog[albumIdx]
-		if !dev.PlatformOn(item.Platform) {
-			// Its platform is turned off for this phone: move to an album
-			// it may play, or wait for the list or the platforms to change.
+		if !dev.PlatformUsable(item.Platform, time.Now()) {
+			// Its platform is turned off for this phone, or paused for
+			// errors: move to an album it may play, or wait for the list,
+			// the platforms or the end of a pause.
 			if e.store.MoveToAllowedAlbum(deviceID, rng) {
+				continue
+			}
+			if paused, until := pausedWithAlbums(dev, catalog, time.Now()); len(paused) > 0 {
+				wait := e.ruleSecs(time.Until(until))
+				if !allPaused {
+					allPaused = true
+					e.logEvent(deviceID, "", "", "PLATFORMS_ALL_BLOCKED", "WARN",
+						fmt.Sprintf("Mọi nền tảng có album của máy này đang tạm ngưng vì lỗi (%s): máy chờ, tự thử lại sau %s, hoặc bấm Thử lại ngay trên dashboard.",
+							strings.Join(paused, ", "), durationText(wait)))
+				}
+				e.setState(deviceID, "Mọi nền tảng đang lỗi: tự thử lại sau "+durationText(wait))
+				if !e.sleep(ctx, float64(min(10, max(1, wait)))) {
+					return
+				}
 				continue
 			}
 			if !noAllowedAlbum {
@@ -613,6 +638,7 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			continue
 		}
 		noAllowedAlbum = false
+		allPaused = false
 		rule := item.Rule
 		rule.Normalize(item.Platform)
 
@@ -629,7 +655,14 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			}
 		case albumSilent:
 			silentAlbums++
+			paused := e.platformSilent(deviceID, item)
 			e.store.AdvanceAlbum(deviceID, item, rng)
+			if paused {
+				// The next album is of another platform (or the phone waits
+				// for one): no reason to hold it back.
+				silentAlbums = 0
+				break
+			}
 			if wait := silentRetrySec(silentAlbums); wait > 0 {
 				e.setState(deviceID, fmt.Sprintf("Nhạc chưa phát được: thử album kế tiếp sau %ds", wait))
 				if !e.sleep(ctx, float64(wait)) {
@@ -655,6 +688,111 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			return
 		}
 	}
+}
+
+// platformSilent counts an album that opened but never played against its
+// platform on the phone (models.RecordPlatformSilent) and reports whether
+// that paused the platform there. Only a phone that reports the playback
+// state gets here, and NO_ACK or a stalled Shortcuts never does: those are
+// the phone's trouble, not the platform's. The album that failed last time
+// failing again is logged (ALBUM_SILENT_AGAIN) and not counted.
+func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok {
+		return false
+	}
+	now := time.Now()
+	p := item.Platform
+	label := models.PlatformLabel(p)
+	if models.RepeatSilentAlbum(dev.PlatformIssues, p, item.ID) {
+		e.logEvent(deviceID, "", p, "ALBUM_SILENT_AGAIN", "WARN",
+			fmt.Sprintf("Album '%s' lại không phát, như lần trước: không tính thêm lỗi cho %s, vì có thể chính album này lỗi (không có ở quốc gia của tài khoản, đã bị gỡ). Album này cứ không phát thì kiểm tra hoặc xóa nó ở Danh mục Album.",
+				item.Title, label))
+		return false
+	}
+	why := fmt.Sprintf("%d album khác nhau liền mở mà không phát", models.PlatformBlockAfter)
+	if old, had := dev.IssueFor(p); had && old.Level > 0 && !now.Before(old.BlockedUntil) {
+		why = "thử lại sau lần tạm ngưng trước vẫn không phát"
+	}
+	why += fmt.Sprintf(" (có thể tài khoản %s bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)", label)
+	if hint := e.store.PlatformHint(deviceID, p, now); hint != "" {
+		why += ". iPhone báo: " + hint
+	}
+	iss, paused := e.store.RecordPlatformSilent(deviceID, p, item.ID, why, now, e.platformRetry)
+	if !paused {
+		return false
+	}
+	e.logEvent(deviceID, "", p, "PLATFORM_BLOCKED", "WARN",
+		fmt.Sprintf("Tạm ngưng %s trên máy này trong %s (lần %d): %s. Máy phát các nền tảng khác; sửa xong thì bấm Thử lại ngay trên dashboard.",
+			label, durationText(e.ruleSecs(iss.BlockedUntil.Sub(now))), iss.Level, why))
+	return true
+}
+
+// notePlaying clears the album's platform of errors on the phone the first
+// time the music is seen playing during the album: the platform works.
+func (e *Engine) notePlaying(deviceID string, run *albumRun) {
+	if run.played {
+		return
+	}
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok || !dev.Online || !dev.SupportsPlayback || dev.PlaybackState != models.PlaybackPlaying {
+		return
+	}
+	run.played = true
+	if iss, wasPaused := e.store.PlatformPlayed(deviceID, run.item.Platform); wasPaused {
+		e.logEvent(deviceID, run.task, run.item.Platform, "PLATFORM_RECOVERED", "OK",
+			fmt.Sprintf("%s phát lại được trên máy này (album '%s') sau %d lần tạm ngưng: bỏ khỏi danh sách nền tảng lỗi.",
+				models.PlatformLabel(run.item.Platform), run.item.Title, iss.Level))
+	}
+}
+
+// pausedWithAlbums lists the platforms the phone has albums of in the list,
+// turned on but paused for errors at now (labels, in list order), and when
+// the first of those pauses ends.
+func pausedWithAlbums(dev *models.Device, catalog []models.MediaItem, now time.Time) ([]string, time.Time) {
+	var labels []string
+	var first time.Time
+	seen := map[models.Platform]bool{}
+	for _, item := range catalog {
+		p := item.Platform
+		if seen[p] || !dev.PlatformOn(p) || !dev.PlatformBlocked(p, now) {
+			continue
+		}
+		seen[p] = true
+		labels = append(labels, models.PlatformLabel(p))
+		if iss, _ := dev.IssueFor(p); first.IsZero() || iss.BlockedUntil.Before(first) {
+			first = iss.BlockedUntil
+		}
+	}
+	return labels, first
+}
+
+// ruleSecs turns a real duration into rule seconds (Engine.unit), rounded
+// up, at least 0.
+func (e *Engine) ruleSecs(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int((d + e.unit - 1) / e.unit)
+}
+
+// durationText says a number of seconds in words: "45 giây", "30 phút",
+// "1 giờ 30 phút".
+func durationText(sec int) string {
+	switch {
+	case sec < 60:
+		return fmt.Sprintf("%d giây", sec)
+	case sec < 3600:
+		return fmt.Sprintf("%d phút", (sec+59)/60)
+	}
+	h, m := sec/3600, (sec%3600+59)/60
+	if m == 60 {
+		h, m = h+1, 0
+	}
+	if m == 0 {
+		return fmt.Sprintf("%d giờ", h)
+	}
+	return fmt.Sprintf("%d giờ %d phút", h, m)
 }
 
 // silentRetrySec is the wait before the next album after n albums in a row
@@ -704,6 +842,9 @@ type albumRun struct {
 	// longer than reopenAfterSec, stopped on its own.
 	wantPlayingSince time.Time
 	reopens          int
+	// played: the music was seen playing during this album, and the
+	// platform's errors on the phone were cleared.
+	played bool
 }
 
 // pressPlay starts an album the iOS app cannot start itself. The link only
@@ -829,12 +970,13 @@ func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
 
 // albumStillWanted reports whether the album playing may go on, else why
 // not: albumChanged when it left the list, albumPlatformOff when its
-// platform was turned off for the phone on the dashboard.
+// platform was turned off for the phone on the dashboard or paused for
+// errors.
 func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome, bool) {
 	if !e.store.HasCatalogItem(run.item.ID) {
 		return albumChanged, false
 	}
-	if dev, ok := e.store.GetDevice(deviceID); ok && !dev.PlatformOn(run.item.Platform) {
+	if dev, ok := e.store.GetDevice(deviceID); ok && !dev.PlatformUsable(run.item.Platform, time.Now()) {
 		return albumPlatformOff, false
 	}
 	return 0, true
@@ -854,6 +996,9 @@ func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item mod
 		return false
 	}
 	msg := fmt.Sprintf("Đã tắt %s cho máy này trên dashboard: dừng album '%s'", label, item.Title)
+	if dev.PlatformOn(p) {
+		msg = fmt.Sprintf("%s đang tạm ngưng vì lỗi trên máy này: dừng album '%s'", label, item.Title)
+	}
 	if dev.SupportsPlayback {
 		e.setState(deviceID, fmt.Sprintf("Tắt nhạc %s (nền tảng vừa bị tắt cho máy này)", label))
 		res := e.dispatch(ctx, deviceID, models.CommandPayload{
@@ -931,6 +1076,7 @@ func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec
 		if out, ok := e.albumStillWanted(deviceID, run); !ok {
 			return out, false
 		}
+		e.notePlaying(deviceID, run)
 		paused := e.stoppedFor(deviceID, run)
 		if paused < e.secs(reopenAfterSec) {
 			continue

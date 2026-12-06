@@ -78,6 +78,7 @@ async function loadDevices() {
   devices.sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b), "vi", { numeric: true, sensitivity: "base" })
     || a.id.localeCompare(b.id));
   cachedDevices = devices;
+  renderPlatformIssues();
 
   document.getElementById("statTotalDev").innerText = devices.length;
   document.getElementById("statOnlineDev").innerText = devices.filter(d => d.online).length;
@@ -296,16 +297,124 @@ function platformSwitchesHtml(d) {
   const off = d.disabled_platforms || [];
   const rows = PLATFORMS.map(p => {
     const on = !off.includes(p.id);
-    const title = on
+    const issue = on ? pausedIssues(d).find(i => i.platform === p.id) : null;
+    let title = on
       ? `Đang bật: máy này phát album ${p.label}. Bấm để tắt nếu iPhone không cài app ${p.label}.`
       : `Đang tắt: máy này không mở album ${p.label}. Bấm để bật.`;
-    return `<label class="switch mini" title="${title}">
+    if (issue) title = `Đang tạm ngưng vì lỗi: ${issue.message} ${retryText(issue)}. ` + title;
+    return `<label class="switch mini" title="${escapeHtml(title)}">
         <input type="checkbox" data-id="${escapeHtml(d.id)}" data-platform="${p.id}" ${on ? "checked" : ""} onchange="setDevicePlatform(this)" />
         <span class="track"></span>
-        <span class="plat-name">${p.label}</span>
+        <span class="plat-name">${p.label}${issue ? ` <span class="plat-warn">⚠️ lỗi</span>` : ""}</span>
       </label>`;
   }).join("");
   return `<div class="plat-list">${rows}</div>${platformNoteHtml(d)}`;
+}
+
+// --- Platforms failing on a phone (paused by the server) ---
+
+// The phone's platforms paused for errors (server: models.PlatformIssue
+// with level > 0), leaving out those turned off on the dashboard.
+function pausedIssues(d) {
+  const off = d.disabled_platforms || [];
+  return (d.platform_issues || []).filter(i => i.level > 0 && !off.includes(i.platform));
+}
+
+function platformLabel(id) {
+  const p = PLATFORMS.find(x => x.id === id);
+  return p ? p.label : id;
+}
+
+// Seconds until ts (negative once passed), or null when unset.
+function secondsUntil(ts) {
+  const ago = secondsAgo(ts);
+  if (ago === null) return null;
+  return Math.round((new Date(ts).getTime() - Date.now()) / 1000);
+}
+
+// When the server tries the platform again: a time while paused, then
+// "Đang thử lại" until an album of it plays (cleared) or fails (paused
+// again for longer).
+function retryText(issue) {
+  const left = secondsUntil(issue.blocked_until);
+  if (left === null || left <= 0) return "Đang thử lại: chờ album kế tiếp của nền tảng này";
+  const at = new Date(issue.blocked_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const mins = Math.ceil(left / 60), h = Math.floor(mins / 60), m = mins % 60;
+  const inText = h === 0 ? `${m} phút` : (m === 0 ? `${h} giờ` : `${h} giờ ${m} phút`);
+  return `Tự thử lại lúc ${at} (còn ${inText})`;
+}
+
+// The card "Nền tảng đang lỗi" at the top of tab 1: one row per paused
+// platform of each phone, hidden while there is none.
+function renderPlatformIssues() {
+  const rows = [];
+  for (const d of cachedDevices) {
+    for (const issue of pausedIssues(d)) rows.push({ d, issue });
+  }
+  const card = document.getElementById("platformIssuesCard");
+  if (rows.length === 0) {
+    card.style.display = "none";
+    return;
+  }
+  card.style.display = "";
+  document.getElementById("platformIssuesTitle").innerText = `⚠️ Nền tảng đang lỗi (${rows.length})`;
+  const order = id => PLATFORMS.findIndex(p => p.id === id);
+  rows.sort((a, b) => deviceLabel(a.d).localeCompare(deviceLabel(b.d), "vi", { numeric: true, sensitivity: "base" })
+    || order(a.issue.platform) - order(b.issue.platform));
+  document.getElementById("platformIssuesBody").innerHTML = rows.map(({ d, issue }) => {
+    const since = secondsAgo(issue.since);
+    const attrs = `data-id="${escapeHtml(d.id)}" data-platform="${escapeHtml(issue.platform)}"`;
+    return `<tr>
+      <td><strong>${escapeHtml(deviceLabel(d) || d.id)}</strong><small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)}${d.online ? "" : " • OFFLINE"}</small></td>
+      <td><strong class="warn-text">${escapeHtml(platformLabel(issue.platform))}</strong>${issue.level > 1 ? `<small class="sub" style="color:var(--muted)">tạm ngưng lần ${issue.level}</small>` : ""}</td>
+      <td><small>${escapeHtml(issue.message || "")}</small></td>
+      <td><small>${since === null ? "-" : fmtAgo(since)}</small></td>
+      <td><small>${escapeHtml(retryText(issue))}</small></td>
+      <td><div class="actions">
+        <button class="btn secondary sm" ${attrs} onclick="retryPlatform(this)" title="Đã sửa xong (đăng nhập lại, cài lại app...): cho máy mở album của nền tảng này ngay">↻ Thử lại ngay</button>
+        <button class="btn danger sm" ${attrs} onclick="turnPlatformOff(this)" title="Tắt hẳn nền tảng này cho máy (như công tắc ở cột Nền tảng)">Tắt hẳn</button>
+      </div></td>
+    </tr>`;
+  }).join("");
+}
+
+async function retryPlatform(btn) {
+  const { id, platform } = btn.dataset;
+  btn.disabled = true;
+  try {
+    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/platforms/${encodeURIComponent(platform)}/retry`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không thử lại được"));
+    showToast(`Đã cho ${deviceNameOf(id)} thử lại ${platformLabel(platform)} từ album kế tiếp`, 4000);
+    await loadDevices();
+    loadTelemetry();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function turnPlatformOff(btn) {
+  const { id, platform } = btn.dataset;
+  const d = cachedDevices.find(x => x.id === id);
+  if (!d) return;
+  const off = new Set(d.disabled_platforms || []);
+  off.add(platform);
+  if (off.size >= PLATFORMS.length) return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
+  if (!confirm(`Tắt hẳn ${platformLabel(platform)} cho ${deviceNameOf(id)}? Máy không mở album ${platformLabel(platform)} nữa cho tới khi bật lại ở cột Nền tảng.`)) return;
+  btn.disabled = true;
+  try {
+    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ platforms: { [platform]: false } })
+    });
+    const data = await res.json();
+    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không tắt được nền tảng"));
+    showToast(`Đã tắt ${platformLabel(platform)} cho ${deviceNameOf(id)}`);
+    await loadDevices();
+    loadTelemetry();
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // Warns when the album list has nothing this phone may play.

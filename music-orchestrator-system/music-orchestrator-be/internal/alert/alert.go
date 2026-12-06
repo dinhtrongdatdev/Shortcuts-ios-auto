@@ -1,5 +1,6 @@
 // Package alert tells people outside the dashboard when an iPhone loses its
-// connection to the server: a Telegram bot posts the message to a group,
+// connection to the server, or when a music platform is paused on an iPhone
+// because it fails there: a Telegram bot posts the message to a group,
 // channel or person (Telegram Bot API, sendMessage).
 package alert
 
@@ -20,7 +21,11 @@ import (
 const (
 	EventOffline = "device_offline"
 	EventOnline  = "device_online"
-	EventTest    = "test"
+	// A platform paused on a phone because its albums would not play, and
+	// the same platform playing there again.
+	EventPlatformPaused = "platform_paused"
+	EventPlatformBack   = "platform_back"
+	EventTest           = "test"
 )
 
 // Message is one Telegram message: what happened, to which phones, and the
@@ -49,7 +54,7 @@ func TargetFromSettings(st models.SystemSettings) Target {
 func TestMessage(now time.Time) Message {
 	return Message{
 		Event: EventTest,
-		Text:  fmt.Sprintf("🔔 MusicBridge: tin nhắn thử cảnh báo mạng iPhone, gửi từ Dashboard lúc %s.", now.Format("15:04:05 02/01")),
+		Text:  fmt.Sprintf("🔔 MusicBridge: tin nhắn thử cảnh báo iPhone, gửi từ Dashboard lúc %s.", now.Format("15:04:05 02/01")),
 	}
 }
 
@@ -249,10 +254,12 @@ func grouped(event string, lines []line, header, footer string) []Message {
 			fmt.Fprintf(&b, " (phần %d/%d)", i+1, len(parts))
 		}
 		b.WriteString(":")
-		ids := make([]string, len(part))
-		for j, l := range part {
+		var ids []string
+		for _, l := range part {
 			b.WriteString("\n" + l.text)
-			ids[j] = l.id
+			if !slices.Contains(ids, l.id) { // two platforms of one phone
+				ids = append(ids, l.id)
+			}
 		}
 		if footer != "" {
 			b.WriteString("\n" + footer)
@@ -279,6 +286,9 @@ type Monitor struct {
 	mu sync.Mutex
 	// Devices reported offline, with the drop time, until they come back.
 	alerted map[string]time.Time
+	// Platforms paused on a phone that were reported (or already paused
+	// when the server started), by platformKey, until they play again.
+	platforms map[string]platformAlert
 
 	// Messages go out one at a time, in order, so a group never sees
 	// "back online" after the next "offline" for the same phone.
@@ -299,7 +309,17 @@ func NewMonitor(st *store.Store, tg Telegram) *Monitor {
 		maxRetryWait: time.Minute,
 		startedAt:    time.Now(),
 		alerted:      make(map[string]time.Time),
+		platforms:    make(map[string]platformAlert),
 		queue:        make(chan job, 100),
+	}
+	// Pauses saved from before the start were reported by the server that
+	// was running then: not again. That they end is still reported.
+	for _, d := range st.ListDevices() {
+		for _, iss := range d.PlatformIssues {
+			if iss.Level > 0 {
+				m.platforms[platformKey(d.ID, iss.Platform)] = platformAlert{deviceID: d.ID, platform: iss.Platform, since: iss.Since}
+			}
+		}
 	}
 	go m.worker()
 	return m
@@ -333,7 +353,8 @@ func (m *Monitor) check(ctx context.Context, now time.Time) {
 	var ups []recovery
 	var downs []*models.Device
 	present := make(map[string]bool)
-	for _, d := range m.store.ListDevices() {
+	devs := m.store.ListDevices()
+	for _, d := range devs {
 		present[d.ID] = true
 		// The outage we reported is over: the phone is back, or it came
 		// back and dropped again between two checks (a newer drop time).
@@ -372,6 +393,137 @@ func (m *Monitor) check(ctx context.Context, now time.Time) {
 	for _, msg := range offlineMessages(downs, now) {
 		m.enqueue(ctx, target, msg)
 	}
+	back, paused := m.checkPlatforms(devs, enabled, st.AlertOnRecovery)
+	for _, msg := range platformBackMessages(back, now) {
+		m.enqueue(ctx, target, msg)
+	}
+	for _, msg := range platformPausedMessages(paused, now) {
+		m.enqueue(ctx, target, msg)
+	}
+}
+
+// platformAlert is a platform pause on a phone known to the monitor; since
+// is the issue's first failure, which tells it from a later pause.
+type platformAlert struct {
+	deviceID string
+	platform models.Platform
+	since    time.Time
+}
+
+func platformKey(deviceID string, p models.Platform) string { return deviceID + "|" + string(p) }
+
+// platformEvent is a platform paused on a phone, or playing there again.
+type platformEvent struct {
+	dev   *models.Device
+	iss   models.PlatformIssue // paused: the issue now
+	since time.Time            // back: when the failures began
+	p     models.Platform
+}
+
+// checkPlatforms compares the paused platforms (PlatformIssue.Level > 0)
+// with the ones known, and returns those that play again and those newly
+// paused. A pause that ends and a new one that begins between two checks
+// (another first-failure time) gives both. Called with m.mu held.
+func (m *Monitor) checkPlatforms(devs []*models.Device, enabled, onRecovery bool) (back, paused []platformEvent) {
+	byID := make(map[string]*models.Device, len(devs))
+	pausedNow := make(map[string]platformEvent)
+	for _, d := range devs {
+		byID[d.ID] = d
+		for _, iss := range d.PlatformIssues {
+			if iss.Level > 0 {
+				pausedNow[platformKey(d.ID, iss.Platform)] = platformEvent{dev: d, iss: iss, p: iss.Platform}
+			}
+		}
+	}
+	for key, a := range m.platforms {
+		d, ok := byID[a.deviceID]
+		if !ok { // phone deleted from the dashboard
+			delete(m.platforms, key)
+			continue
+		}
+		if now, still := pausedNow[key]; still && now.iss.Since.Equal(a.since) {
+			continue
+		}
+		// Only an album that plays ends a pause ("Thử lại ngay" keeps it
+		// until the retry plays), so this is the platform playing again.
+		delete(m.platforms, key)
+		if enabled && onRecovery {
+			back = append(back, platformEvent{dev: d, p: a.platform, since: a.since})
+		}
+	}
+	if enabled {
+		for key, e := range pausedNow {
+			if _, known := m.platforms[key]; known {
+				continue
+			}
+			m.platforms[key] = platformAlert{deviceID: e.dev.ID, platform: e.p, since: e.iss.Since}
+			paused = append(paused, e)
+		}
+	}
+	byPhone := func(a, b platformEvent) int {
+		if c := byName(a.dev, b.dev); c != 0 {
+			return c
+		}
+		return slices.Index(models.AllPlatforms, a.p) - slices.Index(models.AllPlatforms, b.p)
+	}
+	slices.SortFunc(back, byPhone)
+	slices.SortFunc(paused, byPhone)
+	return back, paused
+}
+
+// retryWhen says when a paused platform is tried again.
+func retryWhen(iss models.PlatformIssue, now time.Time) string {
+	if !now.Before(iss.BlockedUntil) {
+		return "đang thử lại ở album kế tiếp"
+	}
+	return "tự thử lại lúc " + iss.BlockedUntil.Format("15:04 02/01")
+}
+
+func reasonText(iss models.PlatformIssue) string {
+	return strings.TrimSuffix(strings.TrimSpace(iss.Message), ".")
+}
+
+const platformFixHint = "Máy vẫn phát các nền tảng khác. Sửa xong (đăng nhập lại, mở app nhạc, kiểm tra mạng) thì bấm \"Thử lại ngay\" ở mục Nền tảng đang lỗi trên dashboard."
+
+// platformPausedMessages reports platforms newly paused on phones; several
+// found in one check share one message, like offlineMessages.
+func platformPausedMessages(evs []platformEvent, now time.Time) []Message {
+	if len(evs) == 0 {
+		return nil
+	}
+	if len(evs) == 1 {
+		e := evs[0]
+		text := fmt.Sprintf("⚠️ %s: tạm ngưng %s, %s.\nLý do: %s.\n%s\n%s",
+			phoneName(e.dev), models.PlatformLabel(e.p), retryWhen(e.iss, now), reasonText(e.iss), platformFixHint, phoneRef(e.dev))
+		return []Message{{Event: EventPlatformPaused, DeviceIDs: []string{e.dev.ID}, Text: text}}
+	}
+	lines := make([]line, len(evs))
+	for i, e := range evs {
+		lines[i] = line{id: e.dev.ID, text: fmt.Sprintf("• %s – %s: %s; %s %s",
+			phoneName(e.dev), models.PlatformLabel(e.p), reasonText(e.iss), retryWhen(e.iss, now), phoneRef(e.dev))}
+	}
+	return grouped(EventPlatformPaused, lines,
+		fmt.Sprintf("⚠️ Tạm ngưng %d nền tảng lỗi trên iPhone", len(evs)), platformFixHint)
+}
+
+// platformBackMessages reports paused platforms that play again.
+func platformBackMessages(evs []platformEvent, now time.Time) []Message {
+	if len(evs) == 0 {
+		return nil
+	}
+	if len(evs) == 1 {
+		e := evs[0]
+		return []Message{{Event: EventPlatformBack, DeviceIDs: []string{e.dev.ID},
+			Text: fmt.Sprintf("✅ %s: %s phát lại được lúc %s (lỗi từ %s).\n%s",
+				phoneName(e.dev), models.PlatformLabel(e.p), now.Format(timeFmt), e.since.Format(timeFmt), phoneRef(e.dev))}}
+	}
+	lines := make([]line, len(evs))
+	for i, e := range evs {
+		lines[i] = line{id: e.dev.ID, text: fmt.Sprintf("• %s – %s (lỗi từ %s) %s",
+			phoneName(e.dev), models.PlatformLabel(e.p), e.since.Format(timeFmt), phoneRef(e.dev))}
+	}
+	return grouped(EventPlatformBack, lines,
+		fmt.Sprintf("✅ %d nền tảng phát lại được lúc %s", len(evs), now.Format(timeFmt)), "")
 }
 
 // enqueue queues one message; the worker delivers queued messages in order.

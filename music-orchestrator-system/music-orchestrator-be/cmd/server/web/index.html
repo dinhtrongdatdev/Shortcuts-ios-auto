@@ -121,6 +121,8 @@
     /* Per-phone platform switches: smaller, one per line. */
     .plat-list { display: flex; flex-direction: column; gap: 5px; }
     .switch.mini { gap: 7px; }
+    .issue-card { border-color: rgba(245,158,11,0.55); }
+    .plat-warn { color: var(--warning); }
     .switch.mini .track { width: 32px; height: 18px; }
     .switch.mini .track::after { top: 2px; left: 2px; width: 14px; height: 14px; }
     .switch.mini input:checked + .track::after { transform: translateX(14px); }
@@ -160,6 +162,27 @@
 
     <!-- TAB 1: DEVICES -->
     <div id="tab-devices" class="tab-pane active">
+      <div class="card issue-card" id="platformIssuesCard" style="display:none;">
+        <div class="card-header">
+          <h2 id="platformIssuesTitle">⚠️ Nền tảng đang lỗi</h2>
+          <small style="color:var(--muted)">Máy tạm không mở album của nền tảng lỗi và phát các nền tảng khác. Tự thử lại theo giờ bên dưới; phát được thì tự bỏ khỏi danh sách.</small>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Thiết bị</th>
+                <th>Nền tảng</th>
+                <th>Lý do</th>
+                <th>Lỗi từ</th>
+                <th>Thử lại</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="platformIssuesBody"></tbody>
+          </table>
+        </div>
+      </div>
       <div class="card">
         <div class="card-header">
           <h2>Danh sách Thiết bị iOS Kết nối</h2>
@@ -329,12 +352,12 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
             </div>
 
             <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
-            <h3 style="font-size:0.95rem; margin:4px 0 12px;">Cảnh báo mạng iPhone qua Telegram</h3>
+            <h3 style="font-size:0.95rem; margin:4px 0 12px;">Cảnh báo iPhone qua Telegram</h3>
             <div class="field">
               <label class="check">
                 <input id="alertEnabled" type="checkbox" />
-                <span>Gửi cảnh báo khi một iPhone mất kết nối<br>
-                  <small style="color:var(--muted)">Bot Telegram gửi tin vào nhóm/chat bên dưới khi một iPhone đã từng online mất kết nối quá thời gian bên dưới. Tin gọi máy bằng <strong>Tên hiển thị trên dashboard</strong> (nút ✏️ ở bảng thiết bị). Nhiều máy mất kết nối cùng lúc được gộp vào một tin. Server nhận ra máy mất mạng sau tối đa khoảng 60 giây (thời gian chờ ping), rồi mới tính thời gian này.</small></span>
+                <span>Gửi cảnh báo khi một iPhone mất kết nối hoặc một nền tảng bị tạm ngưng vì lỗi<br>
+                  <small style="color:var(--muted)">Bot Telegram gửi tin vào nhóm/chat bên dưới khi một iPhone đã từng online mất kết nối quá thời gian bên dưới. Tin gọi máy bằng <strong>Tên hiển thị trên dashboard</strong> (nút ✏️ ở bảng thiết bị). Nhiều máy mất kết nối cùng lúc được gộp vào một tin. Server nhận ra máy mất mạng sau tối đa khoảng 60 giây (thời gian chờ ping), rồi mới tính thời gian này. Bot cũng báo khi một nền tảng bị tạm ngưng trên một máy (2 album liền không phát), kèm lý do và giờ tự thử lại.</small></span>
               </label>
             </div>
             <div class="field">
@@ -363,7 +386,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
               <div class="field">
                 <label class="check" style="margin-top:22px;">
                   <input id="alertOnRecovery" type="checkbox" />
-                  <span>Báo thêm khi máy kết nối lại</span>
+                  <span>Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được</span>
                 </label>
               </div>
             </div>
