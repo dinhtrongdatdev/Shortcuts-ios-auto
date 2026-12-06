@@ -16,6 +16,7 @@ import (
 	"music-orchestrator-be/internal/config"
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/scheduler"
+	"music-orchestrator-be/internal/spotifylink"
 	"music-orchestrator-be/internal/store"
 	"music-orchestrator-be/internal/trackcount"
 	"music-orchestrator-be/internal/ws"
@@ -57,6 +58,9 @@ func main() {
 	authMgr := auth.NewManager(st, cfg.SessionTTLHours)
 	hub := ws.NewHub(st)
 	engine := scheduler.NewEngine(st, hub)
+	// Spotify albums open with a link that plays them (first track read
+	// from Spotify's public embed page).
+	engine.SetSpotifyLinks(&spotifylink.Resolver{})
 	// Auto-pilot: a phone that connects plays, unless it was turned Off.
 	hub.OnDeviceConnected = engine.AutoStartOnConnect
 	// Network alerts: a Telegram bot reports phones that stay disconnected.
