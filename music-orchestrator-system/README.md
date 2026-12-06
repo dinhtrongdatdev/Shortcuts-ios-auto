@@ -17,6 +17,7 @@ go run ./cmd/server
   ```bash
   make build-linux
   ```
+  Trên Windows chạy `build.bat` (cùng kết quả, không cần `make`). File ra: `dist/server` (Ubuntu amd64), chép lên server vào `/opt/music-orchestrator/`.
 - **Chạy bằng Docker Compose:**
   ```bash
   cd deploy && docker compose up -d --build
