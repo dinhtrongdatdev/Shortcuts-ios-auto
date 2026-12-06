@@ -150,6 +150,17 @@ Từ iOS 16 tên máy thường chỉ là "iPhone", nên nhiều máy trùng tê
 - Xoá thiết bị khỏi danh sách thì tên hiển thị cũng mất.
 - API: `PUT /api/v1/admin/devices/{id}` với `{"display_name": "Máy 01"}` (chuỗi rỗng để bỏ tên).
 
+### Bật/tắt nền tảng cho từng iPhone
+
+Bảng *Danh sách Thiết bị iOS Kết nối* có cột **Nền tảng** với bốn công tắc cho mỗi máy: Apple Music, Spotify, Amazon Music, YouTube Music. Máy chỉ cài Apple Music và Amazon Music thì tắt Spotify và YouTube Music:
+- **Máy đó không mở album nào của nền tảng đã tắt.** Server chọn album kế tiếp (ngẫu nhiên hay theo thứ tự) chỉ trong các nền tảng đang bật. Bước bỏ qua album sau 3 lần lỗi cũng vậy.
+- **Tắt đúng nền tảng đang phát:** album đó dừng ngay (server kiểm tra mỗi 5 giây). Server gửi `pause` cho app nhạc đó, rồi mở album của nền tảng khác. Nhật ký ghi `PLATFORM_OFF`. App iOS không báo được trạng thái nhạc (trước v4.2) thì không nhận `pause`, như khi chuyển nền tảng.
+- **Phải bật ít nhất một nền tảng** cho mỗi máy. Danh mục không có album nào của các nền tảng đang bật thì máy chờ, dòng máy hiện *"Chờ album thuộc nền tảng đang bật cho máy này"* và Nhật ký ghi `NO_ALBUM_FOR_PLATFORMS` một lần. Thêm album hoặc bật thêm nền tảng thì máy phát tiếp.
+- Máy mới kết nối, và máy có từ trước bản này, bật sẵn cả bốn nền tảng. Cài đặt giữ nguyên khi máy kết nối lại hay server khởi động lại; xoá thiết bị thì mất.
+- Mỗi lần đổi, Nhật ký ghi `PLATFORMS_CHANGED` với danh sách nền tảng đang bật và đã tắt.
+- Chỉ đổi trên server: không cần cập nhật app hay phím tắt.
+- API: `PUT /api/v1/admin/devices/{id}` với `{"platforms": {"spotify": false, "youtube": false}}`; `true` để bật lại. Nền tảng không ghi trong yêu cầu giữ nguyên. Mã nền tảng: `apple_music`, `spotify`, `amazon_music`, `youtube`. Danh sách thiết bị trả thêm `disabled_platforms` (không có trường này nghĩa là bật cả bốn).
+
 ### App iOS 4.4: kết nối lại ngay khi có mạng
 
 Trước đây app thử kết nối lại sau 2, 4, 8, 16 rồi cứ **30 giây** một lần. Máy mất mạng lâu hơn nửa phút thì khi có mạng lại, server phải chờ thêm tới 30 giây mới thấy máy online.

@@ -85,7 +85,7 @@ async function loadDevices() {
 
   const tbody = document.getElementById("deviceTableBody");
   if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="4" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở app MusicBridge trên iPhone và bấm Kết nối.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở app MusicBridge trên iPhone và bấm Kết nối.</td></tr>`;
     return;
   }
 
@@ -106,6 +106,7 @@ async function loadDevices() {
         ${switchNoteHtml(d)}
         ${shortcutStatusHtml(d)}
       </td>
+      <td>${platformSwitchesHtml(d)}</td>
       <td><div class="actions" style="align-items:center; justify-content:space-between;">
         ${deviceSwitchHtml(d)}
         <button class="btn danger sm" data-id="${escapeHtml(d.id)}" onclick="deleteDevice(this.dataset.id)">Xóa</button>
@@ -209,6 +210,80 @@ async function setDeviceEnabled(input) {
         : `Đã bật ${deviceNameOf(id)}: đang phát nhạc, tự thử lại tới khi phát được`);
     } else {
       showToast(`Đã tắt ${deviceNameOf(id)}: dừng phát nhạc`);
+    }
+  } finally {
+    await loadDevices();
+    refreshDevicesSoon();
+    loadTelemetry();
+  }
+}
+
+// --- Platforms per phone ---
+
+// The music platforms, in the server's order (models.AllPlatforms).
+const PLATFORMS = [
+  { id: "apple_music", label: "Apple Music" },
+  { id: "spotify", label: "Spotify" },
+  { id: "amazon_music", label: "Amazon Music" },
+  { id: "youtube", label: "YouTube Music" },
+];
+
+// One switch per platform. Off: the server opens no album of that
+// platform on this phone (its app is not installed, say).
+function platformSwitchesHtml(d) {
+  const off = d.disabled_platforms || [];
+  const rows = PLATFORMS.map(p => {
+    const on = !off.includes(p.id);
+    const title = on
+      ? `Đang bật: máy này phát album ${p.label}. Bấm để tắt nếu iPhone không cài app ${p.label}.`
+      : `Đang tắt: máy này không mở album ${p.label}. Bấm để bật.`;
+    return `<label class="switch mini" title="${title}">
+        <input type="checkbox" data-id="${escapeHtml(d.id)}" data-platform="${p.id}" ${on ? "checked" : ""} onchange="setDevicePlatform(this)" />
+        <span class="track"></span>
+        <span class="plat-name">${p.label}</span>
+      </label>`;
+  }).join("");
+  return `<div class="plat-list">${rows}</div>${platformNoteHtml(d)}`;
+}
+
+// Warns when the album list has nothing this phone may play.
+function platformNoteHtml(d) {
+  const off = d.disabled_platforms || [];
+  if (off.length === 0 || cachedCatalog.length === 0) return "";
+  if (cachedCatalog.some(it => !off.includes(it.platform))) return "";
+  return `<span class="sub warn-text">Danh mục không có album nào của nền tảng đang bật: máy này sẽ chờ.</span>`;
+}
+
+async function setDevicePlatform(input) {
+  const id = input.dataset.id;
+  const p = PLATFORMS.find(x => x.id === input.dataset.platform);
+  const d = cachedDevices.find(x => x.id === id);
+  if (!p || !d) return;
+  const on = input.checked;
+  const off = new Set(d.disabled_platforms || []);
+  if (on) off.delete(p.id); else off.add(p.id);
+  if (off.size >= PLATFORMS.length) {
+    input.checked = true;
+    return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
+  }
+  // Seen at once by the other switches of this row; the server applies
+  // each switch on its own, so two quick clicks both count.
+  d.disabled_platforms = [...off];
+  input.disabled = true;
+  try {
+    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify({ platforms: { [p.id]: on } })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast("Lỗi: " + (data.error || "Không lưu được nền tảng"));
+    } else if (on) {
+      showToast(`Đã bật ${p.label} cho ${deviceNameOf(id)}`);
+    } else if (d.worker_running && d.last_platform === p.id) {
+      showToast(`Đã tắt ${p.label} cho ${deviceNameOf(id)}: dừng album đang phát và chuyển sang nền tảng khác`, 4500);
+    } else {
+      showToast(`Đã tắt ${p.label} cho ${deviceNameOf(id)}: không mở album ${p.label} trên máy này`, 4000);
     }
   } finally {
     await loadDevices();

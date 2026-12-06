@@ -508,11 +508,12 @@ func (e *Engine) dispatch(ctx context.Context, deviceID string, cmd models.Comma
 type albumOutcome int
 
 const (
-	albumDone    albumOutcome = iota
-	albumChanged              // the album was removed from the list mid-play
-	albumFailed               // a command was not delivered or not picked up
-	albumSilent               // the music would not play, even after reopens
-	albumStopped              // worker cancelled or device gone
+	albumDone        albumOutcome = iota
+	albumChanged                  // the album was removed from the list mid-play
+	albumFailed                   // a command was not delivered or not picked up
+	albumSilent                   // the music would not play, even after reopens
+	albumStopped                  // worker cancelled or device gone
+	albumPlatformOff              // its platform was turned off for the phone mid-play
 )
 
 func outcomeOf(res dispatchResult) albumOutcome {
@@ -559,6 +560,9 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	// Albums in a row that would not play: each one waits longer before the
 	// next, so a phone that cannot play is not hammered.
 	silentAlbums := 0
+	// Whether the list has no album of the platforms on for this phone; the
+	// log says so once each time it starts.
+	noAllowedAlbum := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -590,6 +594,24 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 		albumIdx %= len(catalog)
 		item := catalog[albumIdx]
+		if !dev.PlatformOn(item.Platform) {
+			// Its platform is turned off for this phone: move to an album
+			// it may play, or wait for the list or the platforms to change.
+			if e.store.MoveToAllowedAlbum(deviceID, rng) {
+				continue
+			}
+			if !noAllowedAlbum {
+				noAllowedAlbum = true
+				e.logEvent(deviceID, "", "", "NO_ALBUM_FOR_PLATFORMS", "WARN",
+					"Danh sách album không có album nào thuộc nền tảng đang bật cho máy này: chờ tới khi thêm album hoặc bật thêm nền tảng.")
+			}
+			e.setState(deviceID, "Chờ album thuộc nền tảng đang bật cho máy này")
+			if !e.sleep(ctx, 10) {
+				return
+			}
+			continue
+		}
+		noAllowedAlbum = false
 		rule := item.Rule
 		rule.Normalize(item.Platform)
 
@@ -615,6 +637,10 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			}
 		case albumChanged:
 			e.setState(deviceID, "Danh sách album đã thay đổi — chuyển album")
+		case albumPlatformOff:
+			if !e.pausePlatformOff(ctx, deviceID, item) {
+				return
+			}
 		case albumFailed:
 			e.store.RecordAlbumFailure(deviceID)
 			if !e.sleep(ctx, failureBackoffSec) {
@@ -739,6 +765,60 @@ func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
 	return time.Since(since)
 }
 
+// albumStillWanted reports whether the album playing may go on, else why
+// not: albumChanged when it left the list, albumPlatformOff when its
+// platform was turned off for the phone on the dashboard.
+func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome, bool) {
+	if !e.store.HasCatalogItem(run.item.ID) {
+		return albumChanged, false
+	}
+	if dev, ok := e.store.GetDevice(deviceID); ok && !dev.PlatformOn(run.item.Platform) {
+		return albumPlatformOff, false
+	}
+	return 0, true
+}
+
+// pausePlatformOff stops the music of a platform just turned off for the
+// phone, so its album does not play on while the next album is chosen, or
+// while no album of the platforms left on exists. Only apps that know the
+// playback state (v4.2+) get the pause, as for a platform switch; the
+// switch before the next album then has nothing left to pause. It reports
+// false when the worker should end (stopped, phone offline).
+func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item models.MediaItem) bool {
+	p := item.Platform
+	label := models.PlatformLabel(p)
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok {
+		return false
+	}
+	msg := fmt.Sprintf("Đã tắt %s cho máy này trên dashboard: dừng album '%s'", label, item.Title)
+	if dev.SupportsPlayback {
+		e.setState(deviceID, fmt.Sprintf("Tắt nhạc %s (nền tảng vừa bị tắt cho máy này)", label))
+		res := e.dispatch(ctx, deviceID, models.CommandPayload{
+			TaskID:      fmt.Sprintf("platform_off_%s_%d", p, time.Now().UnixNano()),
+			Action:      models.ActionPause,
+			Platform:    p,
+			NextPollSec: e.pollSec(),
+		})
+		switch res {
+		case dispatchOK:
+			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+				if d.LastPlatform == p {
+					d.LastPlatform = "" // paused: the next album need not pause it again
+				}
+			})
+			msg += ", đã tắt nhạc " + label
+		case dispatchCancelled, dispatchOffline:
+			if ctx.Err() == nil {
+				e.logStoppedOffline(deviceID)
+			}
+			return false
+		}
+	}
+	e.logEvent(deviceID, "", p, "PLATFORM_OFF", "OK", msg+" và chuyển sang album của nền tảng khác.")
+	return true
+}
+
 // reopen opens the album again after the music stopped on its own: a music
 // app closed from the app switcher, a phone call, an album that played out.
 // Opening the link starts the music app again even when it was closed, and
@@ -783,6 +863,9 @@ func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec
 		}
 		if !e.sleepFor(ctx, min(left, e.secs(reopenCheckSec))) {
 			return albumStopped, false
+		}
+		if out, ok := e.albumStillWanted(deviceID, run); !ok {
+			return out, false
 		}
 		paused := e.stoppedFor(deviceID, run)
 		if paused < e.secs(reopenAfterSec) {
@@ -882,8 +965,8 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 
 	fullListens := 0
 	for t := 1; t <= tracks; t++ {
-		if !e.store.HasCatalogItem(item.ID) {
-			return albumChanged
+		if out, ok := e.albumStillWanted(deviceID, run); !ok {
+			return out
 		}
 
 		full := rng.Float64() < *rule.FullListenProb

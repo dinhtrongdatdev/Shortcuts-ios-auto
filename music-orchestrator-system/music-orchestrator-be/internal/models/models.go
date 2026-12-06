@@ -289,6 +289,11 @@ type Device struct {
 	// A pause (or Play/Pause toggle that paused) pressed on the dashboard;
 	// zero after Play. The engine does not reopen an album the user paused.
 	ManualPauseAt time.Time `json:"manual_pause_at"`
+	// DisabledPlatforms are the music platforms turned off for this phone
+	// on the dashboard (its app is not installed, say): the engine opens no
+	// album of them on it. Kept as the ones turned off, so phones saved
+	// before this setting start with every platform on. See PlatformOn.
+	DisabledPlatforms []Platform `json:"disabled_platforms,omitempty"`
 }
 
 // PinAlwaysOn turns on the settings the dashboard no longer offers: every

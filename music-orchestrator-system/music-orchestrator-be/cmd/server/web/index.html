@@ -118,6 +118,14 @@
     .switch input:disabled + .track { opacity: .5; }
     .switch-label { font-weight: 700; font-size: 0.85rem; min-width: 26px; color: var(--muted); }
     .switch input:checked ~ .switch-label { color: var(--success); }
+    /* Per-phone platform switches: smaller, one per line. */
+    .plat-list { display: flex; flex-direction: column; gap: 5px; }
+    .switch.mini { gap: 7px; }
+    .switch.mini .track { width: 32px; height: 18px; }
+    .switch.mini .track::after { top: 2px; left: 2px; width: 14px; height: 14px; }
+    .switch.mini input:checked + .track::after { transform: translateX(14px); }
+    .plat-name { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+    .switch.mini input:checked ~ .plat-name { color: var(--text); }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -167,6 +175,7 @@
                 <th>Thiết bị</th>
                 <th>Trạng thái</th>
                 <th>Tiến trình hiện tại</th>
+                <th title="Tắt nền tảng mà iPhone không cài app: máy đó không mở album của nền tảng này">Nền tảng</th>
                 <th>Phát nhạc (Bật/Tắt)</th>
               </tr>
             </thead>

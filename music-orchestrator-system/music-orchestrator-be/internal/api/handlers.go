@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -303,25 +304,88 @@ func (h *Handler) ListDevices(w http.ResponseWriter, r *http.Request) {
 // UpdateDevice saves the name typed for a phone on the dashboard. An empty
 // display_name goes back to the iPhone's own name, which the app keeps
 // reporting in "name".
+// UpdateDevice changes a phone's dashboard settings: its display name
+// and/or its platforms ("platforms": {"spotify": false} turns Spotify off,
+// true turns it on; platforms left out keep their setting). A field left
+// out is kept.
 func (h *Handler) UpdateDevice(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		DisplayName *string `json:"display_name"`
+		DisplayName *string                  `json:"display_name"`
+		Platforms   map[models.Platform]bool `json:"platforms"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.DisplayName == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Thiếu display_name"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || (req.DisplayName == nil && len(req.Platforms) == 0) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Thiếu display_name hoặc platforms"})
 		return
 	}
-	name, err := models.CleanDisplayName(*req.DisplayName)
-	if err != nil {
+	// Check what can be checked before saving anything.
+	var name string
+	if req.DisplayName != nil {
+		var err error
+		if name, err = models.CleanDisplayName(*req.DisplayName); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	if err := models.CheckPlatformChange(req.Platforms); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	dev, ok := h.store.SetDeviceDisplayName(r.PathValue("id"), name)
-	if !ok {
+
+	id := r.PathValue("id")
+	notFound := func() {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy thiết bị này (có thể vừa bị xoá)"})
-		return
+	}
+	var dev models.Device
+	if len(req.Platforms) > 0 {
+		// First: it is the part that can still be refused.
+		before, ok := h.store.GetDevice(id)
+		if !ok {
+			notFound()
+			return
+		}
+		var err error
+		if dev, ok, err = h.store.SetDevicePlatforms(id, req.Platforms); !ok {
+			notFound()
+			return
+		} else if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if !slices.Equal(before.DisabledPlatforms, dev.DisabledPlatforms) {
+			h.store.AddTelemetry(models.TelemetryLog{
+				ID:       fmt.Sprintf("platforms_%d", time.Now().UnixNano()),
+				DeviceID: id,
+				Action:   "PLATFORMS_CHANGED",
+				Status:   "OK",
+				Message:  platformsMessage(&dev),
+			})
+		}
+	}
+	if req.DisplayName != nil {
+		var ok bool
+		if dev, ok = h.store.SetDeviceDisplayName(id, name); !ok {
+			notFound()
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, dev)
+}
+
+// platformsMessage says, for the log, which platforms a phone plays now.
+func platformsMessage(d *models.Device) string {
+	var on, off []string
+	for _, p := range models.AllPlatforms {
+		if d.PlatformOn(p) {
+			on = append(on, models.PlatformLabel(p))
+		} else {
+			off = append(off, models.PlatformLabel(p))
+		}
+	}
+	msg := "Nền tảng phát trên máy này: " + strings.Join(on, ", ")
+	if len(off) > 0 {
+		msg += ". Đã tắt: " + strings.Join(off, ", ") + " (không mở album của các nền tảng này)"
+	}
+	return msg + "."
 }
 
 func (h *Handler) DeleteDevice(w http.ResponseWriter, r *http.Request) {

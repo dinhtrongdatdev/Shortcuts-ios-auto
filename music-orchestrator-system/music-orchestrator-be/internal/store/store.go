@@ -375,6 +375,30 @@ func (s *Store) SetDeviceDisplayName(id, name string) (models.Device, bool) {
 	return *dev, true
 }
 
+// SetDevicePlatforms turns platforms on (true) or off (false) for a phone
+// and returns the updated phone. The change is applied to the saved setting
+// under the lock, so two switches flipped at once both count, and refused
+// when it would leave no platform on. The engine reads the setting before
+// each album and while one plays, so an album of a platform just turned off
+// ends and the phone moves to another. Saved at once.
+func (s *Store) SetDevicePlatforms(id string, change map[models.Platform]bool) (models.Device, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.Device{}, false, nil
+	}
+	disabled, err := models.ApplyPlatformChange(dev.DisabledPlatforms, change)
+	if err != nil {
+		return *dev, true, err
+	}
+	// A new slice (ApplyPlatformChange builds one): copies of the device
+	// handed out earlier keep theirs.
+	dev.DisabledPlatforms = disabled
+	_ = s.saveLocked()
+	return *dev, true, nil
+}
+
 // SetManualPause records a pause pressed on the dashboard; a zero time
 // (Play pressed) clears it. Unlike UpdateDeviceProgress it leaves LastSeen
 // alone: the phone did nothing.
@@ -520,7 +544,7 @@ func (s *Store) setCatalogLocked(items []models.MediaItem, replace bool) {
 				exclude := s.indexOfLocked(models.MediaItem{AlbumURL: currentURL[id]})
 				d.CurrentAlbumIdx = s.pickAlbumLocked(id, exclude, s.rng)
 			} else {
-				d.CurrentAlbumIdx = 0
+				d.CurrentAlbumIdx = max(s.nextAllowedLocked(d, 0), 0)
 			}
 		}
 	} else {
@@ -680,6 +704,9 @@ func (s *Store) RecordAlbumFailure(deviceID string) bool {
 		cur = 0
 	}
 	dev.CurrentAlbumIdx = (cur + 1) % n
+	if next := s.nextAllowedLocked(dev, cur+1); next >= 0 {
+		dev.CurrentAlbumIdx = next
+	}
 	dev.ConsecutiveFails = 0
 	dev.CurrentState = "WatchdogSkippedAlbum"
 	return true
@@ -708,16 +735,19 @@ func (s *Store) HasCatalogItem(id string) bool {
 	return false
 }
 
-// pickAlbumLocked chooses a random album index for deviceID. It never
-// returns exclude (the album just finished) when another album exists, and
-// prefers albums that no other running device is on or about to open, so
-// devices started together spread over the list instead of opening the
-// same album at the same time.
+// pickAlbumLocked chooses a random album index for deviceID, among the
+// albums of the platforms turned on for it. It never returns exclude (the
+// album just finished) when another such album exists, and prefers albums
+// that no other running device is on or about to open, so devices started
+// together spread over the list instead of opening the same album at the
+// same time. With no other album to play it returns exclude when the phone
+// may play it, else 0 (the engine then waits; see MoveToAllowedAlbum).
 func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) int {
 	n := len(s.data.Catalog)
-	if n <= 1 {
+	if n == 0 {
 		return 0
 	}
+	dev := s.data.Devices[deviceID]
 	busy := make(map[int]bool)
 	for id, d := range s.data.Devices {
 		if id != deviceID && d.WorkerRunning {
@@ -726,7 +756,7 @@ func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) in
 	}
 	var free, others []int
 	for i := 0; i < n; i++ {
-		if i == exclude {
+		if i == exclude || !s.allowedLocked(dev, i) {
 			continue
 		}
 		others = append(others, i)
@@ -734,10 +764,64 @@ func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) in
 			free = append(free, i)
 		}
 	}
-	if len(free) > 0 {
+	switch {
+	case len(free) > 0:
 		return free[rng.Intn(len(free))]
+	case len(others) > 0:
+		return others[rng.Intn(len(others))]
+	case exclude >= 0 && exclude < n && s.allowedLocked(dev, exclude):
+		return exclude
 	}
-	return others[rng.Intn(len(others))]
+	return 0
+}
+
+// allowedLocked reports whether album i of the list may play on dev: its
+// platform is on for the phone. A nil dev (not saved yet) plays anything.
+func (s *Store) allowedLocked(dev *models.Device, i int) bool {
+	return dev == nil || dev.PlatformOn(s.data.Catalog[i].Platform)
+}
+
+// nextAllowedLocked is the first album at or after from (wrapping round the
+// list) that may play on dev, or -1 when none may.
+func (s *Store) nextAllowedLocked(dev *models.Device, from int) int {
+	n := len(s.data.Catalog)
+	for k := 0; k < n; k++ {
+		i := ((from+k)%n + n) % n
+		if s.allowedLocked(dev, i) {
+			return i
+		}
+	}
+	return -1
+}
+
+// MoveToAllowedAlbum makes sure a device is on an album of a platform
+// turned on for it, moving it off one that was turned off (to a random
+// album with RandomAlbumOrder and an rng, else the next one in the list).
+// It reports false when the list has no album the phone may play.
+func (s *Store) MoveToAllowedAlbum(deviceID string, rng *rand.Rand) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[deviceID]
+	n := len(s.data.Catalog)
+	if !ok || n == 0 {
+		return false
+	}
+	cur := max(dev.CurrentAlbumIdx, 0) % n
+	if s.allowedLocked(dev, cur) {
+		return true
+	}
+	next := s.nextAllowedLocked(dev, cur)
+	if next < 0 {
+		return false
+	}
+	if s.data.Settings.RandomAlbumOrder && rng != nil {
+		next = s.pickAlbumLocked(deviceID, -1, rng)
+	}
+	dev.CurrentAlbumIdx = next
+	dev.CurrentTrackNum = 0
+	dev.CurrentTracks = 0
+	s.markDirtyLocked()
+	return true
 }
 
 // RandomizeStartAlbum picks a random starting album when RandomAlbumOrder
@@ -790,8 +874,11 @@ func (s *Store) AdvanceAlbum(deviceID string, finished models.MediaItem, rng *ra
 		dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, finishedIdx, rng)
 	case finishedIdx >= 0:
 		dev.CurrentAlbumIdx = (finishedIdx + 1) % n
+		if next := s.nextAllowedLocked(dev, finishedIdx+1); next >= 0 {
+			dev.CurrentAlbumIdx = next
+		}
 	case dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n:
-		dev.CurrentAlbumIdx = 0
+		dev.CurrentAlbumIdx = max(s.nextAllowedLocked(dev, 0), 0)
 	}
 	s.markDirtyLocked()
 }
