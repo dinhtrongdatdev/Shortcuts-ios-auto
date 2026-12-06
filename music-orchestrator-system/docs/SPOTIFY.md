@@ -100,9 +100,31 @@ curl -sS --compressed https://open.spotify.com/embed/album/4aawyAB9vmqN3uQ7FjRGT
 3. Link phát được khi log có dòng `PlaybackState changed from Paused to Playing for ... client-com.spotify.client` và dòng `item:<spotify:track:<id bài>` là bài trong link. Chụp màn hình (`pymobiledevice3 developer dvt screenshot`) để xem Spotify mở đúng album, bài đầu tô xanh.
 4. Log riêng của app Spotify không ghi cách xử lý link; chỉ nhìn được qua MediaRemote (dòng trên) và tên ngữ cảnh trong các dòng đọc cài đặt (`...spotify:playlist:<id>...`).
 
+**d. Xem lại chuyện đã xảy ra** (không cần ghi log từ trước): iPhone tự lưu log hệ thống, lấy về được khi máy cắm vào Mac.
+
+```bash
+pymobiledevice3 syslog collect --start-time <giờ bắt đầu, unix timestamp> phone.logarchive
+```
+
+```bash
+/usr/bin/log show phone.logarchive --start '2026-12-06 10:40:30' --end '2026-12-06 10:43:10' --style compact --predicate 'eventMessage CONTAINS "PlaybackState changed from" OR eventMessage CONTAINS "Running action <WFOpenURLAction" OR eventMessage CONTAINS "Running action <WFPlayPauseAction" OR eventMessage CONTAINS "Running action <WFSkip"'
+```
+
+Giờ trong `log show` là giờ máy Mac (giờ Việt Nam), còn Nhật ký trên Dashboard dùng UTC (chậm 7 giờ). Trong zsh phải gõ `/usr/bin/log`, vì `log` là lệnh có sẵn của zsh. Mỗi hành động của phím tắt hiện nhiều dòng (`requiresRemoteExecution` ...); chỉ dòng `Running action` là lúc bắt đầu chạy.
+
+**e. Dấu hiệu lỗi đã gặp**
+
+| Dấu hiệu | Nguyên nhân | Cách xử lý |
+|---|---|---|
+| Spotify mở nhưng không phát. Log iPhone có `WFPlayPauseAction` khoảng 7 giây sau `WFOpenURLAction` của Spotify, hành động này chạy ~32 giây mới xong. Nhật ký có `MUSIC_REOPENED` / `MUSIC_STILL_STOPPED` cho Spotify, **không** có `SPOTIFY_LINK_FAILED` | Server đang chạy bản **cũ** (trước commit `ba98879`): gửi link gốc rồi bấm Play | Deploy lại server từ `main` |
+| Nhật ký có `SPOTIFY_LINK_FAILED` | Server không đọc được trang nhúng (mạng, Spotify lỗi, trang đổi cấu trúc) | Chạy lệnh ở mục 7a **trên máy chủ**; sửa `FirstTrack` nếu cấu trúc đổi |
+| Spotify phát riêng một bài (trang "1 song") thay vì album | Bài đầu đã nhớ không còn trong playlist, hoặc Spotify bỏ tham số `context` | Chờ hết 1 giờ nhớ (playlist) hoặc khởi động lại server; nếu vẫn vậy, thử lại các dạng link ở mục 2 |
+
 ## 8. Lịch sử
 
 - **06/12/2026:** Thêm link bài hát + `context` và đọc bài đầu từ trang nhúng (commit `ba98879`, merge `290be34`). Trước đó album Spotify chỉ mở trang rồi bấm Play, nên Play thường rơi vào Apple Music.
+- **06/12/2026, 10:41:** Chạy thật nhưng Spotify không phát: server khi đó còn là bản cũ (log iPhone có Play/Pause 7 giây sau khi mở link, xem mục 7e). Album Amazon trong cùng lượt đã mở bằng `amznmp3://` nhưng app Amazon trên iPhone số 2 cũng không phát; sau đó Amazon được tắt cho máy này.
+- **06/12/2026, 11:00–11:04:** Chạy thật trên server đã deploy bản mới, iPhone số 2, danh sách Apple Music + playlist Top 50: Spotify phát 1,7–2,5 giây sau khi mở link, không có Play/Pause sau đó; `next` chuyển bài 1 → 2 → 3; hết playlist server `pause` Spotify rồi mở Apple Music; vòng sau mở lại playlist thì phát lại từ bài 1.
 
 ## 9. Nguồn tham khảo
 
