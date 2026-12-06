@@ -161,6 +161,53 @@ Bảng *Danh sách Thiết bị iOS Kết nối* có cột **Nền tảng** vớ
 - Chỉ đổi trên server: không cần cập nhật app hay phím tắt.
 - API: `PUT /api/v1/admin/devices/{id}` với `{"platforms": {"spotify": false, "youtube": false}}`; `true` để bật lại. Nền tảng không ghi trong yêu cầu giữ nguyên. Mã nền tảng: `apple_music`, `spotify`, `amazon_music`, `youtube`. Danh sách thiết bị trả thêm `disabled_platforms` (không có trường này nghĩa là bật cả bốn).
 
+### Nền tảng lỗi: tự tạm ngưng và thử lại
+
+Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị đăng xuất hoặc hết gói, mạng không tới được nền tảng, app nhạc kẹt hoặc chưa cài. Trước đây server cứ mở album của nền tảng đó, mỗi album mất khoảng 100 giây mở đi mở lại rồi mới bỏ. Giờ server tự nhận ra và **tạm ngưng nền tảng đó trên máy đó**. Máy phát các nền tảng khác trong lúc chờ. Chỉ đổi trên server, chạy với app 4.5 hiện tại.
+
+**Khi nào tạm ngưng:**
+- **2 album khác nhau liên tiếp** của cùng nền tảng, trên cùng máy, mở mà không phát. "Không phát" nghĩa là đã mở lại 2 lần mà iPhone vẫn báo nhạc dừng (Nhật ký `MUSIC_STILL_STOPPED`). Album của nền tảng khác xen giữa không làm mất số đếm.
+- Một album của nền tảng đó phát được thì số đếm về 0.
+- **Cùng một album không phát lần nữa thì không tính thêm**, vì có thể chính album đó hỏng (không có ở quốc gia của tài khoản, đã bị gỡ), chứ không phải nền tảng. Nhật ký ghi `ALBUM_SILENT_AGAIN` để bạn kiểm tra hoặc xóa album đó ở Danh mục Album. Ví dụ thật ngày 06/12/2026: trên một iPhone 8 Plus, album Apple Music *Midnight Memories* (link store Mỹ) không phát được (`MPMusicPlayerControllerErrorDomain error 6`), trong khi album Apple khác vẫn phát. Trước khi có luật này, album đó được chọn 2 lần liền và làm Apple Music bị tạm ngưng nhầm.
+- Hệ quả: nếu máy chỉ có đúng 1 album của một nền tảng thì nền tảng đó không bao giờ bị tạm ngưng. Server vẫn mở album đó như trước khi có tính năng này.
+- Lỗi của phím tắt, không phải của nền tảng, **không tính**: `NO_ACK`, `SEND_FAILED`, phím tắt treo.
+- Chỉ máy báo được trạng thái nhạc (app 4.2 trở lên) mới được theo dõi.
+
+**Thử lại:**
+- Lần tạm ngưng đầu kéo dài **30 phút**. Sau đó album kế tiếp của nền tảng là lượt thử: phát được thì hết lỗi, không phát thì tạm ngưng tiếp với thời gian gấp đôi: 1 giờ, 2 giờ, 4 giờ, rồi tối đa **6 giờ** mỗi lần. Nếu lượt thử mở trúng chính album đã không phát lần trước thì lượt đó không tính; album khác kế tiếp mới là lượt thử.
+- Nút **Thử lại ngay** kết thúc lần tạm ngưng ngay lập tức, dùng sau khi đã sửa máy (đăng nhập lại, cài lại app). Album kế tiếp của nền tảng là lượt thử, theo đúng luật trên.
+- Lỗi được lưu vào `state.json`, nên server khởi động lại vẫn nhớ.
+- Lỗi là một lớp riêng, **không đụng tới công tắc** ở cột Nền tảng. Hết lỗi thì máy tự phát lại nền tảng đó, không cần bật lại.
+- Mọi nền tảng có album của máy đều đang tạm ngưng thì máy chờ. Dòng máy hiện *"Mọi nền tảng đang lỗi: tự thử lại sau …"* và Nhật ký ghi `PLATFORMS_ALL_BLOCKED` một lần.
+
+**Trên dashboard** (tab *1. Thiết bị & Điều phối*):
+- Card **⚠️ Nền tảng đang lỗi (N)** nằm trên bảng thiết bị, chỉ hiện khi có lỗi. Mỗi dòng ghi máy, nền tảng, lý do, lỗi từ lúc nào, và *"Tự thử lại lúc HH:MM (còn …)"* hoặc *"Đang thử lại: chờ album kế tiếp của nền tảng này"*.
+- Mỗi dòng có hai nút: **Thử lại ngay**, và **Tắt hẳn** (tắt công tắc của nền tảng cho máy đó, có hỏi xác nhận).
+- Ở cột Nền tảng của dòng máy, nền tảng đang lỗi có thêm *⚠️ lỗi*. Rê chuột vào để xem lý do và giờ thử lại.
+
+**Lý do hiện ra:** *"2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)"*. Nếu trong 10 phút trước đó iPhone có báo lỗi của nền tảng (hiện chỉ có `AUTOPLAY_FAILED` của Apple Music), câu báo đó được ghi thêm sau *"iPhone báo:"*.
+
+**Giới hạn:** iOS không cho app đọc trạng thái bên trong Spotify, Amazon Music hay YouTube Music. Vì vậy server chỉ biết "đã mở mà không phát", và không phân biệt được tài khoản bị đăng xuất với app bị kẹt. App 4.6 (sắp có) sẽ báo thêm lý do chắc chắn: chưa cài app, Apple Music hết gói hoặc chưa đăng nhập Apple ID, không tới được máy chủ nền tảng.
+
+**Nhật ký:**
+- `PLATFORM_BLOCKED` (WARN): tạm ngưng, ghi thời gian, lần thứ mấy và lý do.
+- `PLATFORM_RECOVERED` (OK): nền tảng phát lại được, bỏ khỏi danh sách.
+- `PLATFORM_RETRY_MANUAL`: có người bấm Thử lại ngay.
+- `PLATFORMS_ALL_BLOCKED` (WARN): máy không còn nền tảng nào để phát.
+- `ALBUM_SILENT_AGAIN` (WARN): album đã không phát lần trước lại không phát. Không tính thêm lỗi cho nền tảng; nên kiểm tra album đó.
+
+**Telegram** (nếu đã bật cảnh báo ở mục 6): một tin khi nền tảng bị tạm ngưng, và một tin khi nó phát lại được nếu bật *Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được*. Lần tạm ngưng dài hơn sau một lượt thử hỏng không gửi lại tin. Ví dụ:
+```
+⚠️ Máy 01: tạm ngưng Spotify, tự thử lại lúc 15:34 06/12.
+Lý do: 2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được).
+Máy vẫn phát các nền tảng khác. Sửa xong (đăng nhập lại, mở app nhạc, kiểm tra mạng) thì bấm "Thử lại ngay" ở mục Nền tảng đang lỗi trên dashboard.
+(iPhone "iPhone", ID 3F2A9C1B)
+```
+
+**API:**
+- `POST /api/v1/admin/devices/{id}/platforms/{platform}/retry`: Thử lại ngay. Trả thiết bị. Trả 400 khi mã nền tảng sai, 404 khi không có máy hoặc nền tảng không bị tạm ngưng.
+- Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until`.
+
 ### App iOS 4.4: kết nối lại ngay khi có mạng
 
 Trước đây app thử kết nối lại sau 2, 4, 8, 16 rồi cứ **30 giây** một lần. Máy mất mạng lâu hơn nửa phút thì khi có mạng lại, server phải chờ thêm tới 30 giây mới thấy máy online.
@@ -212,9 +259,11 @@ Dùng khi không biết dòng nào trên dashboard ứng với chiếc iPhone n�
 - App trả `{"type":"identify","ping_id":"idf_…","state":"shown"|"seen"|"expired"}`. Server chỉ nhận câu trả lời cho lần ping mới nhất của máy, và câu trả lời này không được tính là Shortcuts đang chạy (khác với ACK).
 - App 4.5 thêm `identify` vào `caps` khi kết nối.
 
-## 6. Cảnh báo mạng iPhone qua Telegram
+## 6. Cảnh báo iPhone qua Telegram
 
 Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc chat riêng của bạn (Telegram Bot API `sendMessage`), không cần n8n hay dịch vụ trung gian. Cảnh báo về Zalo qua n8n đã được gỡ.
+
+Bot báo khi một iPhone mất kết nối (dưới đây), và khi một nền tảng bị tạm ngưng trên một máy vì lỗi (xem mục *Nền tảng lỗi: tự tạm ngưng và thử lại*). Cả hai dùng chung bot, chat và tuỳ chọn báo khi hết lỗi. Nhiều nền tảng bị tạm ngưng trong cùng một lượt kiểm tra (10 giây) được gộp vào một tin.
 
 **Trên server:**
 - Server nhận ra một iPhone mất kết nối khi WebSocket bị ngắt. Nếu mạng chết lặng lẽ (không đóng kết nối), mất tối đa khoảng 60 giây (thời gian chờ ping).
@@ -244,11 +293,11 @@ Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc c
 
 **Trên iPhone:** nếu app không kết nối được tới server quá 20 giây, màn hình chính hiện **dải đỏ nhấp nháy "Mất kết nối máy chủ"** và gửi thông báo. Thông báo được nhắc lại mỗi 10 phút; khi kết nối lại thì có thông báo "Đã kết nối lại máy chủ". Từ app 4.4, máy kết nối lại trong vài giây sau khi có mạng lại (xem mục *App iOS 4.4* ở trên).
 
-**Cài đặt** (một lần), ở tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo mạng iPhone qua Telegram*:
+**Cài đặt** (một lần), ở tab *4. Tài khoản & Cài đặt*, mục *Cảnh báo iPhone qua Telegram*:
 1. **Tạo bot:** trong Telegram mở **@BotFather**, gõ `/newbot`, đặt tên. BotFather trả về **bot token** dạng `123456789:AAH...`. Dán token vào ô *Bot token*.
 2. **Thêm bot vào nhóm** nhận cảnh báo, rồi gửi một tin bất kỳ trong nhóm. Với kênh, thêm bot làm quản trị viên có quyền đăng tin. Với chat riêng, mở bot và bấm **Start**.
 3. Bấm **Tìm chat**: server hỏi Telegram những chat bot vừa thấy (trong 24 giờ gần nhất) và hiện danh sách. Chọn nhóm cần nhận, Chat ID được điền sẵn. Chat ID của nhóm bắt đầu bằng `-100`; có thể nhập tay, hoặc dùng `@tenkenh` với kênh công khai.
-4. Tích *Gửi cảnh báo khi một iPhone mất kết nối*, bấm **Lưu Cấu Hình Hệ Thống**, rồi bấm **Gửi thử tin nhắn Telegram**.
+4. Tích *Gửi cảnh báo khi một iPhone mất kết nối hoặc một nền tảng bị tạm ngưng vì lỗi*, bấm **Lưu Cấu Hình Hệ Thống**, rồi bấm **Gửi thử tin nhắn Telegram**.
 
 Gửi thử và Tìm chat dùng giá trị đang gõ trong form, chưa cần lưu. Khi Telegram từ chối, Dashboard hiện lời Telegram kèm cách sửa, ví dụ *"chat not found: kiểm tra Chat ID và đã thêm bot vào nhóm chưa"*, hay *bot token sai*, *bot bị xoá khỏi nhóm*, *nhóm đã nâng cấp thành supergroup*.
 

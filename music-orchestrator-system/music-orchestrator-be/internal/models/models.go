@@ -347,6 +347,10 @@ type Device struct {
 	// album of them on it. Kept as the ones turned off, so phones saved
 	// before this setting start with every platform on. See PlatformOn.
 	DisabledPlatforms []Platform `json:"disabled_platforms,omitempty"`
+	// PlatformIssues are the platforms failing on this phone: counted, or
+	// paused for a while (see platform_issues.go). Kept across restarts;
+	// replaced as a whole on each change, like DisabledPlatforms.
+	PlatformIssues []PlatformIssue `json:"platform_issues,omitempty"`
 }
 
 // PinAlwaysOn turns on the settings the dashboard no longer offers: every

@@ -389,6 +389,40 @@ func platformsMessage(d *models.Device) string {
 	return msg + "."
 }
 
+// RetryPlatform ends the pause of a platform failing on a phone ("Thử lại
+// ngay" on the dashboard), after the operator fixed it (logged back in,
+// reinstalled the app): the phone may open albums of it again at once. The
+// first one that plays clears the error; if it does not play, the platform
+// is paused again, for longer.
+func (h *Handler) RetryPlatform(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	p := models.Platform(r.PathValue("platform"))
+	if !slices.Contains(models.AllPlatforms, p) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Không có nền tảng %q (chỉ có apple_music, spotify, amazon_music, youtube)", p)})
+		return
+	}
+	if _, ok := h.store.GetDevice(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy thiết bị này (có thể vừa bị xoá)"})
+		return
+	}
+	iss, ok := h.store.RetryPlatformNow(id, p, time.Now())
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": models.PlatformLabel(p) + " không bị tạm ngưng trên máy này"})
+		return
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:       fmt.Sprintf("platform_retry_%d", time.Now().UnixNano()),
+		DeviceID: id,
+		Platform: p,
+		Action:   "PLATFORM_RETRY_MANUAL",
+		Status:   "OK",
+		Message: fmt.Sprintf("Thử lại %[1]s ngay (bấm trên dashboard, sau %[2]d lần tạm ngưng): album %[1]s kế tiếp của máy là lượt thử; phát được thì hết lỗi, không phát thì tạm ngưng tiếp, lâu hơn.",
+			models.PlatformLabel(p), iss.Level),
+	})
+	dev, _ := h.store.GetDevice(id)
+	writeJSON(w, http.StatusOK, dev)
+}
+
 func (h *Handler) DeleteDevice(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	h.engine.StopDeviceWorker(id)

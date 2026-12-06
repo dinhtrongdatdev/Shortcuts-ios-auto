@@ -388,6 +388,12 @@ func (c *Client) handleMessage(raw []byte) {
 		tel.Status = "OK"
 	}
 	c.hub.store.AddTelemetry(tel)
+	// What the app saw go wrong (Apple Music, app v4.3+) explains why the
+	// platform gets paused if its albums keep not playing. It does not
+	// count as a failure itself: the engine already counts that album.
+	if tel.Action == "AUTOPLAY_FAILED" && tel.Platform != "" {
+		c.hub.store.NotePlatformHint(c.deviceID, tel.Platform, tel.Message, now)
+	}
 }
 
 func (c *Client) writePump() {
