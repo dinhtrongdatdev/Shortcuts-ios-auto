@@ -1,6 +1,6 @@
 @echo off
 rem Build the backend as a static Linux amd64 binary for Ubuntu (same as `make build-linux`).
-rem Output: dist\music-orchestrator-server  (copy to /opt/music-orchestrator/ on the server)
+rem Output: dist\server  (copy to /opt/music-orchestrator/ on the server)
 setlocal
 
 cd /d "%~dp0music-orchestrator-be" || exit /b 1
@@ -18,11 +18,11 @@ set GOOS=linux
 set GOARCH=amd64
 
 echo [build] go build linux/amd64 ...
-go build -trimpath -ldflags="-s -w" -o "..\dist\music-orchestrator-server" .\cmd\server
+go build -trimpath -ldflags="-s -w" -o "..\dist\server" .\cmd\server
 if errorlevel 1 (
     echo [build] FAILED
     exit /b 1
 )
 
-echo [build] OK: %~dp0dist\music-orchestrator-server
+echo [build] OK: %~dp0dist\server
 endlocal
