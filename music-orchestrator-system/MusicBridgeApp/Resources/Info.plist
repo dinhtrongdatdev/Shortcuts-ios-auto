@@ -29,6 +29,11 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>spotify</string>
+		<string>amznmp3</string>
+	</array>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Ứng dụng cần quyền Apple Music để tự phát album hoặc playlist mà máy chủ điều phối gửi tới.</string>
 	<key>NSLocalNetworkUsageDescription</key>

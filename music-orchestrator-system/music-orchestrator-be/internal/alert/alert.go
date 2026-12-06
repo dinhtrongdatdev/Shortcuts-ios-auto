@@ -317,7 +317,7 @@ func NewMonitor(st *store.Store, tg Telegram) *Monitor {
 	for _, d := range st.ListDevices() {
 		for _, iss := range d.PlatformIssues {
 			if iss.Level > 0 {
-				m.platforms[platformKey(d.ID, iss.Platform)] = platformAlert{deviceID: d.ID, platform: iss.Platform, since: iss.Since}
+				m.platforms[platformKey(d.ID, iss.Platform)] = platformAlert{deviceID: d.ID, platform: iss.Platform, since: iss.Since, level: iss.Level, forApp: iss.WaitsForApp()}
 			}
 		}
 	}
@@ -408,6 +408,11 @@ type platformAlert struct {
 	deviceID string
 	platform models.Platform
 	since    time.Time
+	// level is the issue's Level when last reported: a higher one is a
+	// pause again after "Đã sửa tài khoản", reported again.
+	level int
+	// forApp: the pause waited for the platform's app to be installed.
+	forApp bool
 }
 
 func platformKey(deviceID string, p models.Platform) string { return deviceID + "|" + string(p) }
@@ -418,6 +423,8 @@ type platformEvent struct {
 	iss   models.PlatformIssue // paused: the issue now
 	since time.Time            // back: when the failures began
 	p     models.Platform
+	// back: the pause waited for the app, so the app is installed now.
+	forApp bool
 }
 
 // checkPlatforms compares the paused platforms (PlatformIssue.Level > 0)
@@ -442,13 +449,23 @@ func (m *Monitor) checkPlatforms(devs []*models.Device, enabled, onRecovery bool
 			continue
 		}
 		if now, still := pausedNow[key]; still && now.iss.Since.Equal(a.since) {
+			// A pause for silent albums can turn into one waiting for the
+			// app (the iPhone said so later): same pause, other ending.
+			a.forApp = now.iss.WaitsForApp()
+			// Paused again after "Đã sửa tài khoản": the fix did not work,
+			// the operator hears so.
+			if now.iss.Level > a.level && !a.forApp && enabled {
+				paused = append(paused, now)
+			}
+			a.level = now.iss.Level
+			m.platforms[key] = a
 			continue
 		}
-		// Only an album that plays ends a pause ("Thử lại ngay" keeps it
-		// until the retry plays), so this is the platform playing again.
+		// Only an album that plays ends a pause ("Đã sửa tài khoản" keeps
+		// it until the retry plays), so this is the platform playing again.
 		delete(m.platforms, key)
 		if enabled && onRecovery {
-			back = append(back, platformEvent{dev: d, p: a.platform, since: a.since})
+			back = append(back, platformEvent{dev: d, p: a.platform, since: a.since, forApp: a.forApp})
 		}
 	}
 	if enabled {
@@ -456,7 +473,7 @@ func (m *Monitor) checkPlatforms(devs []*models.Device, enabled, onRecovery bool
 			if _, known := m.platforms[key]; known {
 				continue
 			}
-			m.platforms[key] = platformAlert{deviceID: e.dev.ID, platform: e.p, since: e.iss.Since}
+			m.platforms[key] = platformAlert{deviceID: e.dev.ID, platform: e.p, since: e.iss.Since, level: e.iss.Level, forApp: e.iss.WaitsForApp()}
 			paused = append(paused, e)
 		}
 	}
@@ -473,6 +490,12 @@ func (m *Monitor) checkPlatforms(devs []*models.Device, enabled, onRecovery bool
 
 // retryWhen says when a paused platform is tried again.
 func retryWhen(iss models.PlatformIssue, now time.Time) string {
+	if iss.WaitsForApp() {
+		return "tới khi iPhone báo đã cài app"
+	}
+	if iss.WaitsForFix() {
+		return "chờ bấm Đã sửa tài khoản"
+	}
 	if !now.Before(iss.BlockedUntil) {
 		return "đang thử lại ở album kế tiếp"
 	}
@@ -483,7 +506,21 @@ func reasonText(iss models.PlatformIssue) string {
 	return strings.TrimSuffix(strings.TrimSpace(iss.Message), ".")
 }
 
-const platformFixHint = "Máy vẫn phát các nền tảng khác. Sửa xong (đăng nhập lại, mở app nhạc, kiểm tra mạng) thì bấm \"Thử lại ngay\" ở mục Nền tảng đang lỗi trên dashboard."
+const (
+	platformFixHint = "Có thể tài khoản đã bị thoát. Máy vẫn phát các nền tảng khác; server không tự thử lại. Đăng nhập lại app nhạc trên iPhone (hoặc kiểm tra mạng, mở app nhạc), rồi bấm \"Đã sửa tài khoản\" ở mục iPhone cần kiểm tra tài khoản trên dashboard."
+	appMissingHint  = "Máy vẫn phát các nền tảng khác và không mở link của nền tảng thiếu app. Cài app trên iPhone rồi mở MusicBridgeApp: server tự gỡ."
+)
+
+// fixHint is the advice for the pauses in evs: install the app when every
+// one waits for its app, else the general one.
+func fixHint(evs []platformEvent) string {
+	for _, e := range evs {
+		if !e.iss.WaitsForApp() {
+			return platformFixHint
+		}
+	}
+	return appMissingHint
+}
 
 // platformPausedMessages reports platforms newly paused on phones; several
 // found in one check share one message, like offlineMessages.
@@ -494,7 +531,7 @@ func platformPausedMessages(evs []platformEvent, now time.Time) []Message {
 	if len(evs) == 1 {
 		e := evs[0]
 		text := fmt.Sprintf("⚠️ %s: tạm ngưng %s, %s.\nLý do: %s.\n%s\n%s",
-			phoneName(e.dev), models.PlatformLabel(e.p), retryWhen(e.iss, now), reasonText(e.iss), platformFixHint, phoneRef(e.dev))
+			phoneName(e.dev), models.PlatformLabel(e.p), retryWhen(e.iss, now), reasonText(e.iss), fixHint(evs), phoneRef(e.dev))
 		return []Message{{Event: EventPlatformPaused, DeviceIDs: []string{e.dev.ID}, Text: text}}
 	}
 	lines := make([]line, len(evs))
@@ -503,7 +540,7 @@ func platformPausedMessages(evs []platformEvent, now time.Time) []Message {
 			phoneName(e.dev), models.PlatformLabel(e.p), reasonText(e.iss), retryWhen(e.iss, now), phoneRef(e.dev))}
 	}
 	return grouped(EventPlatformPaused, lines,
-		fmt.Sprintf("⚠️ Tạm ngưng %d nền tảng lỗi trên iPhone", len(evs)), platformFixHint)
+		fmt.Sprintf("⚠️ Tạm ngưng %d nền tảng lỗi trên iPhone", len(evs)), fixHint(evs))
 }
 
 // platformBackMessages reports paused platforms that play again.
@@ -513,14 +550,21 @@ func platformBackMessages(evs []platformEvent, now time.Time) []Message {
 	}
 	if len(evs) == 1 {
 		e := evs[0]
+		format := "✅ %s: %s phát lại được lúc %s (lỗi từ %s).\n%s"
+		if e.forApp {
+			format = "✅ %s: đã cài app %s, máy mở lại album của nó từ %s (thiếu app từ %s).\n%s"
+		}
 		return []Message{{Event: EventPlatformBack, DeviceIDs: []string{e.dev.ID},
-			Text: fmt.Sprintf("✅ %s: %s phát lại được lúc %s (lỗi từ %s).\n%s",
-				phoneName(e.dev), models.PlatformLabel(e.p), now.Format(timeFmt), e.since.Format(timeFmt), phoneRef(e.dev))}}
+			Text: fmt.Sprintf(format, phoneName(e.dev), models.PlatformLabel(e.p), now.Format(timeFmt), e.since.Format(timeFmt), phoneRef(e.dev))}}
 	}
 	lines := make([]line, len(evs))
 	for i, e := range evs {
-		lines[i] = line{id: e.dev.ID, text: fmt.Sprintf("• %s – %s (lỗi từ %s) %s",
-			phoneName(e.dev), models.PlatformLabel(e.p), e.since.Format(timeFmt), phoneRef(e.dev))}
+		was := "lỗi"
+		if e.forApp {
+			was = "đã cài app; thiếu app"
+		}
+		lines[i] = line{id: e.dev.ID, text: fmt.Sprintf("• %s – %s (%s từ %s) %s",
+			phoneName(e.dev), models.PlatformLabel(e.p), was, e.since.Format(timeFmt), phoneRef(e.dev))}
 	}
 	return grouped(EventPlatformBack, lines,
 		fmt.Sprintf("✅ %d nền tảng phát lại được lúc %s", len(evs), now.Format(timeFmt)), "")

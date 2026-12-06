@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,7 +97,45 @@ type clientMessage struct {
 	// The identify ping answered ("identify" messages, app v4.5+): State is
 	// "shown", "seen" or "expired".
 	PingID string `json:"ping_id"`
+	// Why a platform cannot play ("platform_status" messages, app v4.6+,
+	// with State "error"): only "not_installed" so far.
+	Reason string `json:"reason"`
 	models.TelemetryLog
+}
+
+// handlePlatformStatus records what the iPhone found about one music app
+// (app v4.6+). An app not installed pauses its platform on the phone at
+// once: iOS would open its links in Safari. "ok" ends that pause; a pause
+// for albums that did not play stays until one plays. Reasons this server
+// does not know yet are ignored.
+func (c *Client) handlePlatformStatus(msg clientMessage, now time.Time) {
+	p := models.Platform(msg.Platform)
+	if !slices.Contains(models.AllPlatforms, p) {
+		return
+	}
+	label := models.PlatformLabel(p)
+	record := func(action, status, text string) {
+		c.hub.store.AddTelemetry(models.TelemetryLog{
+			ID:        fmt.Sprintf("tel_%d", now.UnixNano()),
+			DeviceID:  c.deviceID,
+			Platform:  p,
+			Action:    action,
+			Status:    status,
+			Message:   text,
+			CreatedAt: now,
+		})
+	}
+	switch {
+	case msg.State == "ok":
+		if _, had := c.hub.store.PlatformAppInstalled(c.deviceID, p); had {
+			record("PLATFORM_RECOVERED", "OK", fmt.Sprintf("iPhone báo đã cài app %[1]s: bỏ khỏi danh sách nền tảng lỗi, máy mở lại album %[1]s.", label))
+		}
+	case msg.State == "error" && msg.Reason == models.IssueNotInstalled:
+		why := fmt.Sprintf("iPhone báo chưa cài app %s (mở link sẽ ra trình duyệt, không phát)", label)
+		if _, news := c.hub.store.PlatformAppMissing(c.deviceID, p, why, now); news {
+			record("PLATFORM_BLOCKED", "WARN", fmt.Sprintf("Tạm ngưng %[1]s trên máy này: %[2]s. Máy phát các nền tảng khác; cài app %[1]s rồi mở MusicBridgeApp thì tự gỡ.", label, why))
+		}
+	}
 }
 
 // handleIdentify records the phone's answer to an identify ping on its
@@ -375,6 +414,9 @@ func (c *Client) handleMessage(raw []byte) {
 		return
 	case models.IdentifyType:
 		c.handleIdentify(msg, now)
+		return
+	case models.PlatformStatusType:
+		c.handlePlatformStatus(msg, now)
 		return
 	}
 	if msg.Action == "" {

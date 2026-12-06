@@ -389,11 +389,11 @@ func platformsMessage(d *models.Device) string {
 	return msg + "."
 }
 
-// RetryPlatform ends the pause of a platform failing on a phone ("Thử lại
-// ngay" on the dashboard), after the operator fixed it (logged back in,
-// reinstalled the app): the phone may open albums of it again at once. The
-// first one that plays clears the error; if it does not play, the platform
-// is paused again, for longer.
+// RetryPlatform ends the pause of a platform failing on a phone ("Đã sửa
+// tài khoản" on the dashboard), after the operator fixed it (logged back
+// in): the phone may open albums of it again at once. The first one that
+// plays clears the error; if it does not play, the platform is paused
+// again until the next press.
 func (h *Handler) RetryPlatform(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	p := models.Platform(r.PathValue("platform"))
@@ -401,8 +401,14 @@ func (h *Handler) RetryPlatform(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("Không có nền tảng %q (chỉ có apple_music, spotify, amazon_music, youtube)", p)})
 		return
 	}
-	if _, ok := h.store.GetDevice(id); !ok {
+	dev, ok := h.store.GetDevice(id)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy thiết bị này (có thể vừa bị xoá)"})
+		return
+	}
+	if cur, has := dev.IssueFor(p); has && cur.WaitsForApp() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf(
+			"iPhone báo chưa cài app %[1]s: cài app %[1]s trên máy rồi mở MusicBridgeApp, server tự gỡ khi iPhone báo đã có app", models.PlatformLabel(p))})
 		return
 	}
 	iss, ok := h.store.RetryPlatformNow(id, p, time.Now())
@@ -416,10 +422,10 @@ func (h *Handler) RetryPlatform(w http.ResponseWriter, r *http.Request) {
 		Platform: p,
 		Action:   "PLATFORM_RETRY_MANUAL",
 		Status:   "OK",
-		Message: fmt.Sprintf("Thử lại %[1]s ngay (bấm trên dashboard, sau %[2]d lần tạm ngưng): album %[1]s kế tiếp của máy là lượt thử; phát được thì hết lỗi, không phát thì tạm ngưng tiếp, lâu hơn.",
+		Message: fmt.Sprintf("Đã sửa tài khoản %[1]s (bấm trên dashboard, sau %[2]d lần tạm ngưng): máy mở lại album %[1]s, album %[1]s kế tiếp là lượt thử; phát được thì hết lỗi, không phát thì ngừng lại và chờ bấm Đã sửa tài khoản lần nữa.",
 			models.PlatformLabel(p), iss.Level),
 	})
-	dev, _ := h.store.GetDevice(id)
+	dev, _ = h.store.GetDevice(id)
 	writeJSON(w, http.StatusOK, dev)
 }
 

@@ -10,13 +10,11 @@ import (
 	"music-orchestrator-be/internal/store"
 )
 
-var hour = func(int) time.Duration { return time.Hour }
-
 // pause makes platform p paused on the phone: two albums that never played.
 func pause(st *store.Store, id string, p models.Platform, msg string) models.PlatformIssue {
 	now := time.Now()
-	st.RecordPlatformSilent(id, p, "a1", msg, now, hour)
-	iss, _ := st.RecordPlatformSilent(id, p, "a2", msg, now, hour)
+	st.RecordPlatformSilent(id, p, "a1", msg, now)
+	iss, _ := st.RecordPlatformSilent(id, p, "a2", msg, now)
 	return iss
 }
 
@@ -27,14 +25,14 @@ func TestPlatformPausedThenPlaysAgain(t *testing.T) {
 	st.SetDeviceDisplayName("ip1", "Máy 01")
 
 	// One album that did not play is not news.
-	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", time.Now(), hour)
+	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", time.Now())
 	m.check(ctx, time.Now())
 	m.wait()
 	if len(rec.events()) != 0 {
 		t.Fatalf("alerted on a count of one: %v", rec.events())
 	}
 
-	iss, _ := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a2", "2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất).", time.Now(), hour)
+	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a2", "2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất).", time.Now())
 	m.check(ctx, time.Now())
 	m.check(ctx, time.Now().Add(time.Minute)) // still paused: no repeat
 	m.wait()
@@ -42,8 +40,9 @@ func TestPlatformPausedThenPlaysAgain(t *testing.T) {
 		t.Fatalf("want one pause alert, got %v", got)
 	}
 	text := rec.sent[0].Text
-	for _, want := range []string{"⚠️ Máy 01: tạm ngưng Spotify", "tự thử lại lúc " + iss.BlockedUntil.Format("15:04 02/01"),
-		"Lý do: 2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất).", "Thử lại ngay", "ID ip1)"} {
+	for _, want := range []string{"⚠️ Máy 01: tạm ngưng Spotify, chờ bấm Đã sửa tài khoản.",
+		"Lý do: 2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất).",
+		"Có thể tài khoản đã bị thoát", "server không tự thử lại", "\"Đã sửa tài khoản\" ở mục iPhone cần kiểm tra tài khoản", "ID ip1)"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("pause text lacks %q: %q", want, text)
 		}
@@ -52,23 +51,30 @@ func TestPlatformPausedThenPlaysAgain(t *testing.T) {
 		t.Fatalf("double full stop: %q", text)
 	}
 
-	// A failed retry pauses it again for longer: same run, no new alert.
+	// "Đã sửa tài khoản" but the album tried does not play either: the
+	// fix did not work, said again; a check while retrying says nothing.
 	st.RetryPlatformNow("ip1", models.PlatformSpotify, time.Now())
-	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a3", "retry failed", time.Now(), hour)
 	m.check(ctx, time.Now())
+	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a3", "album thử sau khi bấm Đã sửa tài khoản vẫn không phát", time.Now())
+	m.check(ctx, time.Now())
+	m.check(ctx, time.Now().Add(time.Minute))
 	m.wait()
-	if got := rec.events(); len(got) != 1 {
-		t.Fatalf("a longer pause of the same run alerted again: %v", got)
+	if got := rec.events(); len(got) != 2 || got[1] != "platform_paused:ip1" {
+		t.Fatalf("want a second pause alert after the failed fix, got %v", got)
+	}
+	if !strings.Contains(rec.sent[1].Text, "album thử sau khi bấm Đã sửa tài khoản vẫn không phát") {
+		t.Fatalf("second pause text: %q", rec.sent[1].Text)
 	}
 
+	st.RetryPlatformNow("ip1", models.PlatformSpotify, time.Now())
 	st.PlatformPlayed("ip1", models.PlatformSpotify)
 	m.check(ctx, time.Now())
 	m.wait()
-	if got := rec.events(); len(got) != 2 || got[1] != "platform_back:ip1" {
+	if got := rec.events(); len(got) != 3 || got[2] != "platform_back:ip1" {
 		t.Fatalf("want a plays-again alert, got %v", got)
 	}
-	if !strings.Contains(rec.sent[1].Text, "✅ Máy 01: Spotify phát lại được") {
-		t.Fatalf("plays-again text: %q", rec.sent[1].Text)
+	if !strings.Contains(rec.sent[2].Text, "✅ Máy 01: Spotify phát lại được") {
+		t.Fatalf("plays-again text: %q", rec.sent[2].Text)
 	}
 
 	// Paused again later: a new run, a new alert. Without "báo thêm khi
@@ -79,8 +85,8 @@ func TestPlatformPausedThenPlaysAgain(t *testing.T) {
 	st.PlatformPlayed("ip1", models.PlatformSpotify)
 	m.check(ctx, time.Now())
 	m.wait()
-	if got := rec.events(); len(got) != 3 || got[2] != "platform_paused:ip1" {
-		t.Fatalf("want a second pause alert and no plays-again, got %v", got)
+	if got := rec.events(); len(got) != 4 || got[3] != "platform_paused:ip1" {
+		t.Fatalf("want a new pause alert and no plays-again, got %v", got)
 	}
 }
 
@@ -151,5 +157,51 @@ func TestPlatformPauseFromBeforeStart(t *testing.T) {
 	m.wait()
 	if got := rec.events(); len(got) != 1 {
 		t.Fatalf("alerts off, still sent: %v", got)
+	}
+}
+
+// A platform paused because the iPhone lacks its app says to install the
+// app, not to press "Đã sửa tài khoản", and its end says the app was
+// installed.
+func TestPlatformPausedForMissingApp(t *testing.T) {
+	st, m, rec := setup(t)
+	ctx := context.Background()
+	st.UpsertDevice("ip1", "iPhone", "iOS-18", "")
+	st.SetDeviceDisplayName("ip1", "Máy 01")
+	st.PlatformAppMissing("ip1", models.PlatformSpotify, "iPhone báo chưa cài app Spotify (mở link sẽ ra trình duyệt, không phát)", time.Now())
+	m.check(ctx, time.Now())
+	m.check(ctx, time.Now().Add(time.Hour)) // still missing: no repeat
+	m.wait()
+	if got := rec.events(); len(got) != 1 || got[0] != "platform_paused:ip1" {
+		t.Fatalf("want one pause alert, got %v", got)
+	}
+	text := rec.sent[0].Text
+	for _, want := range []string{"⚠️ Máy 01: tạm ngưng Spotify, tới khi iPhone báo đã cài app.",
+		"Lý do: iPhone báo chưa cài app Spotify", "Cài app trên iPhone rồi mở MusicBridgeApp"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("pause text lacks %q: %q", want, text)
+		}
+	}
+	if strings.Contains(text, "Đã sửa tài khoản") || strings.Contains(text, "9999") {
+		t.Fatalf("pause text for a missing app: %q", text)
+	}
+
+	// With a pause for silent albums in the same check, the general advice.
+	pause(st, "ip1", models.PlatformAmazonMusic, "x")
+	st.UpsertDevice("ip2", "iPhone", "iOS-18", "")
+	st.PlatformAppMissing("ip2", models.PlatformSpotify, "chưa cài app Spotify", time.Now())
+	m.check(ctx, time.Now())
+	m.wait()
+	if got := rec.events(); len(got) != 2 || !strings.Contains(rec.sent[1].Text, "Đã sửa tài khoản") ||
+		!strings.Contains(rec.sent[1].Text, "tới khi iPhone báo đã cài app") {
+		t.Fatalf("mixed pauses: %v %q", got, rec.sent[len(rec.sent)-1].Text)
+	}
+
+	st.PlatformAppInstalled("ip1", models.PlatformSpotify)
+	m.check(ctx, time.Now())
+	m.wait()
+	if got := rec.events(); len(got) != 3 || got[2] != "platform_back:ip1" ||
+		!strings.Contains(rec.sent[2].Text, "✅ Máy 01: đã cài app Spotify, máy mở lại album của nó") {
+		t.Fatalf("installed: %v %q", got, rec.sent[len(rec.sent)-1].Text)
 	}
 }

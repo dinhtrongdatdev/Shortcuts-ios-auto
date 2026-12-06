@@ -162,9 +162,9 @@ Bảng *Danh sách Thiết bị iOS Kết nối* có cột **Nền tảng** vớ
 - Chỉ đổi trên server: không cần cập nhật app hay phím tắt.
 - API: `PUT /api/v1/admin/devices/{id}` với `{"platforms": {"spotify": false, "youtube": false}}`; `true` để bật lại. Nền tảng không ghi trong yêu cầu giữ nguyên. Mã nền tảng: `apple_music`, `spotify`, `amazon_music`, `youtube`. Danh sách thiết bị trả thêm `disabled_platforms` (không có trường này nghĩa là bật cả bốn).
 
-### Nền tảng lỗi: tự tạm ngưng và thử lại
+### Nền tảng lỗi: iPhone cần kiểm tra tài khoản
 
-Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị đăng xuất hoặc hết gói, mạng không tới được nền tảng, app nhạc kẹt hoặc chưa cài. Trước đây server cứ mở album của nền tảng đó, mỗi album mất khoảng 100 giây mở đi mở lại rồi mới bỏ. Giờ server tự nhận ra và **tạm ngưng nền tảng đó trên máy đó**. Máy phát các nền tảng khác trong lúc chờ. Chỉ đổi trên server, chạy với app 4.5 hiện tại.
+Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị đăng xuất hoặc hết gói, mạng không tới được nền tảng, app nhạc kẹt hoặc chưa cài. Trước đây server cứ mở album của nền tảng đó, mỗi album mất khoảng 100 giây mở đi mở lại rồi mới bỏ. Giờ server tự nhận ra và **ngừng mở album của nền tảng đó trên máy đó**, rồi chờ bạn sửa máy và bấm **Đã sửa tài khoản**. Máy phát các nền tảng khác trong lúc chờ. Chỉ đổi trên server, chạy với app 4.5 hiện tại.
 
 **Khi nào tạm ngưng:**
 - **2 album khác nhau liên tiếp** của cùng nền tảng, trên cùng máy, mở mà không phát. "Không phát" nghĩa là đã mở lại 2 lần mà iPhone vẫn báo nhạc dừng (Nhật ký `MUSIC_STILL_STOPPED`). Album của nền tảng khác xen giữa không làm mất số đếm.
@@ -174,40 +174,62 @@ Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị �
 - Lỗi của phím tắt, không phải của nền tảng, **không tính**: `NO_ACK`, `SEND_FAILED`, phím tắt treo.
 - Chỉ máy báo được trạng thái nhạc (app 4.2 trở lên) mới được theo dõi.
 
-**Thử lại:**
-- Lần tạm ngưng đầu kéo dài **30 phút**. Sau đó album kế tiếp của nền tảng là lượt thử: phát được thì hết lỗi, không phát thì tạm ngưng tiếp với thời gian gấp đôi: 1 giờ, 2 giờ, 4 giờ, rồi tối đa **6 giờ** mỗi lần. Nếu lượt thử mở trúng chính album đã không phát lần trước thì lượt đó không tính; album khác kế tiếp mới là lượt thử.
-- Nút **Thử lại ngay** kết thúc lần tạm ngưng ngay lập tức, dùng sau khi đã sửa máy (đăng nhập lại, cài lại app). Album kế tiếp của nền tảng là lượt thử, theo đúng luật trên.
-- Lỗi được lưu vào `state.json`, nên server khởi động lại vẫn nhớ.
+**Không tự thử lại; bấm Đã sửa tài khoản:**
+- Bị ngừng thì nền tảng đó **không quay lại vòng phát của máy đó** cho tới khi bạn bấm **Đã sửa tài khoản**. Server không tự thử lại theo giờ nữa (trước 06/12/2026: 30 phút, gấp đôi tới 6 giờ; Amazon bị đăng xuất vì vậy cứ vài giờ lại được mở). Lỗi mạng thoáng qua cũng phải bấm tay.
+- Sửa máy (thường là đăng nhập lại app nhạc) rồi bấm **Đã sửa tài khoản**: album kế tiếp của nền tảng đó là lượt thử. Phát được thì hết lỗi. Không phát thì nền tảng bị ngừng lại (lần 2, 3…), Telegram báo lại, và chờ bạn bấm lần nữa. Nếu lượt thử mở trúng chính album đã không phát lần trước thì lượt đó không tính; album khác kế tiếp mới là lượt thử.
+- Lỗi được lưu vào `state.json`, nên server khởi động lại vẫn nhớ. Lỗi lưu từ bản cũ (còn giờ tự thử lại) vẫn tự thử lại đúng một lần theo giờ cũ; không phát thì từ đó chờ nút như trên.
 - Lỗi là một lớp riêng, **không đụng tới công tắc** ở cột Nền tảng. Hết lỗi thì máy tự phát lại nền tảng đó, không cần bật lại.
-- Mọi nền tảng có album của máy đều đang tạm ngưng thì máy chờ. Dòng máy hiện *"Mọi nền tảng đang lỗi: tự thử lại sau …"* và Nhật ký ghi `PLATFORMS_ALL_BLOCKED` một lần.
+- Mọi nền tảng có album của máy đều đang bị ngừng thì máy chờ. Dòng máy hiện *"Mọi nền tảng đang lỗi: chờ sửa tài khoản (bấm Đã sửa tài khoản)"* (hoặc *"chờ cài app nhạc trên iPhone"*) và Nhật ký ghi `PLATFORMS_ALL_BLOCKED` một lần.
 
 **Trên dashboard** (tab *1. Thiết bị & Điều phối*):
-- Card **⚠️ Nền tảng đang lỗi (N)** nằm trên bảng thiết bị, chỉ hiện khi có lỗi. Mỗi dòng ghi máy, nền tảng, lý do, lỗi từ lúc nào, và *"Tự thử lại lúc HH:MM (còn …)"* hoặc *"Đang thử lại: chờ album kế tiếp của nền tảng này"*.
-- Mỗi dòng có hai nút: **Thử lại ngay**, và **Tắt hẳn** (tắt công tắc của nền tảng cho máy đó, có hỏi xác nhận).
-- Ở cột Nền tảng của dòng máy, nền tảng đang lỗi có thêm *⚠️ lỗi*. Rê chuột vào để xem lý do và giờ thử lại.
+- Card **iPhone cần kiểm tra tài khoản** luôn nằm trên bảng thiết bị. Không có lỗi thì tiêu đề ghi *"✅ … (0)"*; có lỗi thì *"⚠️ iPhone cần kiểm tra tài khoản (N)"*, N là số máy.
+- Mỗi máy có lỗi là một dòng, mỗi nền tảng một ô. Ô ghi công tắc **Bật/Tắt** của nền tảng (giống cột Nền tảng ở bảng thiết bị) cạnh tình trạng:
+  - *Không lỗi*, hoặc *Không mở album (đã tắt)*.
+  - **⚠️ Lỗi tài khoản**: lỗi từ lúc nào, lần thứ mấy; rê chuột để xem lý do. Có nút **✓ Đã sửa tài khoản** và, nếu công tắc đang bật, **Tắt hẳn** (tắt công tắc của nền tảng cho máy đó, có hỏi xác nhận).
+  - **⏳ Đang thử lại**: đã bấm Đã sửa tài khoản, chờ album kế tiếp của nền tảng.
+  - **⚠️ Chưa cài app** (app 4.6): tự gỡ khi iPhone báo đã cài.
+  - Công tắc đang tắt mà vẫn còn lỗi thì ô nhắc bật lại ở cột Nền tảng; bấm Đã sửa tài khoản chỉ gỡ lỗi, không bật công tắc.
+- Ở cột Nền tảng của dòng máy, nền tảng đang lỗi có thêm *⚠️ lỗi tài khoản* (hoặc *⚠️ chưa cài app*). Rê chuột vào để xem lý do.
 
 **Lý do hiện ra:** *"2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)"*. Nếu trong 10 phút trước đó iPhone có báo lỗi của nền tảng (hiện chỉ có `AUTOPLAY_FAILED` của Apple Music), câu báo đó được ghi thêm sau *"iPhone báo:"*.
 
-**Giới hạn:** iOS không cho app đọc trạng thái bên trong Spotify, Amazon Music hay YouTube Music. Vì vậy server chỉ biết "đã mở mà không phát", và không phân biệt được tài khoản bị đăng xuất với app bị kẹt. App 4.6 (sắp có) sẽ báo thêm lý do chắc chắn: chưa cài app, Apple Music hết gói hoặc chưa đăng nhập Apple ID, không tới được máy chủ nền tảng.
+**Giới hạn:** iOS không cho app đọc trạng thái bên trong Spotify, Amazon Music hay YouTube Music. Vì vậy server chỉ biết "đã mở mà không phát", và không phân biệt được tài khoản bị đăng xuất với app bị kẹt. Lý do chắc chắn duy nhất hiện có là **chưa cài app** (app 4.6, mục dưới). Apple Music hết gói hoặc chưa đăng nhập Apple ID, và không tới được máy chủ nền tảng, chưa làm.
+
+#### Chưa cài app nhạc: không mở link (app 4.6)
+
+iPhone chưa cài Spotify hoặc Amazon Music vẫn mở được link album, nhưng iOS mở nó trong **Safari** và không phát gì. Trước đây server phải mất 2 album (vài phút) mới tạm ngưng, rồi cứ 30 phút lại mở Safari một lần để thử lại.
+
+App 4.6 tự kiểm tra máy có app nhạc nào:
+- Kiểm tra lúc kết nối, mỗi 10 phút, và mỗi lần mở MusicBridgeApp lên màn hình. Sau mỗi lần kết nối lại, app gửi lại trạng thái của mọi app đã kiểm tra.
+- **Chưa cài app**: server tạm ngưng nền tảng đó trên máy đó **ngay**, không cần chờ album nào hỏng, và **không tự thử lại**. Máy phát các nền tảng khác.
+- **Đã cài app**: cài app rồi mở MusicBridgeApp (hoặc chờ tối đa 10 phút), server tự gỡ và máy mở lại album của nền tảng đó. Cài lại xong nhớ đăng nhập app nhạc.
+- Nếu link của app chưa cài vẫn tới máy (app vừa bị gỡ, server chưa kịp biết), app **không đưa cho phím tắt mở**. Nó báo server là thiếu app, rồi gửi ACK `SKIP_OPEN_URL`: server chuyển ngay sang album của nền tảng khác, không chờ `NO_ACK` và không bấm Play.
+- Nút **Đã sửa tài khoản** không gỡ được loại tạm ngưng này (trả 409), vì mở link lại vẫn ra Safari. Công tắc ở cột Nền tảng vẫn giữ nguyên.
+- Dashboard ghi *"⚠️ chưa cài app"* ở cột Nền tảng, và *"Tự gỡ khi iPhone báo đã cài app"* ở card iPhone cần kiểm tra tài khoản. Nếu mọi nền tảng có album của máy đều thiếu app, dòng máy ghi *"Mọi nền tảng đang lỗi: chờ cài app nhạc trên iPhone"*.
+- Chỉ kiểm tra **Spotify** (scheme `spotify`) và **Amazon Music** (scheme `amznmp3`). Apple Music có sẵn trên iPhone, và album của nó do app tự phát chứ không qua link. YouTube Music chưa kiểm tra vì scheme của nó chưa được thử trên máy thật.
+- Máy chạy app cũ hơn 4.6 không gửi gì, và vẫn theo luật 2 album ở trên.
+
+Giao thức: app thêm `platform_status` vào `caps`, và gửi `{"type":"platform_status","platform":"spotify","state":"error","reason":"not_installed","message":"…"}` khi thiếu app, `{"type":"platform_status","platform":"spotify","state":"ok"}` khi có. Server cũ không biết loại tin này và bỏ qua.
 
 **Nhật ký:**
-- `PLATFORM_BLOCKED` (WARN): tạm ngưng, ghi thời gian, lần thứ mấy và lý do.
-- `PLATFORM_RECOVERED` (OK): nền tảng phát lại được, bỏ khỏi danh sách.
-- `PLATFORM_RETRY_MANUAL`: có người bấm Thử lại ngay.
+- `PLATFORM_BLOCKED` (WARN): ngừng mở album của nền tảng trên máy, ghi lần thứ mấy và lý do, nhắc kiểm tra tài khoản rồi bấm Đã sửa tài khoản. Với app 4.6: iPhone báo chưa cài app.
+- `PLATFORM_RECOVERED` (OK): nền tảng phát lại được, hoặc iPhone báo đã cài app; bỏ khỏi danh sách.
+- `PLATFORM_OFF` (OK): bỏ album đang mở vì nền tảng vừa bị tắt, bị tạm ngưng, hoặc iPhone báo chưa cài app.
+- `PLATFORM_RETRY_MANUAL`: có người bấm Đã sửa tài khoản.
 - `PLATFORMS_ALL_BLOCKED` (WARN): máy không còn nền tảng nào để phát.
 - `ALBUM_SILENT_AGAIN` (WARN): album đã không phát lần trước lại không phát. Không tính thêm lỗi cho nền tảng; nên kiểm tra album đó.
 
-**Telegram** (nếu đã bật cảnh báo ở mục 6): một tin khi nền tảng bị tạm ngưng, và một tin khi nó phát lại được nếu bật *Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được*. Lần tạm ngưng dài hơn sau một lượt thử hỏng không gửi lại tin. Ví dụ:
+**Telegram** (nếu đã bật cảnh báo ở mục 6): một tin khi nền tảng bị ngừng, một tin nữa nếu sau khi bấm Đã sửa tài khoản album thử vẫn không phát, và một tin khi nó phát lại được nếu bật *Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được*. Tạm ngưng vì chưa cài app (app 4.6) thì tin ghi *"tới khi iPhone báo đã cài app"* và nhắc cài app rồi mở MusicBridgeApp, không nhắc Đã sửa tài khoản; cài xong thì tin báo *"đã cài app …, máy mở lại album của nó"*. Ví dụ:
 ```
-⚠️ Máy 01: tạm ngưng Spotify, tự thử lại lúc 15:34 06/12.
+⚠️ Máy 01: tạm ngưng Spotify, chờ bấm Đã sửa tài khoản.
 Lý do: 2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được).
-Máy vẫn phát các nền tảng khác. Sửa xong (đăng nhập lại, mở app nhạc, kiểm tra mạng) thì bấm "Thử lại ngay" ở mục Nền tảng đang lỗi trên dashboard.
+Có thể tài khoản đã bị thoát. Máy vẫn phát các nền tảng khác; server không tự thử lại. Đăng nhập lại app nhạc trên iPhone (hoặc kiểm tra mạng, mở app nhạc), rồi bấm "Đã sửa tài khoản" ở mục iPhone cần kiểm tra tài khoản trên dashboard.
 (iPhone "iPhone", ID 3F2A9C1B)
 ```
 
 **API:**
-- `POST /api/v1/admin/devices/{id}/platforms/{platform}/retry`: Thử lại ngay. Trả thiết bị. Trả 400 khi mã nền tảng sai, 404 khi không có máy hoặc nền tảng không bị tạm ngưng.
-- Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until`.
+- `POST /api/v1/admin/devices/{id}/platforms/{platform}/retry`: Đã sửa tài khoản. Trả thiết bị. Trả 400 khi mã nền tảng sai, 404 khi không có máy hoặc nền tảng không bị tạm ngưng, 409 khi nền tảng đang chờ cài app.
+- Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`: mở không phát, dashboard gọi là lỗi tài khoản; hoặc `not_installed` khi iPhone báo chưa cài app), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until` (năm 9999 khi đang chờ bấm Đã sửa tài khoản hoặc chờ cài app; bằng lúc bấm nút khi đang thử lại).
 
 ### App iOS 4.4: kết nối lại ngay khi có mạng
 
@@ -264,7 +286,7 @@ Dùng khi không biết dòng nào trên dashboard ứng với chiếc iPhone n�
 
 Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc chat riêng của bạn (Telegram Bot API `sendMessage`), không cần n8n hay dịch vụ trung gian. Cảnh báo về Zalo qua n8n đã được gỡ.
 
-Bot báo khi một iPhone mất kết nối (dưới đây), và khi một nền tảng bị tạm ngưng trên một máy vì lỗi (xem mục *Nền tảng lỗi: tự tạm ngưng và thử lại*). Cả hai dùng chung bot, chat và tuỳ chọn báo khi hết lỗi. Nhiều nền tảng bị tạm ngưng trong cùng một lượt kiểm tra (10 giây) được gộp vào một tin.
+Bot báo khi một iPhone mất kết nối (dưới đây), và khi một nền tảng bị tạm ngưng trên một máy vì lỗi (xem mục *Nền tảng lỗi: iPhone cần kiểm tra tài khoản*). Cả hai dùng chung bot, chat và tuỳ chọn báo khi hết lỗi. Nhiều nền tảng bị tạm ngưng trong cùng một lượt kiểm tra (10 giây) được gộp vào một tin.
 
 **Trên server:**
 - Server nhận ra một iPhone mất kết nối khi WebSocket bị ngắt. Nếu mạng chết lặng lẽ (không đóng kết nối), mất tối đa khoảng 60 giây (thời gian chờ ping).
