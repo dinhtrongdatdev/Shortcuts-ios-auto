@@ -47,6 +47,7 @@ Mẹo thao tác:
 
 1. Lần chạy thử đầu tiên, khi iOS hỏi quyền kết nối tới `127.0.0.1`, chọn **Luôn cho phép (Always Allow)**. Lần đầu mở link album cũng có thể bị hỏi: chọn **Luôn cho phép**.
    Album Amazon Music đầu tiên mở bằng link `amznmp3://`, iOS hỏi **"Allow MusicBridgeRunner to open Amazon Music?"**: chọn **Allow**. Chưa ai bấm thì phím tắt đứng chờ ở câu hỏi đó và máy không phát gì. Muốn cấp trước: bật một album Amazon Music cho máy đó trên Dashboard khi đang cầm máy.
+   Album Spotify mở bằng link `https://open.spotify.com/track/...?context=...` (universal link), nên không có câu hỏi Allow; cần app Spotify đã đăng nhập. Chi tiết: [`docs/SPOTIFY.md`](../docs/SPOTIFY.md).
 2. Trong phím tắt, chạm ⓘ ở thanh dưới. Nếu có **Cho phép chạy khi bị khoá (Allow Running When Locked)** thì bật. Một số bản iOS 16 không có mục này: bỏ qua.
 3. Lần đầu bấm **Kết nối** trong App MusicBridge, app hỏi quyền truy cập **Apple Music**: chọn **OK**. Phím tắt chỉ mở trang album; app (từ bản 4.3) dùng quyền này để bấm phát đúng album/playlist đó. Lỡ chọn *Không cho phép*: **Cài đặt → MusicBridgeApp → bật Phương tiện & Apple Music**.
 
