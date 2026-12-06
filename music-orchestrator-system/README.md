@@ -167,16 +167,18 @@ Bảng *Danh sách Thiết bị iOS Kết nối* có cột **Nền tảng** vớ
 Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị đăng xuất hoặc hết gói, mạng không tới được nền tảng, app nhạc kẹt hoặc chưa cài. Trước đây server cứ mở album của nền tảng đó, mỗi album mất khoảng 100 giây mở đi mở lại rồi mới bỏ. Giờ server tự nhận ra và **ngừng mở album của nền tảng đó trên máy đó**, rồi chờ bạn sửa máy và bấm **Đã sửa tài khoản**. Máy phát các nền tảng khác trong lúc chờ. Chỉ đổi trên server, chạy với app 4.5 hiện tại.
 
 **Khi nào tạm ngưng:**
-- **2 album khác nhau liên tiếp** của cùng nền tảng, trên cùng máy, mở mà không phát. "Không phát" nghĩa là đã mở lại 2 lần mà iPhone vẫn báo nhạc dừng (Nhật ký `MUSIC_STILL_STOPPED`). Album của nền tảng khác xen giữa không làm mất số đếm.
+- **2 album khác nhau liên tiếp** của cùng nền tảng, trên cùng máy, mở mà không phát. Album của nền tảng khác xen giữa không làm mất số đếm. "Không phát" là một trong hai trường hợp:
+  - Đã mở lại 2 lần mà iPhone vẫn báo nhạc dừng (Nhật ký `MUSIC_STILL_STOPPED`).
+  - Hết giờ nghe album mà nhạc **chưa phát lần nào** (Nhật ký `ALBUM_NOT_PLAYED`). Album ngắn (1–2 bài, nghe khoảng 20 giây mỗi bài) hết giờ trước khi kịp mở lại đủ 2 lần. Trước ngày 06/12/2026 album như vậy bị ghi là hoàn thành (`ALBUM_COMPLETED … 0 bài nghe trọn`), nên Amazon Music bị đăng xuất trên "Iphone số 2" không bao giờ bị tạm ngưng. Chỉ tính khi album đã mở được ít nhất 25 giây, iPhone đang báo nhạc dừng, và không ai bấm dừng trên dashboard.
 - Một album của nền tảng đó phát được thì số đếm về 0.
 - **Cùng một album không phát lần nữa thì không tính thêm**, vì có thể chính album đó hỏng (không có ở quốc gia của tài khoản, đã bị gỡ), chứ không phải nền tảng. Nhật ký ghi `ALBUM_SILENT_AGAIN` để bạn kiểm tra hoặc xóa album đó ở Danh mục Album. Ví dụ thật ngày 06/12/2026: trên một iPhone 8 Plus, album Apple Music *Midnight Memories* (link store Mỹ) không phát được (`MPMusicPlayerControllerErrorDomain error 6`), trong khi album Apple khác vẫn phát. Trước khi có luật này, album đó được chọn 2 lần liền và làm Apple Music bị tạm ngưng nhầm.
-- Hệ quả: nếu máy chỉ có đúng 1 album của một nền tảng thì nền tảng đó không bao giờ bị tạm ngưng. Server vẫn mở album đó như trước khi có tính năng này.
+- **Ngoại lệ: nền tảng chỉ có 1 album trong danh sách.** Album đó không phát lần nào cũng được tính, vì không có album khác để biết lỗi nằm ở album hay ở tài khoản. 2 lần liền không phát thì nền tảng bị tạm ngưng. Trước ngày 06/12/2026 nền tảng như vậy không bao giờ bị tạm ngưng (danh sách production chỉ có 1 album Amazon, *Player*).
 - Lỗi của phím tắt, không phải của nền tảng, **không tính**: `NO_ACK`, `SEND_FAILED`, phím tắt treo.
 - Chỉ máy báo được trạng thái nhạc (app 4.2 trở lên) mới được theo dõi.
 
 **Không tự thử lại; bấm Đã sửa tài khoản:**
 - Bị ngừng thì nền tảng đó **không quay lại vòng phát của máy đó** cho tới khi bạn bấm **Đã sửa tài khoản**. Server không tự thử lại theo giờ nữa (trước 06/12/2026: 30 phút, gấp đôi tới 6 giờ; Amazon bị đăng xuất vì vậy cứ vài giờ lại được mở). Lỗi mạng thoáng qua cũng phải bấm tay.
-- Sửa máy (thường là đăng nhập lại app nhạc) rồi bấm **Đã sửa tài khoản**: album kế tiếp của nền tảng đó là lượt thử. Phát được thì hết lỗi. Không phát thì nền tảng bị ngừng lại (lần 2, 3…), Telegram báo lại, và chờ bạn bấm lần nữa. Nếu lượt thử mở trúng chính album đã không phát lần trước thì lượt đó không tính; album khác kế tiếp mới là lượt thử.
+- Sửa máy (thường là đăng nhập lại app nhạc) rồi bấm **Đã sửa tài khoản**: album kế tiếp của nền tảng đó là lượt thử. Phát được thì hết lỗi. Không phát thì nền tảng bị ngừng lại (lần 2, 3…), Telegram báo lại, và chờ bạn bấm lần nữa. Nếu lượt thử mở trúng chính album đã không phát lần trước thì lượt đó không tính; album khác kế tiếp mới là lượt thử. Nền tảng chỉ có 1 album thì album đó luôn là lượt thử.
 - Lỗi được lưu vào `state.json`, nên server khởi động lại vẫn nhớ. Lỗi lưu từ bản cũ (còn giờ tự thử lại) vẫn tự thử lại đúng một lần theo giờ cũ; không phát thì từ đó chờ nút như trên.
 - Lỗi là một lớp riêng, **không đụng tới công tắc** ở cột Nền tảng. Hết lỗi thì máy tự phát lại nền tảng đó, không cần bật lại.
 - Mọi nền tảng có album của máy đều đang bị ngừng thì máy chờ. Dòng máy hiện *"Mọi nền tảng đang lỗi: chờ sửa tài khoản (bấm Đã sửa tài khoản)"* (hoặc *"chờ cài app nhạc trên iPhone"*) và Nhật ký ghi `PLATFORMS_ALL_BLOCKED` một lần.
@@ -191,7 +193,7 @@ Một nền tảng có thể hỏng trên riêng một máy: tài khoản bị �
   - Công tắc đang tắt mà vẫn còn lỗi thì ô nhắc bật lại ở cột Nền tảng; bấm Đã sửa tài khoản chỉ gỡ lỗi, không bật công tắc.
 - Ở cột Nền tảng của dòng máy, nền tảng đang lỗi có thêm *⚠️ lỗi tài khoản* (hoặc *⚠️ chưa cài app*). Rê chuột vào để xem lý do.
 
-**Lý do hiện ra:** *"2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)"*. Nếu trong 10 phút trước đó iPhone có báo lỗi của nền tảng (hiện chỉ có `AUTOPLAY_FAILED` của Apple Music), câu báo đó được ghi thêm sau *"iPhone báo:"*.
+**Lý do hiện ra:** *"2 album khác nhau liền mở mà không phát (có thể tài khoản Spotify bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)"*. Nền tảng chỉ có 1 album thì ghi *"album 'Player', album Amazon Music duy nhất trong danh sách, 2 lần liền mở mà không phát (…)"*. Nếu trong 10 phút trước đó iPhone có báo lỗi của nền tảng (hiện chỉ có `AUTOPLAY_FAILED` của Apple Music), câu báo đó được ghi thêm sau *"iPhone báo:"*.
 
 **Giới hạn:** iOS không cho app đọc trạng thái bên trong Spotify, Amazon Music hay YouTube Music. Vì vậy server chỉ biết "đã mở mà không phát", và không phân biệt được tài khoản bị đăng xuất với app bị kẹt. Lý do chắc chắn duy nhất hiện có là **chưa cài app** (app 4.6, mục dưới). Apple Music hết gói hoặc chưa đăng nhập Apple ID, và không tới được máy chủ nền tảng, chưa làm.
 
@@ -217,7 +219,8 @@ Giao thức: app thêm `platform_status` vào `caps`, và gửi `{"type":"platfo
 - `PLATFORM_OFF` (OK): bỏ album đang mở vì nền tảng vừa bị tắt, bị tạm ngưng, hoặc iPhone báo chưa cài app.
 - `PLATFORM_RETRY_MANUAL`: có người bấm Đã sửa tài khoản.
 - `PLATFORMS_ALL_BLOCKED` (WARN): máy không còn nền tảng nào để phát.
-- `ALBUM_SILENT_AGAIN` (WARN): album đã không phát lần trước lại không phát. Không tính thêm lỗi cho nền tảng; nên kiểm tra album đó.
+- `ALBUM_NOT_PLAYED` (WARN): hết giờ nghe album mà nhạc chưa phát lần nào. Tính là album không phát, như `MUSIC_STILL_STOPPED`.
+- `ALBUM_SILENT_AGAIN` (WARN): album đã không phát lần trước lại không phát. Không tính thêm lỗi cho nền tảng; nên kiểm tra album đó. Không ghi cho album duy nhất của nền tảng (album đó luôn được tính).
 
 **Telegram** (nếu đã bật cảnh báo ở mục 6): một tin khi nền tảng bị ngừng, một tin nữa nếu sau khi bấm Đã sửa tài khoản album thử vẫn không phát, và một tin khi nó phát lại được nếu bật *Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được*. Tạm ngưng vì chưa cài app (app 4.6) thì tin ghi *"tới khi iPhone báo đã cài app"* và nhắc cài app rồi mở MusicBridgeApp, không nhắc Đã sửa tài khoản; cài xong thì tin báo *"đã cài app …, máy mở lại album của nó"*. Ví dụ:
 ```
@@ -229,7 +232,7 @@ Có thể tài khoản đã bị thoát. Máy vẫn phát các nền tảng khá
 
 **API:**
 - `POST /api/v1/admin/devices/{id}/platforms/{platform}/retry`: Đã sửa tài khoản. Trả thiết bị. Trả 400 khi mã nền tảng sai, 404 khi không có máy hoặc nền tảng không bị tạm ngưng, 409 khi nền tảng đang chờ cài app.
-- Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`: mở không phát, dashboard gọi là lỗi tài khoản; hoặc `not_installed` khi iPhone báo chưa cài app), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until` (năm 9999 khi đang chờ bấm Đã sửa tài khoản hoặc chờ cài app; bằng lúc bấm nút khi đang thử lại).
+- Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`: mở không phát, dashboard gọi là lỗi tài khoản; hoặc `not_installed` khi iPhone báo chưa cài app), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất; trống khi đó là album duy nhất của nền tảng), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until` (năm 9999 khi đang chờ bấm Đã sửa tài khoản hoặc chờ cài app; bằng lúc bấm nút khi đang thử lại).
 
 ### App iOS 4.4: kết nối lại ngay khi có mạng
 
