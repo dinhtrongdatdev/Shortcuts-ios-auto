@@ -1,0 +1,113 @@
+# Spotify: tự phát album/playlist trên iPhone
+
+Tài liệu này ghi lại cách server làm cho app Spotify trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Spotify đổi. **Mỗi khi sửa phần Spotify, cập nhật tài liệu này** (mục 8 ghi lịch sử).
+
+Ràng buộc từ đầu: **không dùng SDK, Spotify Web API hay tài khoản developer**. Mọi thứ dưới đây chỉ dùng link mở app và trang web công khai của Spotify.
+
+## 1. Tóm tắt
+
+| Bước | Ai làm | Chi tiết |
+|---|---|---|
+| 1 | Server | Album Spotify trong danh sách (`https://open.spotify.com/album/<id>` hoặc `/playlist/<id>`) |
+| 2 | Server | Đọc trang nhúng `https://open.spotify.com/embed/album/<id>`, lấy **bài đầu tiên phát được** |
+| 3 | Server | Gửi `open_url` với link `https://open.spotify.com/track/<bài đầu>?context=spotify%3Aalbum%3A<id>` |
+| 4 | Phím tắt | *Mở URL* link đó → app Spotify mở album và **tự phát từ bài đầu** |
+| 5 | Server | **Không** gửi `play` (Play/Pause là nút đảo, bấm sẽ dừng nhạc) |
+| 6 | Server | Các bài sau: `next` → phím tắt *Skip Forward* → Spotify chuyển bài trong album |
+
+Khi bước 2 lỗi: album mở bằng link gốc (chỉ hiện trang) rồi được bấm Play như trước, Nhật ký ghi `SPOTIFY_LINK_FAILED`.
+
+## 2. Các dạng link đã thử
+
+Thử ngày 06/12/2026 trên iPhone 8 Plus (iOS 16.7), Spotify 9.2.6, tài khoản đang dùng thử Premium. Link được mở bằng hành động *Mở URL* của phím tắt `MusicBridgeRunner`.
+
+| Link | Kết quả |
+|---|---|
+| `https://open.spotify.com/album/<id>`, `/playlist/<id>` | Mở trang, **không phát** |
+| `spotify://album/<id>`, `spotify://playlist/<id>` | Mở trang, không hỏi Allow, **không phát** |
+| `spotify://album/<id>/play` | iOS báo **"Couldn't Open Link"** |
+| `https://open.spotify.com/track/<bài trong album>?context=spotify%3Aalbum%3A<id>` | **Mở album và phát từ bài đó** ✔ |
+| Như trên với `spotify%3Aplaylist%3A<id>` | **Mở playlist và phát từ bài đó** ✔ |
+| `https://open.spotify.com/track/<bài KHÔNG thuộc album>?context=spotify%3Aalbum%3A<id>` | Chỉ phát **riêng bài đó** ("1 song"), bỏ qua album |
+
+Các tình huống đã thử với link đúng (dòng ✔), lấy thời gian từ lúc phím tắt chạy *Mở URL* tới lúc iOS báo Spotify đang phát:
+
+| Tình huống | Kết quả |
+|---|---|
+| Spotify đang mở, đang dừng | Phát sau ~1,2 giây |
+| Spotify đã tắt hẳn (cold start) | Tự mở và phát sau ~8 giây |
+| Apple Music đang phát | Phát sau ~2,3 giây. App MusicBridge tự dừng Apple Music trước (`leaveAppleMusic` trong `MusicBridgeApp/Core/AppleMusicStarter.swift`) |
+| Spotify đang phát album khác | Chuyển thẳng sang album mới, **không cần** `pause` trước |
+| Spotify đang phát bài 2 của chính playlist đó, gửi lại cùng link | Phát lại **từ bài đầu** |
+| `next` sau khi link phát | Sang bài kế trong album/playlist |
+
+Chưa thử (không cần vì dạng `context` đã chạy): `?play=true`, hậu tố `:autoplay:true` (theo diễn đàn Spotify đã bị bỏ), `spotify-action://...`, `spotifyexternal://...`, `spotify://track/<id>?context=...`.
+
+## 3. Vì sao các cách khác không dùng được
+
+- **Shortcuts không có hành động Spotify** trên iPhone thử (iOS 16). Spotify có quyền Siri nhưng không có hành động nào hiện trong Shortcuts.
+- **Play/Pause của Shortcuts** (`is.workflow.actions.playpause`/`pausemusic`) đi tới ứng dụng phát gần nhất theo MediaRemote, không phải ứng dụng vừa mở. Sau khi chuyển từ Apple Music, iOS còn mở lại Apple Music để phát, kể cả khi Apple Music đã bị tắt.
+- **Nút "Mở trong app" của trình phát web Spotify** chỉ tạo link `https://open.spotify.com/<loại>/<id>?go=1&sp_cid=…&utm_source=spotify_web_player&utm_medium=mobile&fallback=getapp&app_open_trigger=user_action&sp_origin=mwp`: không có tham số phát (đọc từ mã `mobile-web-player.*.js`).
+- URL scheme khai báo trong `Info.plist` của Spotify 9.2.6: `spotify`, `spotify-action`, `spotify-sentinel`, `spotifyexternal` (tích hợp BMW), `spotify-auth-music`, `spotifywaze`, các scheme đăng nhập Facebook/Google. Domain universal link gồm `open.spotify.com`, `play.spotify.com`, `spotify.link`, `spotify.app.link`.
+
+## 4. Trang nhúng (embed)
+
+- Địa chỉ: `https://open.spotify.com/embed/album/<id>` hoặc `/embed/playlist/<id>`. Đây là trình phát mà các trang web nhúng, không cần đăng nhập, khoảng 6–11 KB, trả về được cho client Go mặc định (không cần User-Agent trình duyệt).
+- Dữ liệu nằm trong `<script id="__NEXT_DATA__" type="application/json">`, đường dẫn `props.pageProps.state.data.entity`:
+  - `uri`: `spotify:album:<id>` / `spotify:playlist:<id>` (server kiểm tra khớp với link).
+  - `trackList[]`: các bài theo thứ tự, mỗi bài có `uri` (`spotify:track:<id>`, playlist podcast có thể có `spotify:episode:...`) và `isPlayable`.
+- Server lấy bài đầu tiên có `uri` dạng `spotify:track:` và `isPlayable` khác `false`.
+- Album/playlist không tồn tại: trang vẫn trả **HTTP 200** nhưng `props.pageProps.status` là `404` và không có `state`. Server báo "Spotify không tìm thấy ...".
+- `trackList` còn cho biết tổng số bài: hiện **chưa dùng**. Tổng số bài album Spotify vẫn nhập tay ở nút Sửa.
+
+## 5. Mã nguồn
+
+| File | Nội dung |
+|---|---|
+| `music-orchestrator-be/internal/spotifylink/spotifylink.go` | `Ref` (nhận link album/playlist, có `/intl-xx/`, `?si=`, `/user/<tên>/playlist/`), `PlayLink` (tạo link), `FirstTrack` (đọc trang nhúng), `Resolver` (tải trang, nhớ kết quả) |
+| `music-orchestrator-be/internal/scheduler/engine.go` | Interface `SpotifyLinks`, `SetSpotifyLinks`, `launchLink` (tìm link một lần mỗi album), `albumRun.link` / `albumRun.playsOnOpen` dùng cho `playAlbum`, `reopen`, `pressPlay` |
+| `music-orchestrator-be/cmd/server/main.go` | `engine.SetSpotifyLinks(&spotifylink.Resolver{})` |
+| `music-orchestrator-be/internal/models/launch.go` | `LaunchURL` / `PlaysOnOpen` cho Apple, Amazon; Spotify không qua đây |
+| `internal/spotifylink/spotifylink_test.go` | Test `Ref`, `PlayLink`, `FirstTrack` (trang giả cùng cấu trúc), cache, lỗi, huỷ |
+| `internal/scheduler/spotify_test.go` | Engine: gửi link phát và không gửi `play`; lỗi thì quay về link gốc + `play`; mở lại dùng cùng link, chỉ tra một lần |
+
+Thời gian nhớ kết quả (`spotifylink.go`): album 24 giờ, playlist 1 giờ (bảng xếp hạng đổi hằng ngày; bài đầu cũ đã rời playlist thì link chỉ phát riêng bài đó), lỗi 5 phút (Spotify trục trặc không làm chậm mọi lần mở album). Lượt tra bị huỷ do worker dừng thì không được nhớ.
+
+Link không đổi: bài hát lẻ, nghệ sĩ, podcast, link rút gọn `spotify.link/...`. Các link này mở nguyên và được bấm Play như cũ.
+
+## 6. Giới hạn đã biết
+
+- **Chưa thử với tài khoản Spotify Free.** Theo Spotify, Free trên điện thoại giới hạn số lần bỏ bài mỗi giờ và nhiều playlist chỉ phát ngẫu nhiên: nhịp `next` mỗi 20–30 giây có thể không chạy.
+- Nếu Spotify đổi cấu trúc trang nhúng, `FirstTrack` báo lỗi, Nhật ký ghi `SPOTIFY_LINK_FAILED` và album quay về cách cũ (chỉ mở trang + Play). Xem mục 7.
+- Nếu Spotify bỏ tham số `context`, link sẽ chỉ phát riêng bài đầu.
+
+## 7. Kiểm tra lại khi Spotify đổi
+
+**a. Trang nhúng còn đúng cấu trúc không** (chạy trên máy bất kỳ):
+
+```bash
+curl -sS --compressed https://open.spotify.com/embed/album/4aawyAB9vmqN3uQ7FjRGTy | python3 -c 'import sys,re,json; d=json.loads(re.search(r"__NEXT_DATA__\" type=\"application/json\">(.*?)</script>",sys.stdin.read(),re.S).group(1)); e=d["props"]["pageProps"]["state"]["data"]["entity"]; print(e["uri"], e["trackList"][0]["uri"])'
+```
+
+Đúng thì in ra `spotify:album:4aawyAB9vmqN3uQ7FjRGTy spotify:track:6OmhkSOpvYBokMKQxpIGx2` (album *Global Warming* của Pitbull, bài 1 *Global Warming (feat. Sensato)*).
+
+**b. Test Go:** trong `music-orchestrator-be`, chạy `go test ./internal/spotifylink ./internal/scheduler`.
+
+**c. Thử trên iPhone** (cần máy cắm vào Mac, phím tắt `MusicBridgeRunner` đang chạy, worker của máy đó đang tắt để không chen lệnh):
+
+1. Ghi log iPhone bằng `pymobiledevice3 syslog live -e '<regex>' -o raw.log`, với regex bắt `PlaybackState changed`, `identifier: is.workflow.actions.(openurl|pausemusic|skipforward)` và `item:<spotify:track`.
+2. Gửi lệnh tới máy qua API Dashboard (đã đăng nhập): `POST /api/v1/admin/devices/<device_id>/command` với `{"action":"open_url","platform":"spotify","url":"<link>"}`; `{"action":"next","platform":"spotify"}` để thử chuyển bài; `{"action":"pause","platform":"spotify"}` để dừng.
+3. Link phát được khi log có dòng `PlaybackState changed from Paused to Playing for ... client-com.spotify.client` và dòng `item:<spotify:track:<id bài>` là bài trong link. Chụp màn hình (`pymobiledevice3 developer dvt screenshot`) để xem Spotify mở đúng album, bài đầu tô xanh.
+4. Log riêng của app Spotify không ghi cách xử lý link; chỉ nhìn được qua MediaRemote (dòng trên) và tên ngữ cảnh trong các dòng đọc cài đặt (`...spotify:playlist:<id>...`).
+
+## 8. Lịch sử
+
+- **06/12/2026:** Thêm link bài hát + `context` và đọc bài đầu từ trang nhúng (commit `ba98879`, merge `290be34`). Trước đó album Spotify chỉ mở trang rồi bấm Play, nên Play thường rơi vào Apple Music.
+
+## 9. Nguồn tham khảo
+
+- [Lemon8: link bài hát kèm context phát cả playlist](https://www.lemon8-app.com/@thehappyplanningclub/7460970904722342443?region=us)
+- [Spotify Community: hậu tố autoplay bị bỏ](https://community.spotify.com/t5/Live-Ideas/All-Platforms-Configure-Autoplay-setting-when-opening-Spotify/idi-p/4899142)
+- [Spotify Community: Autoplaying a playlist from Spotify URI](https://community.spotify.com/t5/iOS-iPhone-iPad/Autoplaying-a-playlist-from-Spotify-URI/m-p/1112763/highlight/true)
+- [Spotify Community: Autoplay when clicking on a shared link](https://community.spotify.com/t5/Spotify-for-Developers/Autoplay-when-clicking-on-a-shared-link/m-p/5648300)
+- [Spotify iOS Content Linking](https://developer.spotify.com/documentation/ios/tutorials/content-linking)

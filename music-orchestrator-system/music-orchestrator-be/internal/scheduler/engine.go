@@ -36,8 +36,8 @@ type worker struct {
 }
 
 // SpotifyLinks looks up the link that makes the Spotify app play an album
-// or playlist (package spotifylink). It returns "" and no error for links
-// it has nothing for.
+// or playlist (package spotifylink, docs/SPOTIFY.md). It returns "" and no
+// error for links it has nothing for.
 type SpotifyLinks interface {
 	Link(ctx context.Context, rawURL string) (string, error)
 }

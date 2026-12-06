@@ -18,6 +18,10 @@
 // So the link needs a track of the album: the first one, read from the
 // public embed page (open.spotify.com/embed/<kind>/<id>, the player that
 // websites show), which lists the tracks in order and needs no login.
+//
+// Every link form tried, the embed page's layout and how to test again on
+// an iPhone: music-orchestrator-system/docs/SPOTIFY.md. Keep it current
+// when this changes.
 package spotifylink
 
 import (
