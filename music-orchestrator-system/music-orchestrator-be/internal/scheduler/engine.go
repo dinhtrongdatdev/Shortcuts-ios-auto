@@ -35,12 +35,22 @@ type worker struct {
 	cancel context.CancelFunc
 }
 
+// SpotifyLinks looks up the link that makes the Spotify app play an album
+// or playlist (package spotifylink). It returns "" and no error for links
+// it has nothing for.
+type SpotifyLinks interface {
+	Link(ctx context.Context, rawURL string) (string, error)
+}
+
 type Engine struct {
 	mu      sync.Mutex
 	workers map[string]worker
 	nextID  uint64
 	store   *store.Store
 	hub     *ws.Hub
+	// spotify is nil until SetSpotifyLinks: Spotify albums then open as
+	// they are and get Play.
+	spotify SpotifyLinks
 	// unit is the real length of one rule "second". Tests shrink it.
 	unit time.Duration
 }
@@ -52,6 +62,12 @@ func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
 		hub:     hub,
 		unit:    time.Second,
 	}
+}
+
+// SetSpotifyLinks makes Spotify albums open with a link that plays them.
+// Call it before any worker starts.
+func (e *Engine) SetSpotifyLinks(l SpotifyLinks) {
+	e.spotify = l
 }
 
 func (e *Engine) secs(n float64) time.Duration {
@@ -646,6 +662,10 @@ type albumRun struct {
 	item       models.MediaItem
 	task       string
 	nextTaskID func(models.ActionType) string
+	// link is what open_url sends (launchLink), and playsOnOpen whether
+	// opening it starts the music, so no Play is pressed after it.
+	link        string
+	playsOnOpen bool
 	// When the album was opened: a pause pressed on the dashboard after it
 	// keeps the engine from reopening the album.
 	openedAt time.Time
@@ -657,13 +677,14 @@ type albumRun struct {
 }
 
 // pressPlay starts an album the iOS app cannot start itself. The link only
-// shows the album page for Spotify, YouTube Music and Amazon links that are
-// no app link: they need Play, which the app presses only while nothing is
-// playing. Apple Music albums (the app, v4.3+) and Amazon Music app links
-// start by themselves (models.PlaysOnOpen). Apps that cannot report the
+// shows the album page for YouTube Music, Amazon links that are no app link
+// and Spotify albums whose play link could not be looked up: they need
+// Play, which the app presses only while nothing is playing. Apple Music
+// albums (the app, v4.3+), Amazon Music app links and Spotify play links
+// start by themselves (run.playsOnOpen). Apps that cannot report the
 // playback state would get a blind toggle, so they get nothing.
 func (e *Engine) pressPlay(ctx context.Context, deviceID string, run *albumRun, supportsPlayback bool) (albumOutcome, bool) {
-	if models.PlaysOnOpen(run.item.Platform, run.item.AlbumURL) || !supportsPlayback {
+	if run.playsOnOpen || !supportsPlayback {
 		return 0, true
 	}
 	e.setState(deviceID, fmt.Sprintf("Bấm Play (%s)", run.item.Platform))
@@ -679,6 +700,25 @@ func (e *Engine) pressPlay(ctx context.Context, deviceID string, run *albumRun, 
 		return albumStopped, false
 	}
 	return 0, true
+}
+
+// launchLink is the link that opens the album on the phone, and whether
+// opening it starts the music. Spotify albums and playlists get a play link
+// (looked up once per album, see SpotifyLinks); when the lookup fails they
+// open as they are, show the album page and get Play as before.
+func (e *Engine) launchLink(ctx context.Context, deviceID string, run *albumRun) (string, bool) {
+	item := run.item
+	if item.Platform == models.PlatformSpotify && e.spotify != nil {
+		link, err := e.spotify.Link(ctx, item.AlbumURL)
+		switch {
+		case err == nil && link != "":
+			return link, true
+		case err != nil && ctx.Err() == nil:
+			e.logEvent(deviceID, run.task, item.Platform, "SPOTIFY_LINK_FAILED", "WARN",
+				fmt.Sprintf("Không tìm được bài đầu của album '%s' để Spotify tự phát (%v): mở link gốc và bấm Play.", item.Title, err))
+		}
+	}
+	return models.LaunchURL(item.Platform, item.AlbumURL), models.PlaysOnOpen(item.Platform, item.AlbumURL)
 }
 
 // stoppedFor is how long the music has been paused on its own: 0 while it
@@ -702,7 +742,8 @@ func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
 // reopen opens the album again after the music stopped on its own: a music
 // app closed from the app switcher, a phone call, an album that played out.
 // Opening the link starts the music app again even when it was closed, and
-// Apple Music (app v4.3+) plays the album from the start.
+// Apple Music (app v4.3+), Amazon app links and Spotify play links play the
+// album from the start.
 func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pausedFor time.Duration) (albumOutcome, bool) {
 	run.reopens++
 	e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_REOPENED", "WARN",
@@ -713,7 +754,7 @@ func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pau
 		TaskID:      run.nextTaskID(models.ActionOpenURL),
 		Action:      models.ActionOpenURL,
 		Platform:    run.item.Platform,
-		URL:         models.LaunchURL(run.item.Platform, run.item.AlbumURL),
+		URL:         run.link,
 		NextPollSec: e.pollSec(),
 	}); res != dispatchOK {
 		return outcomeOf(res), false
@@ -769,12 +810,16 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return fmt.Sprintf("%s_%s_%d", albumTask, action, seq)
 	}
 	run := &albumRun{item: item, task: albumTask, nextTaskID: nextTaskID}
+	run.link, run.playsOnOpen = e.launchLink(ctx, deviceID, run)
+	if ctx.Err() != nil {
+		return albumStopped
+	}
 
 	openCmd := models.CommandPayload{
 		TaskID:      nextTaskID(models.ActionOpenURL),
 		Action:      models.ActionOpenURL,
 		Platform:    item.Platform,
-		URL:         models.LaunchURL(item.Platform, item.AlbumURL),
+		URL:         run.link,
 		NextPollSec: e.pollSec(),
 	}
 

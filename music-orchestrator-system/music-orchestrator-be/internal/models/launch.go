@@ -42,6 +42,9 @@ func LaunchURL(platform Platform, rawURL string) string {
 // Pressing Play after them is worse than useless: the iPhone's Play/Pause
 // goes to the app that played last, which after a switch from Apple Music is
 // Apple Music, not the album just opened.
+//
+// Spotify albums play only from a link that has to be looked up (package
+// spotifylink); the engine does that and does not ask here.
 func PlaysOnOpen(platform Platform, rawURL string) bool {
 	switch platform {
 	case PlatformAppleMusic:
