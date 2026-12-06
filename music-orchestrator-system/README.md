@@ -173,6 +173,45 @@ App 4.4 theo dõi Wi-Fi/4G của máy, không cần thao tác gì:
 
 Chỉ cần cài lại app trên iPhone; server và phím tắt không đổi.
 
+### Ping tìm iPhone (cần app iOS 4.5)
+
+Dùng khi không biết dòng nào trên dashboard ứng với chiếc iPhone nào ngoài đời. Bảng *Danh sách Thiết bị iOS Kết nối* có nút **📍 Ping** ở mỗi dòng. Thanh thao tác hàng loạt có thêm **📍 Ping tất cả**.
+
+**iPhone được ping sẽ:**
+- Hiện thông báo *"📍 MusicBridge: Đây là Máy 03"*, kèm 6 ký tự cuối Device ID. Khi máy đang khóa, màn hình sáng lên. Khi đang dùng app khác, thông báo hiện thành banner.
+- Hiện màn hình nháy màu toàn màn với tên máy, nếu app MusicBridge đang ở trước, hoặc sau khi bấm vào thông báo. Màn hình không tự tắt trong lúc này.
+- Tắt cảnh báo khi bấm **Đã thấy** trên iPhone, hoặc tự tắt sau **60 giây**.
+- Nhạc và phím tắt `MusicBridgeRunner` vẫn chạy bình thường: lệnh ping không vào hàng đợi lệnh của Shortcuts.
+
+**Tên hiện trên iPhone** là tên hiển thị đặt trên dashboard, hoặc tên iPhone nếu chưa đặt (*"Chưa đặt tên"* khi máy không báo tên). Bấm **📍 Ping tất cả** thì mỗi máy online hiện tên của chính nó, tiện dán nhãn cả dàn máy.
+
+**Dashboard, cột *Trạng thái*,** hiện kết quả trong 10 phút:
+- *📍 iPhone đang hiện cảnh báo (còn …s)*
+- *✅ Đã có người bấm Đã thấy trên iPhone lúc …*
+- *⌛ Hết 60 giây, chưa ai bấm Đã thấy*
+- *iPhone không báo đã hiện cảnh báo*, khi máy không trả lời trong 20 giây
+
+**Nhật ký** ghi `IDENTIFY_SENT` (ping từng máy), một dòng `IDENTIFY_ALL_SENT` (Ping tất cả) và `IDENTIFY_SEEN` (có người bấm Đã thấy). Trạng thái "đã hiện" và "hết giờ" chỉ hiện trên dòng máy, không ghi vào Nhật ký, để Ping tất cả với nhiều máy không đẩy trôi các dòng khác.
+
+**Giới hạn:**
+- Chỉ ping được máy **đang online** (app đã bấm Kết nối). App không có push notification.
+- App phải là bản **4.5** trở lên. Với máy chạy app cũ, nút Ping bị khóa, còn Ping tất cả đếm riêng các máy này. App cũ nhận tin ping thì bỏ qua, không ảnh hưởng gì.
+- Chế độ Tập trung / Không làm phiền có thể chặn thông báo. Khi đó chỉ thấy màn nháy lúc mở app MusicBridge.
+- Thông báo kêu theo âm thanh thông báo của máy và im khi gạt sang chế độ im lặng.
+
+**API:**
+- `POST /api/v1/admin/devices/{id}/identify`
+  - Trả `{"sent": true, "ping_id": "...", "label": "Máy 03", "duration_sec": 60}`.
+  - Trả 404 khi không có máy.
+  - Trả 409 khi máy offline hoặc dùng app cũ.
+- `POST /api/v1/admin/devices/batch-action` với `{"action": "identify_all"}`: trả `{"sent": 2, "old_app": 1}`.
+- Danh sách thiết bị trả thêm `supports_identify`, `identify_state` (`sent`, `shown`, `seen`, `expired`) và `identify_at`. Server khởi động lại thì xoá trạng thái ping.
+
+**Giao thức WebSocket:**
+- Server gửi `{"type":"identify","ping_id":"idf_…","label":"Máy 03","duration_sec":60,"timestamp":…}`. Tin này là loại riêng, không có `task_id`/`action`, nên app cũ không đưa nó cho Shortcuts.
+- App trả `{"type":"identify","ping_id":"idf_…","state":"shown"|"seen"|"expired"}`. Server chỉ nhận câu trả lời cho lần ping mới nhất của máy, và câu trả lời này không được tính là Shortcuts đang chạy (khác với ACK).
+- App 4.5 thêm `identify` vào `caps` khi kết nối.
+
 ## 6. Cảnh báo mạng iPhone qua Telegram
 
 Server dùng một **bot Telegram** gửi thẳng tin vào nhóm, kênh hoặc chat riêng của bạn (Telegram Bot API `sendMessage`), không cần n8n hay dịch vụ trung gian. Cảnh báo về Zalo qua n8n đã được gỡ.

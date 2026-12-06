@@ -99,7 +99,7 @@ async function loadDevices() {
         <small class="sub" style="color:var(--muted)">📱 Tên iPhone: <span style="color:var(--text)">${d.name ? escapeHtml(d.name) : "chưa báo tên"}</span></small>
         <small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
       </td>
-      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${playbackHtml(d)}${offlineForHtml(d)}${duplicateIdHtml(d)}</td>
+      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${playbackHtml(d)}${offlineForHtml(d)}${duplicateIdHtml(d)}${identifyHtml(d)}</td>
       <td>
         <span>${escapeHtml(d.current_state || "Idle")}</span><br>
         <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
@@ -109,7 +109,10 @@ async function loadDevices() {
       <td>${platformSwitchesHtml(d)}</td>
       <td><div class="actions" style="align-items:center; justify-content:space-between;">
         ${deviceSwitchHtml(d)}
-        <button class="btn danger sm" data-id="${escapeHtml(d.id)}" onclick="deleteDevice(this.dataset.id)">Xóa</button>
+        <span class="actions">
+          ${identifyButtonHtml(d)}
+          <button class="btn danger sm" data-id="${escapeHtml(d.id)}" onclick="deleteDevice(this.dataset.id)">Xóa</button>
+        </span>
       </div></td>
     </tr>
   `).join("");
@@ -165,6 +168,65 @@ document.getElementById("renameForm").addEventListener("submit", async (e) => {
   await loadDevices();
   renderTelemetry();
 });
+
+// --- Identify ping: find which physical iPhone a row is ---
+
+// How long the iPhone shows the ping: models.IdentifyDurationSec.
+const IDENTIFY_SEC = 60;
+
+// The 📍 Ping button: the iPhone (app v4.5+) shows this row's name full
+// screen and as a notification until someone taps "Đã thấy" there.
+function identifyButtonHtml(d) {
+  let title = `Hiện tên máy này trên chính iPhone đó (${IDENTIFY_SEC} giây hoặc tới khi bấm Đã thấy) để biết đây là máy nào`;
+  let disabled = "";
+  if (!d.online) {
+    title = "iPhone đang offline: chỉ ping được máy đang kết nối";
+    disabled = "disabled";
+  } else if (!d.supports_identify) {
+    title = `App trên máy này là bản ${d.client_version || "cũ"}: cần bản 4.5 trở lên để ping`;
+    disabled = "disabled";
+  }
+  return `<button class="btn secondary sm" data-id="${escapeHtml(d.id)}" onclick="identifyDevice(this)" title="${escapeHtml(title)}" ${disabled}>📍 Ping</button>`;
+}
+
+async function identifyDevice(btn) {
+  const id = btn.dataset.id;
+  btn.disabled = true;
+  try {
+    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/identify`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không ping được"));
+    showToast(`Đã ping ${deviceNameOf(id)}: iPhone hiện "${data.label}" trong ${data.duration_sec} giây`);
+    loadDevices();
+    refreshDevicesSoon();
+    loadTelemetry();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// The last ping of a phone and what its iPhone answered, for 10 minutes.
+function identifyHtml(d) {
+  const sec = secondsAgo(d.identify_at);
+  if (sec === null || sec > 600 || !d.identify_state) return "";
+  const at = new Date(d.identify_at).toLocaleTimeString();
+  switch (d.identify_state) {
+    case "sent":
+      // The phone answers within a second when it gets the ping.
+      return sec <= 20
+        ? `<span class="sub" style="color:var(--primary)">📍 Đã gửi ping, chờ iPhone hiện cảnh báo…</span>`
+        : `<span class="sub warn-text">📍 Ping lúc ${at}: iPhone không báo đã hiện cảnh báo</span>`;
+    case "shown":
+      return sec <= IDENTIFY_SEC
+        ? `<span class="sub" style="color:var(--primary)">📍 iPhone đang hiện cảnh báo (còn ${IDENTIFY_SEC - sec}s)</span>`
+        : `<span class="sub warn-text">📍 Đã hiện cảnh báo lúc ${at}, chưa ai bấm Đã thấy</span>`;
+    case "seen":
+      return `<span class="sub ok-text">✅ Đã có người bấm Đã thấy trên iPhone lúc ${at}</span>`;
+    case "expired":
+      return `<span class="sub warn-text">⌛ Hết ${IDENTIFY_SEC} giây lúc ${at}, chưa ai bấm Đã thấy</span>`;
+  }
+  return "";
+}
 
 // Whether music is playing on the iPhone, as the app (v4.2+) reports it.
 // Only meaningful while the phone is connected.
@@ -590,13 +652,18 @@ async function deleteDevice(id) {
   loadDevices();
 }
 
-// The two batch actions: turn every phone On, or every phone Off.
+// The batch actions: turn every phone On, every phone Off, or ping every
+// online phone so each shows its own name.
 async function batchAction(action) {
   const n = cachedDevices.length;
   if (n === 0) return showToast("Chưa có thiết bị nào");
-  const question = action === "enable_all"
-    ? `Bật phát nhạc cho tất cả ${n} máy? Máy đang phát giữ nguyên album, máy offline sẽ tự phát khi kết nối.`
-    : `Dừng phát nhạc trên tất cả ${n} máy? Các máy giữ trạng thái tắt cho tới khi bật lại.`;
+  const online = cachedDevices.filter(d => d.online).length;
+  if (action === "identify_all" && online === 0) return showToast("Không có máy nào online để ping");
+  const question = {
+    enable_all: `Bật phát nhạc cho tất cả ${n} máy? Máy đang phát giữ nguyên album, máy offline sẽ tự phát khi kết nối.`,
+    stop_all: `Dừng phát nhạc trên tất cả ${n} máy? Các máy giữ trạng thái tắt cho tới khi bật lại.`,
+    identify_all: `Ping ${online} máy đang online? Mỗi iPhone hiện tên của chính nó trong ${IDENTIFY_SEC} giây. Nhạc vẫn phát bình thường.`
+  }[action];
   if (!confirm(question)) return;
   const res = await apiFetch("/api/v1/admin/devices/batch-action", {
     method: "POST",
@@ -605,7 +672,12 @@ async function batchAction(action) {
   const data = await res.json();
   if (!res.ok) return showToast("Lỗi: " + (data.error || "Không thực hiện được"));
   let msg;
-  if (action === "enable_all") {
+  if (action === "identify_all") {
+    msg = data.sent
+      ? `Đã ping ${data.sent} máy: mỗi iPhone hiện tên của nó trong ${IDENTIFY_SEC} giây`
+      : "Không ping được máy nào";
+    if (data.old_app) msg += ` (${data.old_app} máy dùng app cũ, cần cài bản 4.5 trở lên)`;
+  } else if (action === "enable_all") {
     msg = `Đã bật: ${data.started} máy bắt đầu phát`;
     if (data.running) msg += `, ${data.running} máy đang phát giữ nguyên`;
     if (data.waiting) msg += `, ${data.waiting} máy offline sẽ tự phát khi kết nối`;

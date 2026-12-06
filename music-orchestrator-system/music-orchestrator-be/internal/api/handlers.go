@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -416,6 +417,111 @@ func (h *Handler) SendDeviceCommand(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sent": true, "command": cmd})
 }
 
+// IdentifyDevice pings one phone so the operator can find it: the iPhone
+// (app v4.5+) shows its dashboard name full screen and as a notification
+// until someone taps "Đã thấy" there, or for IdentifyDurationSec. Its answers
+// show on the phone's dashboard row. Only a connected phone can be pinged:
+// the app has no push notifications.
+func (h *Handler) IdentifyDevice(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	dev, ok := h.store.GetDevice(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy thiết bị này (có thể vừa bị xoá)"})
+		return
+	}
+	if !h.hub.IsOnline(id) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "iPhone đang offline: chỉ ping được máy đang kết nối"})
+		return
+	}
+	p, err := h.identifyOne(dev, time.Now())
+	if errors.Is(err, errIdentifyOldApp) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": oldIdentifyAppMessage(dev)})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:       fmt.Sprintf("identify_%d", time.Now().UnixNano()),
+		DeviceID: id,
+		TaskID:   p.PingID,
+		Action:   "IDENTIFY_SENT",
+		Status:   "OK",
+		Message:  fmt.Sprintf("Đã ping iPhone \"%s\": máy hiện cảnh báo trong %d giây", p.Label, p.DurationSec),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"sent": true, "ping_id": p.PingID, "label": p.Label, "duration_sec": p.DurationSec})
+}
+
+// errIdentifyOldApp: the phone's app is older than v4.5 and would drop the
+// identify ping.
+var errIdentifyOldApp = errors.New("app does not support identify")
+
+func oldIdentifyAppMessage(dev *models.Device) string {
+	ver := dev.ClientVersion
+	if ver == "" {
+		ver = "cũ"
+	}
+	return fmt.Sprintf("App MusicBridge trên máy này là bản %s: cần cài bản 4.5 trở lên để hiện cảnh báo", ver)
+}
+
+// identifyOne sends the identify ping to a connected phone. The ping is
+// marked sent before it goes out, so an answer that comes back at once is
+// not taken for one to an older ping.
+func (h *Handler) identifyOne(dev *models.Device, now time.Time) (models.IdentifyPayload, error) {
+	if !dev.SupportsIdentify {
+		return models.IdentifyPayload{}, errIdentifyOldApp
+	}
+	p := models.IdentifyPayload{
+		PingID:      fmt.Sprintf("idf_%d", now.UnixNano()),
+		Label:       models.IdentifyLabel(dev),
+		DurationSec: models.IdentifyDurationSec,
+		Timestamp:   now.UnixMilli(),
+	}
+	h.store.SetIdentifyState(dev.ID, p.PingID, models.IdentifySent, now)
+	if err := h.hub.SendIdentify(dev.ID, p); err != nil {
+		h.store.ClearIdentify(dev.ID, p.PingID)
+		return p, err
+	}
+	return p, nil
+}
+
+// identifyAll pings every connected phone at once: each shows its own name,
+// which helps label a whole rack. Phones with an app older than v4.5 are
+// counted, not pinged. One log line covers them all.
+func (h *Handler) identifyAll() (sent, oldApp int) {
+	now := time.Now()
+	for _, id := range h.hub.OnlineDeviceIDs() {
+		dev, ok := h.store.GetDevice(id)
+		if !ok {
+			continue
+		}
+		_, err := h.identifyOne(dev, now)
+		switch {
+		case err == nil:
+			sent++
+		case errors.Is(err, errIdentifyOldApp):
+			oldApp++
+		}
+	}
+	if sent+oldApp == 0 {
+		return 0, 0
+	}
+	msg := fmt.Sprintf("Đã ping %d iPhone đang online: mỗi máy hiện tên của chính nó trong %d giây", sent, models.IdentifyDurationSec)
+	status := "OK"
+	if oldApp > 0 {
+		msg += fmt.Sprintf(". %d máy dùng app cũ (trước 4.5) không hiện được cảnh báo", oldApp)
+		status = "WARN"
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:      fmt.Sprintf("identify_%d", time.Now().UnixNano()),
+		Action:  "IDENTIFY_ALL_SENT",
+		Status:  status,
+		Message: msg,
+	})
+	return sent, oldApp
+}
+
 // noteManualPlayback remembers a pause pressed on the dashboard, so the
 // engine does not take the paused music for music that stopped on its own
 // and reopen the album; Play clears it. A toggle counts as a pause when the
@@ -484,6 +590,9 @@ func (h *Handler) BatchDeviceAction(w http.ResponseWriter, r *http.Request) {
 	case "stop_all":
 		stopped, offline := h.engine.StopAll()
 		writeJSON(w, http.StatusOK, map[string]any{"stopped": stopped, "offline": offline})
+	case "identify_all":
+		sent, oldApp := h.identifyAll()
+		writeJSON(w, http.StatusOK, map[string]any{"sent": sent, "old_app": oldApp})
 	case "play", "pause", "play_pause", "next":
 		sent, skipped := 0, 0
 		pollSec := h.store.GetSettings().DefaultPollSec

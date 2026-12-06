@@ -89,11 +89,35 @@ func (h *Hub) noteTakeoverLocked(deviceID string, now time.Time) (shared, logIt 
 
 // clientMessage is what the iOS app sends up the socket. App v3 sent bare
 // TelemetryLog objects (no "type"); app v4 adds "heartbeat" and "ack", and
-// v4.2 "playback" with State "playing" or "paused".
+// v4.2 "playback" with State "playing" or "paused", v4.5 "identify".
 type clientMessage struct {
 	Type  string `json:"type"`
 	State string `json:"state"`
+	// The identify ping answered ("identify" messages, app v4.5+): State is
+	// "shown", "seen" or "expired".
+	PingID string `json:"ping_id"`
 	models.TelemetryLog
+}
+
+// handleIdentify records the phone's answer to an identify ping on its
+// dashboard row. Only "seen" (someone tapped "Đã thấy" on the iPhone) goes to
+// the log: "Ping tất cả" on 200 phones would otherwise push everything else
+// out of it. Unlike an ACK, it says nothing about Shortcuts.
+func (c *Client) handleIdentify(msg clientMessage, now time.Time) {
+	if !c.hub.store.SetIdentifyState(c.deviceID, msg.PingID, msg.State, now) {
+		return
+	}
+	if msg.State != models.IdentifySeen {
+		return
+	}
+	c.hub.store.AddTelemetry(models.TelemetryLog{
+		ID:       fmt.Sprintf("idf_%d", now.UnixNano()),
+		DeviceID: c.deviceID,
+		TaskID:   msg.PingID,
+		Action:   "IDENTIFY_SEEN",
+		Status:   "OK",
+		Message:  "Đã có người bấm \"Đã thấy\" trên iPhone này",
+	})
 }
 
 func NewHub(st *store.Store) *Hub {
@@ -141,13 +165,15 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	deviceName := r.URL.Query().Get("name")
 	osVer := r.URL.Query().Get("os")
 	appVer := r.URL.Query().Get("app_ver")
-	supportsAck, supportsPlayback := false, false
+	var caps models.ClientCaps
 	for _, c := range strings.Split(r.URL.Query().Get("caps"), ",") {
 		switch strings.TrimSpace(c) {
 		case "ack":
-			supportsAck = true
+			caps.Ack = true
 		case "playback":
-			supportsPlayback = true
+			caps.Playback = true
+		case "identify":
+			caps.Identify = true
 		}
 	}
 
@@ -158,7 +184,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.store.UpsertDevice(deviceID, deviceName, osVer, r.RemoteAddr)
-	h.store.SetDeviceClient(deviceID, appVer, supportsAck, supportsPlayback)
+	h.store.SetDeviceClient(deviceID, appVer, caps)
 	client := &Client{
 		hub:      h,
 		deviceID: deviceID,
@@ -203,7 +229,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	// Two phones replacing each other would log a line every few seconds.
 	if !shared {
 		clientDesc := "app v3 (không có ACK)"
-		if supportsAck {
+		if caps.Ack {
 			clientDesc = fmt.Sprintf("app %s, có ACK", appVer)
 		}
 		h.store.AddTelemetry(models.TelemetryLog{
@@ -238,7 +264,25 @@ func (h *Hub) SendCommand(deviceID string, cmd models.CommandPayload) error {
 	if err != nil {
 		return err
 	}
+	return h.sendRaw(deviceID, raw)
+}
 
+// SendIdentify sends the identify ping to one phone: its app (v4.5+) shows
+// the label full screen and answers with "identify" messages. The caller
+// checks Device.SupportsIdentify; older apps drop the message.
+func (h *Hub) SendIdentify(deviceID string, p models.IdentifyPayload) error {
+	p.Type = models.IdentifyType
+	if p.Timestamp == 0 {
+		p.Timestamp = time.Now().UnixMilli()
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return h.sendRaw(deviceID, raw)
+}
+
+func (h *Hub) sendRaw(deviceID string, raw []byte) error {
 	h.mu.RLock()
 	client, ok := h.clients[deviceID]
 	h.mu.RUnlock()
@@ -328,6 +372,9 @@ func (c *Client) handleMessage(raw []byte) {
 		return
 	case "playback":
 		c.hub.store.SetPlaybackState(c.deviceID, msg.State, now)
+		return
+	case models.IdentifyType:
+		c.handleIdentify(msg, now)
 		return
 	}
 	if msg.Action == "" {
