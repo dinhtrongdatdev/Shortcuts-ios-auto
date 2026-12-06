@@ -156,6 +156,10 @@ func (s *Store) load(cfg *config.Config) error {
 		d.WorkerRunning = false
 		d.CurrentState = "Idle"
 		d.PlaybackState = ""
+		// No phone still shows a ping sent before the restart.
+		d.IdentifyPingID = ""
+		d.IdentifyState = ""
+		d.IdentifyAt = time.Time{}
 		if d.StoppedByUser {
 			// A Stop outlives a server restart.
 			d.CurrentState = "Stopped"
@@ -331,13 +335,14 @@ func (s *Store) UpdateDeviceProgress(id string, updater func(d *models.Device)) 
 
 // SetDeviceClient records what the connected iOS app reports about itself.
 // The playback state starts unknown until this connection reports it.
-func (s *Store) SetDeviceClient(id, version string, supportsAck, supportsPlayback bool) {
+func (s *Store) SetDeviceClient(id, version string, caps models.ClientCaps) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if dev, ok := s.data.Devices[id]; ok {
 		dev.ClientVersion = version
-		dev.SupportsAck = supportsAck
-		dev.SupportsPlayback = supportsPlayback
+		dev.SupportsAck = caps.Ack
+		dev.SupportsPlayback = caps.Playback
+		dev.SupportsIdentify = caps.Identify
 		dev.PlaybackState = ""
 		dev.PlaybackStateAt = time.Time{}
 		s.markDirtyLocked()
@@ -397,6 +402,52 @@ func (s *Store) SetDevicePlatforms(id string, change map[models.Platform]bool) (
 	dev.DisabledPlatforms = disabled
 	_ = s.saveLocked()
 	return *dev, true, nil
+}
+
+// SetIdentifyState records an identify ping. IdentifySent starts a new ping
+// (pingID becomes the current one); the states the phone reports count only
+// for the current ping, so a late answer to an older ping changes nothing.
+// It reports whether the state was recorded. Not saved at once: the fields
+// are cleared when the server starts anyway.
+func (s *Store) SetIdentifyState(id, pingID, state string, at time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok || pingID == "" {
+		return false
+	}
+	switch state {
+	case models.IdentifySent:
+		dev.IdentifyPingID = pingID
+	case models.IdentifyShown, models.IdentifySeen, models.IdentifyExpired:
+		if pingID != dev.IdentifyPingID {
+			return false
+		}
+		// The phone may send "shown" after "seen" when its outbox is
+		// flushed late: never step back from an answer.
+		if state == models.IdentifyShown && dev.IdentifyState != models.IdentifySent {
+			return false
+		}
+	default:
+		return false
+	}
+	dev.IdentifyState = state
+	dev.IdentifyAt = at
+	s.markDirtyLocked()
+	return true
+}
+
+// ClearIdentify forgets the identify ping pingID, if it is still the
+// current one: it could not be sent.
+func (s *Store) ClearIdentify(id, pingID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if dev, ok := s.data.Devices[id]; ok && dev.IdentifyPingID == pingID {
+		dev.IdentifyPingID = ""
+		dev.IdentifyState = ""
+		dev.IdentifyAt = time.Time{}
+		s.markDirtyLocked()
+	}
 }
 
 // SetManualPause records a pause pressed on the dashboard; a zero time

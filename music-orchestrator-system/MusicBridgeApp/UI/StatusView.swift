@@ -11,6 +11,7 @@ struct StatusView: View {
     @StateObject private var watchdog = ShortcutWatchdog()
     @StateObject private var networkAlert = NetworkAlert()
     @StateObject private var musicStarter: AppleMusicStarter
+    @StateObject private var identifyAlert: IdentifyAlert
     @Environment(\.scenePhase) private var scenePhase
 
     /// Fixed internal backend: the app is only used inside our own setup,
@@ -29,6 +30,7 @@ struct StatusView: View {
         let socket = WebSocketManager(commandQueue: queue)
         let monitor = PlaybackMonitor()
         let starter = AppleMusicStarter()
+        let alert = IdentifyAlert()
 
         // Report what really happens on the iPhone back to the backend.
         server.onPoll = { [weak socket] in
@@ -62,12 +64,21 @@ struct StatusView: View {
         monitor.onChange = { [weak socket] playing in
             socket?.sendPlayback(playing)
         }
+        // "📍 Ping" from the dashboard: show which phone this is, and tell
+        // the dashboard when it was shown, seen or ran out.
+        socket.onIdentify = { [weak alert] request in
+            DispatchQueue.main.async { alert?.show(request) }
+        }
+        alert.onState = { [weak socket] pingID, state in
+            socket?.sendIdentifyState(pingID: pingID, state: state)
+        }
 
         _commandQueue = StateObject(wrappedValue: queue)
         _localServer = StateObject(wrappedValue: server)
         _wsManager = StateObject(wrappedValue: socket)
         _playback = StateObject(wrappedValue: monitor)
         _musicStarter = StateObject(wrappedValue: starter)
+        _identifyAlert = StateObject(wrappedValue: alert)
     }
 
     var body: some View {
@@ -106,6 +117,7 @@ struct StatusView: View {
                             watchdog.stop()
                             playback.stop()
                             networkAlert.stop()
+                            identifyAlert.stop()
                             wsManager.disconnect()
                             localServer.stop()
                             keepAlive.stop()
@@ -200,6 +212,19 @@ struct StatusView: View {
             }
             .navigationTitle("MusicBridge Client")
         }
+        .overlay {
+            if let request = identifyAlert.active {
+                IdentifyOverlay(
+                    request: request,
+                    endsAt: identifyAlert.endsAt,
+                    shortDeviceID: IdentifyAlert.shortDeviceID
+                ) {
+                    identifyAlert.dismiss(seen: true)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: identifyAlert.active?.pingId)
         .onChange(of: scenePhase) { phase in
             // Opening the app (e.g. from the "Shortcuts stopped" notification)
             // relaunches a stalled runner right away.
@@ -207,6 +232,7 @@ struct StatusView: View {
                 watchdog.check()
                 networkAlert.check()
                 musicStarter.refreshAuthorization()
+                identifyAlert.checkExpiry()
             }
         }
     }

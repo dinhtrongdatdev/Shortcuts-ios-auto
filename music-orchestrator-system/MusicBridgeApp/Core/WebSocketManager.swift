@@ -4,12 +4,14 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.4"
+    static let appVersion = "4.5"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
     /// "autoplay": it presses Play for Apple Music albums itself and pauses
     /// Music the moment a "stop" arrives.
-    static let capabilities = "ack,heartbeat,playback,autoplay"
+    /// "identify": it shows the dashboard's "📍 Ping" full screen and answers
+    /// with "identify" messages (shown / seen / expired).
+    static let capabilities = "ack,heartbeat,playback,autoplay,identify"
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
@@ -22,6 +24,9 @@ final class WebSocketManager: ObservableObject {
     /// Every command as it arrives from the backend, before Shortcuts picks
     /// it up; used to stop the music at once on "stop". Set before connect.
     var onCommand: ((ActionPayload) -> Void)?
+    /// The dashboard's "📍 Ping" for this phone. Runs on URLSession's
+    /// thread; never reaches the Shortcuts queue. Set before connect.
+    var onIdentify: ((IdentifyRequest) -> Void)?
 
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
@@ -140,6 +145,16 @@ final class WebSocketManager: ObservableObject {
             "action": "AUTOPLAY_FAILED",
             "status": "WARN",
             "message": message,
+        ], keepIfOffline: true)
+    }
+
+    /// Answers an identify ping: "shown", then "seen" (tapped "Đã thấy") or
+    /// "expired". Kept while offline, like an ACK, but never sent as one.
+    func sendIdentifyState(pingID: String, state: String) {
+        send([
+            "type": IdentifyRequest.messageType,
+            "ping_id": pingID,
+            "state": state,
         ], keepIfOffline: true)
     }
 
@@ -278,7 +293,13 @@ final class WebSocketManager: ObservableObject {
                 @unknown default:
                     data = nil
                 }
-                if let data = data, let cmd = try? JSONDecoder().decode(ActionPayload.self, from: data) {
+                // An identify ping is for the person holding the phone, not
+                // for Shortcuts: it must never be queued as a command.
+                if let data = data,
+                   let ping = try? JSONDecoder().decode(IdentifyRequest.self, from: data),
+                   ping.type == IdentifyRequest.messageType {
+                    self.onIdentify?(ping)
+                } else if let data = data, let cmd = try? JSONDecoder().decode(ActionPayload.self, from: data) {
                     self.commandQueue.enqueue(cmd)
                     self.onCommand?(cmd)
                 }

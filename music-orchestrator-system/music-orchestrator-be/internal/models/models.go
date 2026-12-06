@@ -238,6 +238,51 @@ type CommandPayload struct {
 	Timestamp   int64      `json:"timestamp"`
 }
 
+// ClientCaps is what the connected iOS app says it can do, from the "caps"
+// list it sends when it connects.
+type ClientCaps struct {
+	// Ack: it reports when Shortcuts picks up a command (app v4+).
+	Ack bool
+	// Playback: it reports whether music is playing (app v4.2+).
+	Playback bool
+	// Identify: it shows the identify ping on screen (app v4.5+).
+	Identify bool
+}
+
+// The identify ping: the dashboard asks one phone (or every online phone) to
+// show its name full screen, so the operator can tell which physical iPhone
+// it is. It travels as its own message type, never as a CommandPayload, so
+// it never reaches the Shortcuts queue; apps before v4.5 cannot decode it
+// and drop it.
+const (
+	IdentifyType = "identify"
+	// How long the phone shows the alert unless someone taps "Đã thấy".
+	IdentifyDurationSec = 60
+	// Device.IdentifyState values. "sent" is set by the server; the phone
+	// reports the other three.
+	IdentifySent    = "sent"
+	IdentifyShown   = "shown"
+	IdentifySeen    = "seen"
+	IdentifyExpired = "expired"
+)
+
+// IdentifyPayload is the identify ping sent down the socket.
+type IdentifyPayload struct {
+	Type        string `json:"type"`
+	PingID      string `json:"ping_id"`
+	Label       string `json:"label"`
+	DurationSec int    `json:"duration_sec"`
+	Timestamp   int64  `json:"timestamp"`
+}
+
+// IdentifyLabel is the name an identify ping shows on the phone.
+func IdentifyLabel(d *Device) string {
+	if l := d.Label(); l != "" {
+		return l
+	}
+	return "Chưa đặt tên"
+}
+
 type Device struct {
 	ID string `json:"id"`
 	// Name is the iPhone's own name, as its app reports it on each connect.
@@ -265,6 +310,14 @@ type Device struct {
 	SupportsPlayback bool      `json:"supports_playback"`
 	PlaybackState    string    `json:"playback_state"`
 	PlaybackStateAt  time.Time `json:"playback_state_at"`
+	// Whether the app shows the identify ping (app v4.5+, caps "identify").
+	SupportsIdentify bool `json:"supports_identify"`
+	// The last identify ping: its id, IdentifySent until the phone reports
+	// IdentifyShown, IdentifySeen or IdentifyExpired, and when that was.
+	// Cleared when the server starts.
+	IdentifyPingID string    `json:"identify_ping_id,omitempty"`
+	IdentifyState  string    `json:"identify_state,omitempty"`
+	IdentifyAt     time.Time `json:"identify_at"`
 	// Real execution feedback from the iPhone (app v4+).
 	LastAckAction      string    `json:"last_ack_action"`
 	LastAckAt          time.Time `json:"last_ack_at"`

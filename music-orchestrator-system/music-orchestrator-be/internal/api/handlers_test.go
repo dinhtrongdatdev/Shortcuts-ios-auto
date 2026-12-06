@@ -117,7 +117,7 @@ func TestDashboardPauseIsRemembered(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	st.UpsertDevice("ip1", "iPhone", "iOS-16", "")
-	st.SetDeviceClient("ip1", "4.3", true, true)
+	st.SetDeviceClient("ip1", "4.3", models.ClientCaps{Ack: true, Playback: true})
 	h := &Handler{store: st}
 	paused := func() bool {
 		d, _ := st.GetDevice("ip1")
