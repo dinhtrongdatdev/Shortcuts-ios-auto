@@ -695,7 +695,10 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 // that paused the platform there. Only a phone that reports the playback
 // state gets here, and NO_ACK or a stalled Shortcuts never does: those are
 // the phone's trouble, not the platform's. The album that failed last time
-// failing again is logged (ALBUM_SILENT_AGAIN) and not counted.
+// failing again is logged (ALBUM_SILENT_AGAIN) and not counted, unless it
+// is the platform's only album in the list: then nothing else can tell a
+// bad album from a platform that cannot play (one Amazon album on a phone
+// logged out of Amazon Music, 06/12/2026), so it counts every time.
 func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	dev, ok := e.store.GetDevice(deviceID)
 	if !ok {
@@ -704,13 +707,20 @@ func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	now := time.Now()
 	p := item.Platform
 	label := models.PlatformLabel(p)
-	if models.RepeatSilentAlbum(dev.PlatformIssues, p, item.ID) {
+	album := item.ID
+	only := albumsOf(e.store.GetCatalog(), p) <= 1
+	if only {
+		album = "" // counted even when it failed last time
+	} else if models.RepeatSilentAlbum(dev.PlatformIssues, p, item.ID) {
 		e.logEvent(deviceID, "", p, "ALBUM_SILENT_AGAIN", "WARN",
 			fmt.Sprintf("Album '%s' lại không phát, như lần trước: không tính thêm lỗi cho %s, vì có thể chính album này lỗi (không có ở quốc gia của tài khoản, đã bị gỡ). Album này cứ không phát thì kiểm tra hoặc xóa nó ở Danh mục Album.",
 				item.Title, label))
 		return false
 	}
 	why := fmt.Sprintf("%d album khác nhau liền mở mà không phát", models.PlatformBlockAfter)
+	if only {
+		why = fmt.Sprintf("album '%s', album %s duy nhất trong danh sách, %d lần liền mở mà không phát", item.Title, label, models.PlatformBlockAfter)
+	}
 	if old, had := dev.IssueFor(p); had && old.Level > 0 && !now.Before(old.BlockedUntil) {
 		why = "album thử sau khi bấm Đã sửa tài khoản vẫn không phát"
 	}
@@ -718,7 +728,7 @@ func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	if hint := e.store.PlatformHint(deviceID, p, now); hint != "" {
 		why += ". iPhone báo: " + hint
 	}
-	iss, paused := e.store.RecordPlatformSilent(deviceID, p, item.ID, why, now)
+	iss, paused := e.store.RecordPlatformSilent(deviceID, p, album, why, now)
 	if !paused {
 		return false
 	}
@@ -744,6 +754,38 @@ func (e *Engine) notePlaying(deviceID string, run *albumRun) {
 			fmt.Sprintf("%s phát lại được trên máy này (album '%s') sau %d lần tạm ngưng: bỏ khỏi danh sách nền tảng lỗi.",
 				models.PlatformLabel(run.item.Platform), run.item.Title, iss.Level))
 	}
+}
+
+// neverPlayed reports whether an album's listening time ran out without its
+// music ever playing: the phone reports the playback state and says paused,
+// the operator did not pause it from the dashboard, and the album had at
+// least reopenAfterSec since it opened to start. listen gives an album up
+// (MUSIC_STILL_STOPPED) only after maxReopens reopens of reopenAfterSec
+// each, which albums of 1–2 tracks of about 20 s never reach: on 06/12/2026
+// a logged-out Amazon Music opened its album again and again, each time
+// "completed", and its platform was never paused.
+func (e *Engine) neverPlayed(deviceID string, run *albumRun) bool {
+	e.notePlaying(deviceID, run)
+	if run.played {
+		return false
+	}
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok || !dev.Online || !dev.SupportsPlayback || dev.PlaybackState != models.PlaybackPaused ||
+		dev.ManualPauseAt.After(run.openedAt) {
+		return false
+	}
+	return time.Since(run.openedAt) >= e.secs(reopenAfterSec)
+}
+
+// albumsOf counts the albums of p in the list.
+func albumsOf(catalog []models.MediaItem, p models.Platform) int {
+	n := 0
+	for _, item := range catalog {
+		if item.Platform == p {
+			n++
+		}
+	}
+	return n
 }
 
 // pausedWithAlbums lists the platforms the phone has albums of in the list,
@@ -1297,6 +1339,12 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	of := ""
 	if item.TotalTracks > 0 {
 		of = fmt.Sprintf("/%d", item.TotalTracks)
+	}
+	if e.neverPlayed(deviceID, run) {
+		e.logEvent(deviceID, albumTask, item.Platform, "ALBUM_NOT_PLAYED", "WARN",
+			fmt.Sprintf("Hết giờ nghe album '%s' (%d%s bài) mà nhạc chưa phát lần nào (iPhone báo nhạc dừng): tính là album không phát. Nếu cứ lặp lại, kiểm tra tài khoản %s trên iPhone.",
+				item.Title, tracks, of, models.PlatformLabel(item.Platform)))
+		return albumSilent
 	}
 	e.logEvent(deviceID, albumTask, item.Platform, "ALBUM_COMPLETED", "OK",
 		fmt.Sprintf("Hoàn thành album '%s' (%d%s bài, %d bài nghe trọn)", item.Title, tracks, of, fullListens))

@@ -16,7 +16,8 @@ import (
 // PlatformBlockAfter different albums in a row of one platform that open but
 // never play pause that platform on the phone. The same album failing again
 // is not counted: one album that cannot play (not sold in the account's
-// country, taken down) says little about the platform.
+// country, taken down) says little about the platform. The platform's only
+// album in the list is the exception: the engine counts it every time.
 const PlatformBlockAfter = 2
 
 // Why a platform failed on a phone (PlatformIssue.Reason).
@@ -109,8 +110,9 @@ func RepeatSilentAlbum(issues []PlatformIssue, p Platform, album string) bool {
 	return i >= 0 && album != "" && issues[i].LastAlbum == album
 }
 
-// RecordPlatformSilent counts album (a catalog ID, "" if unknown) of p that
-// opened but never played. It pauses p, with no end (NoRetry), after
+// RecordPlatformSilent counts album (a catalog ID; "" for an album that
+// counts even when it failed last time: unknown, or p's only album in the
+// list) of p that opened but never played. It pauses p, with no end (NoRetry), after
 // PlatformBlockAfter different albums in a row, or at once when the album
 // was the retry after "Đã sửa tài khoản"; the album that failed last time
 // failing again changes nothing (RepeatSilentAlbum). It returns the new

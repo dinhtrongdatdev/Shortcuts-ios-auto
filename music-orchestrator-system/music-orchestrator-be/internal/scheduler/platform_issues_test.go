@@ -230,34 +230,110 @@ func TestPlatformCountResetsWhenItPlays(t *testing.T) {
 
 // One Apple Music album that cannot play on the phone (seen on an iPhone 8
 // Plus on 06/12/2026: a US store album, MPMusicPlayer error 6) opening again
-// and again never pauses Apple Music: the same album is counted once, and
-// each repeat is logged with a hint to check the album.
+// never pauses Apple Music while the list has other Apple Music albums: the
+// same album is counted once, and the repeat is logged with a hint to check
+// the album.
 func TestSameSilentAlbumDoesNotPausePlatform(t *testing.T) {
 	h := newIssueHarness(t, []models.MediaItem{
 		longItem("ambad", models.PlatformAppleMusic),
 		fastItem("sp1", models.PlatformSpotify),
+		fastItem("am2", models.PlatformAppleMusic),
 	})
 	dev := h.flakyPhone("ip1", func(album string) bool { return album != "ambad" })
+	// ambad failed last time.
+	h.store.RecordPlatformSilent("ip1", models.PlatformAppleMusic, "ambad", "x", time.Now())
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
-	waitFor(t, "the bad album silent 3 times", func() bool { return countTelemetry(h, "MUSIC_STILL_STOPPED") >= 3 })
+	waitFor(t, "ambad silent again", func() bool { return hasTelemetry(h.store, "ALBUM_SILENT_AGAIN") })
+	if l := lastTelemetry(h, "ALBUM_SILENT_AGAIN"); !strings.Contains(l, "Album 'ambad' lại không phát") || !strings.Contains(l, "Apple Music") {
+		t.Fatalf("ALBUM_SILENT_AGAIN: %q", l)
+	}
+	if iss, ok := deviceRow(h, "ip1").IssueFor(models.PlatformAppleMusic); ok && (iss.Fails != 1 || iss.Level != 0) {
+		t.Fatalf("Apple Music issue = %+v, want one failure", iss)
+	}
+	waitFor(t, "am2 played", func() bool { return opensOf(dev.fakeDevice, "am2") >= 1 && hasTelemetry(h.store, "ALBUM_COMPLETED") })
+	waitFor(t, "Apple Music cleared", func() bool {
+		_, ok := deviceRow(h, "ip1").IssueFor(models.PlatformAppleMusic)
+		return !ok
+	})
 	h.engine.StopDeviceWorker("ip1")
 	if hasTelemetry(h.store, "PLATFORM_BLOCKED") {
 		t.Fatalf("Apple Music paused for one album that cannot play")
 	}
-	if n := countTelemetry(h, "ALBUM_SILENT_AGAIN"); n < 2 {
-		t.Fatalf("ALBUM_SILENT_AGAIN logged %d times, want one per repeat", n)
+}
+
+// A platform with one album in the list cannot tell a bad album from an
+// account that cannot play: that album counts every time it does not play
+// (06/12/2026: the only Amazon album opened again and again on a phone
+// logged out of Amazon Music).
+func TestOnlyAlbumOfPlatformPausesIt(t *testing.T) {
+	h := newIssueHarness(t, []models.MediaItem{
+		longItem("ambad", models.PlatformAppleMusic),
+		fastItem("sp1", models.PlatformSpotify),
+	})
+	h.flakyPhone("ip1", func(album string) bool { return album != "ambad" })
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
 	}
-	if l := lastTelemetry(h, "ALBUM_SILENT_AGAIN"); !strings.Contains(l, "Album 'ambad' lại không phát") || !strings.Contains(l, "Apple Music") {
-		t.Fatalf("ALBUM_SILENT_AGAIN: %q", l)
+
+	waitFor(t, "Apple Music paused", func() bool { return hasTelemetry(h.store, "PLATFORM_BLOCKED") })
+	h.engine.StopDeviceWorker("ip1")
+	if n := countTelemetry(h, "MUSIC_STILL_STOPPED"); n != 2 {
+		t.Fatalf("paused after %d silent albums, want 2", n)
 	}
-	if opensOf(dev.fakeDevice, "sp1") == 0 {
-		t.Fatalf("Spotify album never opened")
+	if hasTelemetry(h.store, "ALBUM_SILENT_AGAIN") {
+		t.Fatalf("the only Apple Music album was not counted again")
 	}
-	if iss, ok := deviceRow(h, "ip1").IssueFor(models.PlatformAppleMusic); !ok || iss.Fails != 1 || iss.Level != 0 || iss.LastAlbum != "ambad" {
-		t.Fatalf("Apple Music issue = %+v (found %v), want one failure", iss, ok)
+	iss, ok := deviceRow(h, "ip1").IssueFor(models.PlatformAppleMusic)
+	if !ok || !iss.WaitsForFix() || !strings.Contains(iss.Message, "album 'ambad', album Apple Music duy nhất trong danh sách, 2 lần liền mở mà không phát") {
+		t.Fatalf("Apple Music issue = %+v (found %v)", iss, ok)
+	}
+}
+
+// An album whose listening time runs out before the reopens give it up (1–2
+// tracks of about 20 s, as on the production list) and that never played
+// counts as an album that did not play: on 06/12/2026 a logged-out Amazon
+// Music "completed" its album again and again and was never paused.
+func TestAlbumEndingUnplayedCountsAsSilent(t *testing.T) {
+	short := fastItem("amz1", models.PlatformAmazonMusic)
+	short.Rule.MinListenSec, short.Rule.MaxListenSec = 20, 20
+	short.Rule.MinTracks, short.Rule.MaxTracks = 1, 1
+	h := newIssueHarness(t, []models.MediaItem{
+		short,
+		fastItem("am1", models.PlatformAppleMusic),
+	})
+	dev := h.flakyPhone("ip1", func(album string) bool { return !strings.HasPrefix(album, "amz") })
+	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	waitFor(t, "Amazon paused", func() bool { return hasTelemetry(h.store, "PLATFORM_BLOCKED") })
+	amazon := opensOf(dev.fakeDevice, "amz1")
+	waitFor(t, "2 more Apple Music albums", func() bool { return opensOf(dev.fakeDevice, "am1") >= 3 })
+	h.engine.StopDeviceWorker("ip1")
+
+	if n := countTelemetry(h, "ALBUM_NOT_PLAYED"); n != 2 {
+		t.Fatalf("ALBUM_NOT_PLAYED logged %d times, want 2", n)
+	}
+	if l := lastTelemetry(h, "ALBUM_NOT_PLAYED"); !strings.Contains(l, "Hết giờ nghe album 'amz1'") || !strings.Contains(l, "Amazon Music") {
+		t.Fatalf("ALBUM_NOT_PLAYED: %q", l)
+	}
+	for _, l := range h.store.ListTelemetry(0) {
+		if l.Action == "ALBUM_COMPLETED" && strings.Contains(l.Message, "amz1") {
+			t.Fatalf("an album that never played was logged as completed: %q", l.Message)
+		}
+	}
+	if !hasTelemetry(h.store, "ALBUM_COMPLETED") {
+		t.Fatalf("Apple Music albums that played were not completed")
+	}
+	if n := opensOf(dev.fakeDevice, "amz1"); n != amazon {
+		t.Fatalf("Amazon album opened while paused: %d opens, want %d", n, amazon)
+	}
+	iss, ok := deviceRow(h, "ip1").IssueFor(models.PlatformAmazonMusic)
+	if !ok || !iss.WaitsForFix() || !strings.Contains(iss.Message, "album Amazon Music duy nhất trong danh sách") {
+		t.Fatalf("Amazon issue = %+v (found %v)", iss, ok)
 	}
 }
 
