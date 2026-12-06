@@ -25,6 +25,10 @@ import (
 //
 // Other Amazon links (product pages such as /dp/<ASIN>) are left alone: the
 // ASIN there need not be the Amazon Music album.
+//
+// Every link form tried, how the app handles amznmp3:// and how to test
+// again on an iPhone: music-orchestrator-system/docs/AMAZON_MUSIC.md. Keep it
+// current when this changes.
 func LaunchURL(platform Platform, rawURL string) string {
 	if platform != PlatformAmazonMusic {
 		return rawURL

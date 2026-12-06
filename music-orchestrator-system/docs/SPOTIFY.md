@@ -1,6 +1,6 @@
 # Spotify: tự phát album/playlist trên iPhone
 
-Tài liệu này ghi lại cách server làm cho app Spotify trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Spotify đổi. **Mỗi khi sửa phần Spotify, cập nhật tài liệu này** (mục 8 ghi lịch sử).
+Tài liệu này ghi lại cách server làm cho app Spotify trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Spotify đổi. **Mỗi khi sửa phần Spotify, cập nhật tài liệu này** (mục 8 ghi lịch sử). Tài liệu tương tự cho Amazon Music: [`AMAZON_MUSIC.md`](AMAZON_MUSIC.md).
 
 Ràng buộc từ đầu: **không dùng SDK, Spotify Web API hay tài khoản developer**. Mọi thứ dưới đây chỉ dùng link mở app và trang web công khai của Spotify.
 
@@ -13,6 +13,7 @@ Ràng buộc từ đầu: **không dùng SDK, Spotify Web API hay tài khoản d
 | 3 | Server | Gửi `open_url` với link `https://open.spotify.com/track/<bài đầu>?context=spotify%3Aalbum%3A<id>` |
 | 4 | Phím tắt | *Mở URL* link đó → app Spotify mở album và **tự phát từ bài đầu** |
 | 5 | Server | **Không** gửi `play` (Play/Pause là nút đảo, bấm sẽ dừng nhạc) |
+| 5b | Server | 12 giây sau khi gửi link mà iPhone vẫn báo nhạc dừng (Spotify thỉnh thoảng bỏ qua link, xem 7e): gửi lại **cùng link** một lần, Nhật ký ghi `SPOTIFY_START_RETRY` |
 | 6 | Server | Các bài sau: `next` → phím tắt *Skip Forward* → Spotify chuyển bài trong album |
 
 Khi bước 2 lỗi: album mở bằng link gốc (chỉ hiện trang) rồi được bấm Play như trước, Nhật ký ghi `SPOTIFY_LINK_FAILED`.
@@ -65,11 +66,11 @@ Chưa thử (không cần vì dạng `context` đã chạy): `?play=true`, hậu
 | File | Nội dung |
 |---|---|
 | `music-orchestrator-be/internal/spotifylink/spotifylink.go` | `Ref` (nhận link album/playlist, có `/intl-xx/`, `?si=`, `/user/<tên>/playlist/`), `PlayLink` (tạo link), `FirstTrack` (đọc trang nhúng), `Resolver` (tải trang, nhớ kết quả) |
-| `music-orchestrator-be/internal/scheduler/engine.go` | Interface `SpotifyLinks`, `SetSpotifyLinks`, `launchLink` (tìm link một lần mỗi album), `albumRun.link` / `albumRun.playsOnOpen` dùng cho `playAlbum`, `reopen`, `pressPlay` |
+| `music-orchestrator-be/internal/scheduler/engine.go` | Interface `SpotifyLinks`, `SetSpotifyLinks`, `launchLink` (tìm link một lần mỗi album), `albumRun.link` / `albumRun.playsOnOpen` / `albumRun.checkStart` dùng cho `playAlbum`, `reopen`, `pressPlay`, `confirmStart` (gửi lại link khi vẫn dừng sau `startCheckSec` = 12 giây) |
 | `music-orchestrator-be/cmd/server/main.go` | `engine.SetSpotifyLinks(&spotifylink.Resolver{})` |
 | `music-orchestrator-be/internal/models/launch.go` | `LaunchURL` / `PlaysOnOpen` cho Apple, Amazon; Spotify không qua đây |
 | `internal/spotifylink/spotifylink_test.go` | Test `Ref`, `PlayLink`, `FirstTrack` (trang giả cùng cấu trúc), cache, lỗi, huỷ |
-| `internal/scheduler/spotify_test.go` | Engine: gửi link phát và không gửi `play`; lỗi thì quay về link gốc + `play`; mở lại dùng cùng link, chỉ tra một lần |
+| `internal/scheduler/spotify_test.go` | Engine: gửi link phát và không gửi `play`; lỗi thì quay về link gốc + `play`; mở lại dùng cùng link, chỉ tra một lần; link bị bỏ qua thì gửi lại sau 12 giây (cả lúc mở album lẫn lúc mở lại), đang phát thì không gửi lại |
 
 Thời gian nhớ kết quả (`spotifylink.go`): album 24 giờ, playlist 1 giờ (bảng xếp hạng đổi hằng ngày; bài đầu cũ đã rời playlist thì link chỉ phát riêng bài đó), lỗi 5 phút (Spotify trục trặc không làm chậm mọi lần mở album). Lượt tra bị huỷ do worker dừng thì không được nhớ.
 
@@ -118,6 +119,7 @@ Giờ trong `log show` là giờ máy Mac (giờ Việt Nam), còn Nhật ký tr
 |---|---|---|
 | Spotify mở nhưng không phát. Log iPhone có `WFPlayPauseAction` khoảng 7 giây sau `WFOpenURLAction` của Spotify, hành động này chạy ~32 giây mới xong. Nhật ký có `MUSIC_REOPENED` / `MUSIC_STILL_STOPPED` cho Spotify, **không** có `SPOTIFY_LINK_FAILED` | Server đang chạy bản **cũ** (trước commit `ba98879`): gửi link gốc rồi bấm Play | Deploy lại server từ `main` |
 | Nhật ký có `SPOTIFY_LINK_FAILED` | Server không đọc được trang nhúng (mạng, Spotify lỗi, trang đổi cấu trúc) | Chạy lệnh ở mục 7a **trên máy chủ**; sửa `FirstTrack` nếu cấu trúc đổi |
+| Spotify đôi khi **bỏ qua** link: log iPhone có `Received request to open "com.spotify.client" with url "https:…"` nhưng không có `Paused -> Playing … com.spotify.client`; Nhật ký có `SPOTIFY_START_RETRY` khoảng 12 giây sau khi mở và lần gửi lại **cùng link** thì phát (bản trước: `next` rơi vào Spotify đang dừng, khoảng 30 giây sau mới có `MUSIC_REOPENED`) | Chưa rõ, nằm trong app Spotify: cùng link, cùng tiến trình Spotify, lần đầu bỏ qua, lần sau phát. Gặp 1 trong khoảng 9 lần mở ngày 06/12 (máy khoá màn hình, nhưng lần mở thành công 11:01 cũng khoá màn hình) | Server gửi lại cùng link khi iPhone vẫn báo dừng 12 giây sau lúc gửi (`confirmStart`, Nhật ký ghi `SPOTIFY_START_RETRY`, không tính vào số lần mở lại). Lần gửi lại vẫn bị bỏ qua thì server mở lại album sau 25 giây như cũ (`MUSIC_REOPENED`, tối đa 2 lần). Trước bản này: khoảng 40 giây im lặng ở bài đầu |
 | Spotify phát riêng một bài (trang "1 song") thay vì album | Bài đầu đã nhớ không còn trong playlist, hoặc Spotify bỏ tham số `context` | Chờ hết 1 giờ nhớ (playlist) hoặc khởi động lại server; nếu vẫn vậy, thử lại các dạng link ở mục 2 |
 
 ## 8. Lịch sử
@@ -125,6 +127,8 @@ Giờ trong `log show` là giờ máy Mac (giờ Việt Nam), còn Nhật ký tr
 - **06/12/2026:** Thêm link bài hát + `context` và đọc bài đầu từ trang nhúng (commit `ba98879`, merge `290be34`). Trước đó album Spotify chỉ mở trang rồi bấm Play, nên Play thường rơi vào Apple Music.
 - **06/12/2026, 10:41:** Chạy thật nhưng Spotify không phát: server khi đó còn là bản cũ (log iPhone có Play/Pause 7 giây sau khi mở link, xem mục 7e). Album Amazon trong cùng lượt đã mở bằng `amznmp3://` nhưng app Amazon trên iPhone số 2 cũng không phát; sau đó Amazon được tắt cho máy này.
 - **06/12/2026, 11:00–11:04:** Chạy thật trên server đã deploy bản mới, iPhone số 2, danh sách Apple Music + playlist Top 50: Spotify phát 1,7–2,5 giây sau khi mở link, không có Play/Pause sau đó; `next` chuyển bài 1 → 2 → 3; hết playlist server `pause` Spotify rồi mở Apple Music; vòng sau mở lại playlist thì phát lại từ bài 1.
+- **06/12/2026, 11:05–11:13:** Thêm album thứ hai (`4faMbTZifuYsBllYHZsFKJ`). Chuyển thẳng từ playlist Spotify này sang album Spotify kia không cần `pause`. Lúc 11:09:54 (từ Apple Music sang album mới, máy khoá màn hình) Spotify nhận link nhưng không phát; server mở lại lúc 11:10:33 thì phát và album chạy đủ 3 bài. Các lần mở Spotify trước và sau đó (11:01, 11:04, 11:05, 11:06, 11:12) đều phát trong 1,5–2,5 giây. Xem dòng "bỏ qua link" ở mục 7e.
+- **06/12/2026:** Thêm gửi lại link nhanh (`confirmStart`): 12 giây sau khi gửi link Spotify (lúc mở album và lúc mở lại) mà iPhone vẫn báo dừng thì gửi lại cùng link một lần, ghi `SPOTIFY_START_RETRY`; không chờ 25 giây và không gửi `next` vào lúc im lặng. 12 giây chừa chỗ cho Spotify khởi động nguội (phát sau khoảng 8 giây, app báo trạng thái sau 2 lần đọc cách nhau 1 giây). Đã chạy test Go; **chưa thử trên iPhone** (cần deploy server).
 
 ## 9. Nguồn tham khảo
 
