@@ -98,7 +98,6 @@ func TestPlatformPausedAfterTwoSilentAlbums(t *testing.T) {
 		longItem("sp3", models.PlatformSpotify),
 		fastItem("am2", models.PlatformAppleMusic),
 	})
-	h.engine.platformRetry = func(int) time.Duration { return time.Hour }
 	dev := h.flakyPhone("ip1", onlyApple)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
@@ -106,7 +105,7 @@ func TestPlatformPausedAfterTwoSilentAlbums(t *testing.T) {
 
 	waitFor(t, "Spotify paused", func() bool { return hasTelemetry(h.store, "PLATFORM_BLOCKED") })
 	iss, ok := spotifyIssue(h, "ip1")
-	if !ok || iss.Level != 1 || iss.Fails != 0 || iss.Reason != models.IssueSilent || !iss.BlockedUntil.After(time.Now().Add(50*time.Minute)) {
+	if !ok || iss.Level != 1 || iss.Fails != 0 || iss.Reason != models.IssueSilent || !iss.WaitsForFix() {
 		t.Fatalf("Spotify issue = %+v (found %v)", iss, ok)
 	}
 	if !strings.Contains(iss.Message, "2 album khác nhau liền mở mà không phát") || !strings.Contains(iss.Message, "Spotify") {
@@ -131,44 +130,52 @@ func TestPlatformPausedAfterTwoSilentAlbums(t *testing.T) {
 	}
 }
 
-// After the pause the next Spotify album is the retry: one that does not
-// play pauses Spotify again, for the next step of the ladder; one that
-// plays clears the error and says so.
-func TestPausedPlatformRetried(t *testing.T) {
+// A paused platform is not tried again on its own. "Đã sửa tài khoản"
+// makes the next album of it the retry: one that does not play pauses it
+// again (and says the fix did not work); one that plays clears the error.
+func TestPausedPlatformWaitsForFix(t *testing.T) {
 	h := newIssueHarness(t, []models.MediaItem{
 		longItem("sp1", models.PlatformSpotify),
 		longItem("sp2", models.PlatformSpotify),
 		fastItem("am1", models.PlatformAppleMusic),
 	})
-	var mu sync.Mutex
-	var levels []int
-	h.engine.platformRetry = func(level int) time.Duration {
-		mu.Lock()
-		levels = append(levels, level)
-		mu.Unlock()
-		return 150 * testUnit
-	}
 	dev := h.flakyPhone("ip1", onlyApple)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
 	waitFor(t, "first pause", func() bool { return countTelemetry(h, "PLATFORM_BLOCKED") == 1 })
+	if l := lastTelemetry(h, "PLATFORM_BLOCKED"); !strings.Contains(l, "không tự thử lại") || !strings.Contains(l, "Đã sửa tài khoản") {
+		t.Fatalf("PLATFORM_BLOCKED: %q", l)
+	}
+	spotify := spotifyOpens(dev.fakeDevice)
+	apple := dev.count(models.ActionOpenURL) - spotify
+	waitFor(t, "6 more Apple Music albums", func() bool { return dev.count(models.ActionOpenURL)-spotify >= apple+6 })
+	if n := spotifyOpens(dev.fakeDevice); n != spotify {
+		t.Fatalf("Spotify tried again on its own (%d → %d opens)", spotify, n)
+	}
+
+	// Fixed, says the operator, but it is not: the album tried does not
+	// play, Spotify is paused again.
 	silent := countTelemetry(h, "MUSIC_STILL_STOPPED")
-	waitFor(t, "failed retry paused again", func() bool { return countTelemetry(h, "PLATFORM_BLOCKED") == 2 })
+	if _, ok := h.store.RetryPlatformNow("ip1", models.PlatformSpotify, time.Now()); !ok {
+		t.Fatalf("Đã sửa tài khoản refused")
+	}
+	waitFor(t, "failed fix paused again", func() bool { return countTelemetry(h, "PLATFORM_BLOCKED") == 2 })
 	if n := countTelemetry(h, "MUSIC_STILL_STOPPED"); n != silent+1 {
 		t.Fatalf("the retry took %d silent albums, want 1", n-silent)
 	}
 	iss, _ := spotifyIssue(h, "ip1")
-	if iss.Level != 2 || !strings.Contains(iss.Message, "thử lại sau lần tạm ngưng trước vẫn không phát") {
-		t.Fatalf("after the failed retry: %+v", iss)
+	if iss.Level != 2 || !iss.WaitsForFix() || !strings.Contains(iss.Message, "album thử sau khi bấm Đã sửa tài khoản vẫn không phát") {
+		t.Fatalf("after the failed fix: %+v", iss)
 	}
 	if l := lastTelemetry(h, "PLATFORM_BLOCKED"); !strings.Contains(l, "(lần 2)") {
 		t.Fatalf("second PLATFORM_BLOCKED: %q", l)
 	}
 
-	// Logged back in: the next retry plays.
+	// Logged back in for real: the next retry plays.
 	dev.setPlays(func(string) bool { return true })
+	h.store.RetryPlatformNow("ip1", models.PlatformSpotify, time.Now())
 	waitFor(t, "Spotify plays again", func() bool { return hasTelemetry(h.store, "PLATFORM_RECOVERED") })
 	h.engine.StopDeviceWorker("ip1")
 	if _, still := spotifyIssue(h, "ip1"); still {
@@ -176,11 +183,6 @@ func TestPausedPlatformRetried(t *testing.T) {
 	}
 	if l := lastTelemetry(h, "PLATFORM_RECOVERED"); !strings.Contains(l, "Spotify phát lại được") || !strings.Contains(l, "sau 2 lần tạm ngưng") {
 		t.Fatalf("PLATFORM_RECOVERED: %q", l)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(levels) != 2 || levels[0] != 1 || levels[1] != 2 {
-		t.Fatalf("pause lengths asked for levels %v, want [1 2]", levels)
 	}
 }
 
@@ -192,7 +194,6 @@ func TestPlatformCountResetsWhenItPlays(t *testing.T) {
 		fastItem("sp2", models.PlatformSpotify),
 		longItem("sp3", models.PlatformSpotify),
 	})
-	h.engine.platformRetry = func(int) time.Duration { return time.Hour }
 	dev := h.flakyPhone("ip1", func(album string) bool { return album == "sp2" })
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
@@ -210,6 +211,9 @@ func TestPlatformCountResetsWhenItPlays(t *testing.T) {
 	// sp1 silent again: two in a row. Spotify is all this phone has.
 	waitFor(t, "Spotify paused", func() bool { return hasTelemetry(h.store, "PLATFORM_BLOCKED") })
 	waitFor(t, "waiting for a platform", func() bool { return hasTelemetry(h.store, "PLATFORMS_ALL_BLOCKED") })
+	waitFor(t, "state says what it waits for", func() bool {
+		return strings.Contains(deviceRow(h, "ip1").CurrentState, "chờ sửa tài khoản")
+	})
 	opens := dev.count(models.ActionOpenURL)
 	time.Sleep(60 * testUnit)
 	h.engine.StopDeviceWorker("ip1")
@@ -219,7 +223,7 @@ func TestPlatformCountResetsWhenItPlays(t *testing.T) {
 	if n := countTelemetry(h, "PLATFORMS_ALL_BLOCKED"); n != 1 {
 		t.Fatalf("PLATFORMS_ALL_BLOCKED logged %d times while waiting, want 1", n)
 	}
-	if l := lastTelemetry(h, "PLATFORMS_ALL_BLOCKED"); !strings.Contains(l, "Spotify") {
+	if l := lastTelemetry(h, "PLATFORMS_ALL_BLOCKED"); !strings.Contains(l, "Spotify") || !strings.Contains(l, "bấm Đã sửa tài khoản") {
 		t.Fatalf("PLATFORMS_ALL_BLOCKED: %q", l)
 	}
 }
@@ -233,7 +237,6 @@ func TestSameSilentAlbumDoesNotPausePlatform(t *testing.T) {
 		longItem("ambad", models.PlatformAppleMusic),
 		fastItem("sp1", models.PlatformSpotify),
 	})
-	h.engine.platformRetry = func(int) time.Duration { return time.Hour }
 	dev := h.flakyPhone("ip1", func(album string) bool { return album != "ambad" })
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatalf("start: %v", err)
@@ -276,5 +279,27 @@ func TestNoAckDoesNotCountAgainstPlatform(t *testing.T) {
 	}
 	if d := deviceRow(h, "ip1"); len(d.PlatformIssues) != 0 {
 		t.Fatalf("NO_ACK counted against the platform: %+v", d.PlatformIssues)
+	}
+}
+
+// What a phone with every platform paused waits for: the fix, the app, or
+// either.
+func TestFixWaitText(t *testing.T) {
+	now := time.Now()
+	catalog := []models.MediaItem{fastItem("sp", models.PlatformSpotify), fastItem("az", models.PlatformAmazonMusic)}
+	fix := models.PlatformIssue{Platform: models.PlatformSpotify, Reason: models.IssueSilent, Level: 1, BlockedUntil: models.NoRetry}
+	app := models.PlatformIssue{Platform: models.PlatformAmazonMusic, Reason: models.IssueNotInstalled, Level: 1, BlockedUntil: models.NoRetry}
+	for _, c := range []struct {
+		issues     []models.PlatformIssue
+		log, state string
+	}{
+		{[]models.PlatformIssue{fix}, "bấm Đã sửa tài khoản", "chờ sửa tài khoản"},
+		{[]models.PlatformIssue{app}, "cài app nhạc trên iPhone", "chờ cài app nhạc"},
+		{[]models.PlatformIssue{fix, app}, "cài app nhạc trên iPhone, hoặc sửa tài khoản", "chờ cài app hoặc sửa tài khoản"},
+	} {
+		log, state := fixWaitText(&models.Device{PlatformIssues: c.issues}, catalog, now)
+		if !strings.Contains(log, c.log) || !strings.Contains(state, c.state) {
+			t.Errorf("%v: %q / %q", c.issues, log, state)
+		}
 	}
 }

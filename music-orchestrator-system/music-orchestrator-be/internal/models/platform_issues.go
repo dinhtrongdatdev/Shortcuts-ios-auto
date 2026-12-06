@@ -6,10 +6,12 @@ import (
 )
 
 // A platform that keeps failing on one phone (account logged out, network,
-// music app stuck) is paused on that phone for a while, so the phone plays
-// its other platforms instead of reopening albums that cannot play. The
-// operator's own switches (DisabledPlatforms) are left alone: an error is a
-// separate, temporary layer on top of them.
+// music app stuck, app not installed) is paused on that phone, so the phone
+// plays its other platforms instead of reopening albums that cannot play.
+// No timer ends the pause: the operator fixes the phone and presses "Đã sửa
+// tài khoản" on the dashboard, or the iPhone says the missing app is
+// installed. The operator's own switches (DisabledPlatforms) are left
+// alone: an error is a separate layer on top of them.
 
 // PlatformBlockAfter different albums in a row of one platform that open but
 // never play pause that platform on the phone. The same album failing again
@@ -17,24 +19,33 @@ import (
 // country, taken down) says little about the platform.
 const PlatformBlockAfter = 2
 
-// The first pause lasts PlatformRetryBaseSec; each pause that follows a
-// failed retry lasts twice as long, up to PlatformRetryMaxSec (seconds).
-const (
-	PlatformRetryBaseSec = 30 * 60
-	PlatformRetryMaxSec  = 6 * 60 * 60
-)
-
 // Why a platform failed on a phone (PlatformIssue.Reason).
 const (
 	// The server opened albums of the platform that never played. The app
 	// cannot see inside Spotify, Amazon or YouTube Music, so the cause may
-	// be a logged-out account, the network or the music app.
+	// be a logged-out account, the network or the music app; the dashboard
+	// lists it as an account to check. Paused until "Đã sửa tài khoản".
 	IssueSilent = "silent"
+	// The iPhone says the platform's app is not installed (app v4.6+): iOS
+	// would open its links in Safari, where the album never plays. Paused
+	// with no retry until the iPhone says the app is there.
+	IssueNotInstalled = "not_installed"
 )
+
+// PlatformStatusType is the message an iPhone (app v4.6+) sends for each
+// music app it checks: {"type":"platform_status","platform":"spotify",
+// "state":"ok"} or {..., "state":"error","reason":"not_installed"}.
+const PlatformStatusType = "platform_status"
+
+// NoRetry is BlockedUntil for a pause that no timer ends: only "Đã sửa tài
+// khoản" on the dashboard (RetryPlatformNow), or the iPhone saying the app
+// is installed (MarkAppInstalled), does. Pauses saved before 06/12/2026 may
+// still end on a timer.
+var NoRetry = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 
 // PlatformIssue is a platform failing on one phone: counted from the first
 // album that would not play, paused (Level > 0) after PlatformBlockAfter of
-// them, and removed once an album of it plays (or "Thử lại ngay").
+// them, and removed once an album of it plays after "Đã sửa tài khoản".
 type PlatformIssue struct {
 	Platform Platform `json:"platform"`
 	Reason   string   `json:"reason"`
@@ -47,24 +58,27 @@ type PlatformIssue struct {
 	// would not play. That album failing again is not counted.
 	LastAlbum string `json:"last_album,omitempty"`
 	// Level counts the pauses in a row: 0 while only counting, 1 after the
-	// first pause, 2 after a retry that failed too, and so on.
+	// first pause, 2 after "Đã sửa tài khoản" when the album tried then
+	// did not play either, and so on.
 	Level int `json:"level"`
 	// Since is the first failure of this run.
 	Since time.Time `json:"since"`
 	// BlockedUntil: no album of the platform opens on the phone before it.
-	// After it the platform is tried again; the next album of it clears the
-	// issue if it plays, else pauses the platform again for longer.
+	// NoRetry while paused; set to the press of "Đã sửa tài khoản", after
+	// which the next album of the platform clears the issue if it plays,
+	// else pauses the platform again.
 	BlockedUntil time.Time `json:"blocked_until"`
 }
 
-// PlatformRetrySec is how long pause number level lasts, in seconds:
-// 30 min, 1 h, 2 h, 4 h, then 6 h.
-func PlatformRetrySec(level int) int {
-	sec := PlatformRetryBaseSec
-	for i := 1; i < level && sec < PlatformRetryMaxSec; i++ {
-		sec *= 2
-	}
-	return min(sec, PlatformRetryMaxSec)
+// WaitsForApp reports whether the pause lasts until the iPhone says the
+// platform's app is installed: "Đã sửa tài khoản" does not end it.
+func (iss PlatformIssue) WaitsForApp() bool { return iss.Reason == IssueNotInstalled }
+
+// WaitsForFix reports whether p is paused for albums that did not play
+// (most likely a logged-out account) until the operator presses "Đã sửa
+// tài khoản".
+func (iss PlatformIssue) WaitsForFix() bool {
+	return iss.Reason == IssueSilent && iss.Level > 0 && !iss.BlockedUntil.Before(NoRetry)
 }
 
 // IssueFor returns the phone's issue for platform p, if any.
@@ -96,18 +110,19 @@ func RepeatSilentAlbum(issues []PlatformIssue, p Platform, album string) bool {
 }
 
 // RecordPlatformSilent counts album (a catalog ID, "" if unknown) of p that
-// opened but never played. It pauses p after PlatformBlockAfter different
-// albums in a row, or at once when the album was the retry after a pause;
-// the album that failed last time failing again changes nothing
-// (RepeatSilentAlbum). It returns the new issue list (a new slice: copies
-// of the device handed out keep theirs), p's issue, and whether p was
-// paused just now; msg becomes the issue's message then.
-func RecordPlatformSilent(issues []PlatformIssue, p Platform, album, msg string, now time.Time, retry func(level int) time.Duration) ([]PlatformIssue, PlatformIssue, bool) {
+// opened but never played. It pauses p, with no end (NoRetry), after
+// PlatformBlockAfter different albums in a row, or at once when the album
+// was the retry after "Đã sửa tài khoản"; the album that failed last time
+// failing again changes nothing (RepeatSilentAlbum). It returns the new
+// issue list (a new slice: copies of the device handed out keep theirs),
+// p's issue, and whether p was paused just now; msg becomes the issue's
+// message then.
+func RecordPlatformSilent(issues []PlatformIssue, p Platform, album, msg string, now time.Time) ([]PlatformIssue, PlatformIssue, bool) {
 	iss, i := PlatformIssue{Platform: p, Reason: IssueSilent, Since: now}, -1
 	if j := slices.IndexFunc(issues, func(x PlatformIssue) bool { return x.Platform == p }); j >= 0 {
 		iss, i = issues[j], j
 	}
-	if RepeatSilentAlbum(issues, p, album) {
+	if RepeatSilentAlbum(issues, p, album) || iss.WaitsForApp() {
 		return issues, iss, false
 	}
 	iss.Fails++
@@ -119,7 +134,7 @@ func RecordPlatformSilent(issues []PlatformIssue, p Platform, album, msg string,
 		iss.Fails = 0
 		iss.Reason = IssueSilent
 		iss.Message = msg
-		iss.BlockedUntil = now.Add(retry(iss.Level))
+		iss.BlockedUntil = NoRetry
 	}
 	out := slices.Clone(issues)
 	if i >= 0 {
@@ -145,14 +160,15 @@ func RemovePlatformIssue(issues []PlatformIssue, p Platform) ([]PlatformIssue, P
 	return out, removed, true
 }
 
-// RetryPlatformNow ends p's pause at now ("Thử lại ngay" on the dashboard):
-// the next album of p is the retry. The issue stays until an album of p
-// plays, and a retry that does not play pauses p again, for longer. It
+// RetryPlatformNow ends p's pause at now ("Đã sửa tài khoản" on the
+// dashboard): the next album of p is the retry. The issue stays until an
+// album of p plays, and a retry that does not play pauses p again. It
 // returns the new list (a new slice), p's issue, and false when p is not
-// paused (no issue, or only counting).
+// paused (no issue, or only counting) or waits for its app, which no retry
+// brings back.
 func RetryPlatformNow(issues []PlatformIssue, p Platform, now time.Time) ([]PlatformIssue, PlatformIssue, bool) {
 	i := slices.IndexFunc(issues, func(x PlatformIssue) bool { return x.Platform == p })
-	if i < 0 || issues[i].Level == 0 {
+	if i < 0 || issues[i].Level == 0 || issues[i].WaitsForApp() {
 		return issues, PlatformIssue{}, false
 	}
 	out := slices.Clone(issues)
@@ -160,4 +176,46 @@ func RetryPlatformNow(issues []PlatformIssue, p Platform, now time.Time) ([]Plat
 		out[i].BlockedUntil = now
 	}
 	return out, out[i], true
+}
+
+// MarkAppMissing pauses p because the iPhone says its app is not installed:
+// no album of p opens until MarkAppInstalled. msg says why. It returns the
+// new list (a new slice), p's issue, and whether this is news (p was not
+// already waiting for its app). A pause already running keeps its Since,
+// so the alert monitor does not report it twice.
+func MarkAppMissing(issues []PlatformIssue, p Platform, msg string, now time.Time) ([]PlatformIssue, PlatformIssue, bool) {
+	iss, i := PlatformIssue{Platform: p, Since: now}, -1
+	if j := slices.IndexFunc(issues, func(x PlatformIssue) bool { return x.Platform == p }); j >= 0 {
+		iss, i = issues[j], j
+		if iss.WaitsForApp() {
+			return issues, iss, false
+		}
+		if iss.Level == 0 {
+			iss.Since = now
+		}
+	}
+	iss.Reason = IssueNotInstalled
+	iss.Message = msg
+	iss.Fails = 0
+	iss.Level = max(iss.Level, 1)
+	iss.BlockedUntil = NoRetry
+	out := slices.Clone(issues)
+	if i >= 0 {
+		out[i] = iss
+	} else {
+		out = append(out, iss)
+	}
+	return out, iss, true
+}
+
+// MarkAppInstalled ends a pause of p that waited for its app (the iPhone
+// says it is installed now). Other issues of p stay: one from albums that
+// did not play ends only when an album of p plays. It returns the new list
+// (a new slice, nil when empty), the issue removed, and whether there was
+// one.
+func MarkAppInstalled(issues []PlatformIssue, p Platform) ([]PlatformIssue, PlatformIssue, bool) {
+	if iss, ok := (&Device{PlatformIssues: issues}).IssueFor(p); !ok || !iss.WaitsForApp() {
+		return issues, PlatformIssue{}, false
+	}
+	return RemovePlatformIssue(issues, p)
 }

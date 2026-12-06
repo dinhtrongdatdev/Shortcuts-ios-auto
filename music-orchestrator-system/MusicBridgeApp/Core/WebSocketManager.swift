@@ -4,14 +4,16 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.5"
+    static let appVersion = "4.6"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
     /// "autoplay": it presses Play for Apple Music albums itself and pauses
     /// Music the moment a "stop" arrives.
     /// "identify": it shows the dashboard's "📍 Ping" full screen and answers
     /// with "identify" messages (shown / seen / expired).
-    static let capabilities = "ack,heartbeat,playback,autoplay,identify"
+    /// "platform_status": it says which music apps are installed, and never
+    /// hands Shortcuts a link of an app that is missing (see PlatformProbe).
+    static let capabilities = "ack,heartbeat,playback,autoplay,identify,platform_status"
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
@@ -30,6 +32,12 @@ final class WebSocketManager: ObservableObject {
 
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
+    /// Which music apps are installed; read when the socket opens and before
+    /// a link is handed to Shortcuts.
+    let platformProbe = PlatformProbe()
+    /// Checks the music apps again every 10 minutes (main thread), so one
+    /// installed or deleted meanwhile is noticed without opening the app.
+    private var platformTimer: Timer?
 
     /// An attempt that has not finished its handshake after this long is
     /// dropped and retried, so a dead network (Wi-Fi without internet) does
@@ -82,9 +90,16 @@ final class WebSocketManager: ObservableObject {
         self.commandQueue = commandQueue
     }
 
+    /// Main thread (UIDevice, and the music app check).
     func connect(serverURL: String, token: String, deviceID: String) {
         let name = UIDevice.current.name
         let os = UIDevice.current.systemVersion
+        // Known before the socket opens, so the first message says it.
+        platformProbe.refresh()
+        platformTimer?.invalidate()
+        platformTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+            self?.refreshPlatforms()
+        }
         DispatchQueue.main.async {
             self.wantsConnection = true
             if !self.isConnected && self.disconnectedSince == nil {
@@ -108,6 +123,8 @@ final class WebSocketManager: ObservableObject {
         // Queued before publish() below, so a deliberate stop never counts
         // as a lost connection.
         DispatchQueue.main.async {
+            self.platformTimer?.invalidate()
+            self.platformTimer = nil
             self.wantsConnection = false
             self.disconnectedSince = nil
         }
@@ -123,6 +140,53 @@ final class WebSocketManager: ObservableObject {
     }
 
     // MARK: - Reporting to the backend
+
+    /// Checks the music apps again and tells the backend about any that was
+    /// installed or deleted since the last check. Main thread.
+    func refreshPlatforms() {
+        let changed = platformProbe.refresh()
+        guard !changed.isEmpty else { return }
+        queue.async { self.sendPlatformStatus(changed) }
+    }
+
+    /// One "platform_status" message per music app checked (queue). Not
+    /// kept while offline: every reconnect sends them all again.
+    private func sendPlatformStatus(_ statuses: [String: Bool]) {
+        for (platform, installed) in statuses.sorted(by: { $0.key < $1.key }) {
+            sendNow(Self.platformStatusMessage(platform, installed: installed), keepIfOffline: false)
+        }
+    }
+
+    private static func platformStatusMessage(_ platform: String, installed: Bool) -> [String: String] {
+        if installed {
+            return ["type": "platform_status", "platform": platform, "state": "ok"]
+        }
+        return [
+            "type": "platform_status",
+            "platform": platform,
+            "state": "error",
+            "reason": "not_installed",
+            "message": "Chưa cài app \(PlatformProbe.label(of: platform)) trên iPhone này",
+        ]
+    }
+
+    /// An album link of an app that is missing is not handed to Shortcuts:
+    /// iOS would open it in Safari. The backend hears that the app is
+    /// missing (it pauses the platform), then gets an ACK marked SKIP so it
+    /// stops waiting for Shortcuts and moves on at once.
+    private func skipMissingApp(_ cmd: ActionPayload) {
+        let platform = cmd.platform ?? ""
+        let label = PlatformProbe.label(of: platform)
+        send(Self.platformStatusMessage(platform, installed: false), keepIfOffline: true)
+        send([
+            "type": "ack",
+            "task_id": cmd.taskId,
+            "platform": platform,
+            "action": "SKIP_OPEN_URL",
+            "status": "WARN",
+            "message": "Không mở album: chưa cài app \(label) trên iPhone này",
+        ], keepIfOffline: true)
+    }
 
     /// Tells the backend that Shortcuts really picked up a command, so the
     /// dashboard and scheduler follow what the iPhone did, not just timers.
@@ -263,6 +327,7 @@ final class WebSocketManager: ObservableObject {
                 self.lastHeartbeatAt = .distantPast
                 self.publish(connected: true, error: nil)
                 self.flushOutbox()
+                self.sendPlatformStatus(self.platformProbe.current)
                 if let playing = self.lastPlayback {
                     self.sendNow(Self.playbackMessage(playing), keepIfOffline: false)
                 }
@@ -300,8 +365,12 @@ final class WebSocketManager: ObservableObject {
                    ping.type == IdentifyRequest.messageType {
                     self.onIdentify?(ping)
                 } else if let data = data, let cmd = try? JSONDecoder().decode(ActionPayload.self, from: data) {
-                    self.commandQueue.enqueue(cmd)
-                    self.onCommand?(cmd)
+                    if cmd.action == "open_url", self.platformProbe.isMissing(cmd.platform) {
+                        self.skipMissingApp(cmd)
+                    } else {
+                        self.commandQueue.enqueue(cmd)
+                        self.onCommand?(cmd)
+                    }
                 }
                 self.receiveLoop(task: task, generation: myGeneration)
 

@@ -467,10 +467,10 @@ func (s *Store) ClearIdentify(id, pingID string) {
 // on the phone but never played, and pauses p there after PlatformBlockAfter
 // different albums in a row or a failed retry; the album that failed last
 // time failing again is not counted (see models.RecordPlatformSilent). msg is the reason
-// kept for the dashboard when p is paused; retry gives the pause length for
-// a level. It returns p's issue and whether p was paused just now; a pause is
-// saved at once.
-func (s *Store) RecordPlatformSilent(id string, p models.Platform, album, msg string, now time.Time, retry func(level int) time.Duration) (models.PlatformIssue, bool) {
+// kept for the dashboard when p is paused; the pause lasts until "Đã sửa
+// tài khoản" (RetryPlatformNow). It returns p's issue and whether p was
+// paused just now; a pause is saved at once.
+func (s *Store) RecordPlatformSilent(id string, p models.Platform, album, msg string, now time.Time) (models.PlatformIssue, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dev, ok := s.data.Devices[id]
@@ -479,7 +479,7 @@ func (s *Store) RecordPlatformSilent(id string, p models.Platform, album, msg st
 	}
 	var iss models.PlatformIssue
 	var blocked bool
-	dev.PlatformIssues, iss, blocked = models.RecordPlatformSilent(dev.PlatformIssues, p, album, msg, now, retry)
+	dev.PlatformIssues, iss, blocked = models.RecordPlatformSilent(dev.PlatformIssues, p, album, msg, now)
 	if blocked {
 		_ = s.saveLocked()
 	} else {
@@ -512,8 +512,8 @@ func (s *Store) PlatformPlayed(id string, p models.Platform) (models.PlatformIss
 	return removed, true
 }
 
-// RetryPlatformNow ends the pause of p on the phone ("Thử lại ngay" on the
-// dashboard): its next album is the retry (see models.RetryPlatformNow). It
+// RetryPlatformNow ends the pause of p on the phone ("Đã sửa tài khoản" on
+// the dashboard): its next album is the retry (see models.RetryPlatformNow). It
 // returns p's issue, and false when p is not paused there. Saved at once.
 func (s *Store) RetryPlatformNow(id string, p models.Platform, now time.Time) (models.PlatformIssue, bool) {
 	s.mu.Lock()
@@ -529,6 +529,44 @@ func (s *Store) RetryPlatformNow(id string, p models.Platform, now time.Time) (m
 		_ = s.saveLocked()
 	}
 	return iss, paused
+}
+
+// PlatformAppMissing pauses p on the phone because the iPhone says p's app
+// is not installed (see models.MarkAppMissing). It returns p's issue and
+// whether that is news; news is saved at once.
+func (s *Store) PlatformAppMissing(id string, p models.Platform, msg string, now time.Time) (models.PlatformIssue, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.PlatformIssue{}, false
+	}
+	var iss models.PlatformIssue
+	var news bool
+	dev.PlatformIssues, iss, news = models.MarkAppMissing(dev.PlatformIssues, p, msg, now)
+	if news {
+		_ = s.saveLocked()
+	}
+	return iss, news
+}
+
+// PlatformAppInstalled ends a pause of p that waited for its app, now that
+// the iPhone says the app is installed (see models.MarkAppInstalled). It
+// returns the issue removed, if any; a removal is saved at once.
+func (s *Store) PlatformAppInstalled(id string, p models.Platform) (models.PlatformIssue, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dev, ok := s.data.Devices[id]
+	if !ok {
+		return models.PlatformIssue{}, false
+	}
+	var removed models.PlatformIssue
+	var had bool
+	dev.PlatformIssues, removed, had = models.MarkAppInstalled(dev.PlatformIssues, p)
+	if had {
+		_ = s.saveLocked()
+	}
+	return removed, had
 }
 
 // NotePlatformHint keeps what the iPhone said about platform p failing

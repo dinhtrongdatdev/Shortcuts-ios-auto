@@ -229,6 +229,10 @@ struct StatusView: View {
             // Opening the app (e.g. from the "Shortcuts stopped" notification)
             // relaunches a stalled runner right away.
             if phase == .active {
+                // A music app may have been installed or deleted meanwhile.
+                if wsManager.wantsConnection {
+                    wsManager.refreshPlatforms()
+                }
                 watchdog.check()
                 networkAlert.check()
                 musicStarter.refreshAuthorization()

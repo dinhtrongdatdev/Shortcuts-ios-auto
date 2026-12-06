@@ -24,20 +24,19 @@ func TestPlatformIssues(t *testing.T) {
 		{ID: "sp", Platform: models.PlatformSpotify, Title: "S", AlbumURL: "https://open.spotify.com/album/s"},
 		{ID: "am", Platform: models.PlatformAppleMusic, Title: "A", AlbumURL: "https://music.apple.com/us/album/a/1"},
 	}, true)
-	retry := func(int) time.Duration { return time.Hour }
 	now := time.Now()
 
-	if _, paused := st.RecordPlatformSilent("gone", models.PlatformSpotify, "a1", "x", now, retry); paused {
+	if _, paused := st.RecordPlatformSilent("gone", models.PlatformSpotify, "a1", "x", now); paused {
 		t.Fatalf("unknown phone paused")
 	}
-	if _, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now, retry); paused {
+	if _, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now); paused {
 		t.Fatalf("paused after one failure")
 	}
-	if _, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now, retry); paused {
+	if _, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now); paused {
 		t.Fatalf("paused after the same album failed twice")
 	}
 	before, _ := st.GetDevice("ip1")
-	iss, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a2", "logged out", now, retry)
+	iss, paused := st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a2", "logged out", now)
 	if !paused || iss.Level != 1 || iss.Message != "logged out" {
 		t.Fatalf("second failure: %+v paused=%v", iss, paused)
 	}
@@ -71,7 +70,7 @@ func TestPlatformIssues(t *testing.T) {
 		t.Fatalf("hint kept across a restart: %q", h)
 	}
 
-	// "Thử lại ngay": the pause ends, the issue stays until an album plays.
+	// "Đã sửa tài khoản": the pause ends, the issue stays until an album plays.
 	if _, ok := st.RetryPlatformNow("ip1", models.PlatformAppleMusic, now); ok {
 		t.Fatalf("retried a platform that is not paused")
 	}
@@ -92,7 +91,7 @@ func TestPlatformIssues(t *testing.T) {
 		t.Fatalf("issues left: %+v", d.PlatformIssues)
 	}
 	// A platform only counting (not paused) that plays: cleared, not news.
-	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now, retry)
+	st.RecordPlatformSilent("ip1", models.PlatformSpotify, "a1", "x", now)
 	if _, was := st.PlatformPlayed("ip1", models.PlatformSpotify); was {
 		t.Fatalf("a count of one reported as a recovery")
 	}
@@ -124,5 +123,55 @@ func TestPlatformHints(t *testing.T) {
 	st.DeleteDevice("ip1")
 	if h := st.PlatformHint("ip1", models.PlatformAppleMusic, at); h != "" {
 		t.Fatalf("hint kept after the phone was deleted: %q", h)
+	}
+}
+
+// A platform paused because its app is missing stays paused across a
+// restart, with no retry time, until the iPhone says the app is installed.
+func TestPlatformAppMissing(t *testing.T) {
+	cfg := &config.Config{DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123",
+		DataFile: filepath.Join(t.TempDir(), "state.json")}
+	st, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertDevice("ip1", "iPhone", "iOS 18", "")
+	now := time.Now()
+	if _, news := st.PlatformAppMissing("gone", models.PlatformSpotify, "x", now); news {
+		t.Fatalf("unknown phone paused")
+	}
+	if _, had := st.PlatformAppInstalled("ip1", models.PlatformSpotify); had {
+		t.Fatalf("installed reported a pause that did not exist")
+	}
+	if iss, news := st.PlatformAppMissing("ip1", models.PlatformSpotify, "chưa cài app Spotify", now); !news || !iss.WaitsForApp() {
+		t.Fatalf("missing: %+v news=%v", iss, news)
+	}
+	if _, news := st.PlatformAppMissing("ip1", models.PlatformSpotify, "chưa cài app Spotify", now); news {
+		t.Fatalf("the same report counted twice")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err = store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	d, _ := st.GetDevice("ip1")
+	if got, ok := d.IssueFor(models.PlatformSpotify); !ok || !got.WaitsForApp() || !got.BlockedUntil.Equal(models.NoRetry) {
+		t.Fatalf("after restart: %+v (found %v)", got, ok)
+	}
+	if d.PlatformUsable(models.PlatformSpotify, now.AddDate(10, 0, 0)) {
+		t.Fatalf("the pause ended by itself")
+	}
+	if _, ok := st.RetryPlatformNow("ip1", models.PlatformSpotify, now); ok {
+		t.Fatalf("Đã sửa tài khoản ended a missing-app pause")
+	}
+	if got, had := st.PlatformAppInstalled("ip1", models.PlatformSpotify); !had || got.Platform != models.PlatformSpotify {
+		t.Fatalf("installed: %+v had=%v", got, had)
+	}
+	if d, _ := st.GetDevice("ip1"); d.PlatformIssues != nil || !d.PlatformUsable(models.PlatformSpotify, now) {
+		t.Fatalf("after install: %+v", d.PlatformIssues)
 	}
 }

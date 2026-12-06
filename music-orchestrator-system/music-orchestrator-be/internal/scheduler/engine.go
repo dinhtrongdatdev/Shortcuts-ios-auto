@@ -55,9 +55,6 @@ type Engine struct {
 	spotify SpotifyLinks
 	// unit is the real length of one rule "second". Tests shrink it.
 	unit time.Duration
-	// platformRetry is how long pause number level of a failing platform
-	// lasts (models.PlatformRetrySec). Tests shorten it.
-	platformRetry func(level int) time.Duration
 }
 
 func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
@@ -66,9 +63,6 @@ func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
 		store:   st,
 		hub:     hub,
 		unit:    time.Second,
-	}
-	e.platformRetry = func(level int) time.Duration {
-		return e.secs(float64(models.PlatformRetrySec(level)))
 	}
 	return e
 }
@@ -614,13 +608,19 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			}
 			if paused, until := pausedWithAlbums(dev, catalog, time.Now()); len(paused) > 0 {
 				wait := e.ruleSecs(time.Until(until))
+				// A pause saved before pauses stopped ending on a timer.
+				waitText, state := "tự thử lại sau "+durationText(wait)+", hoặc bấm Đã sửa tài khoản trên dashboard", "tự thử lại sau "+durationText(wait)
+				if !until.Before(models.NoRetry) {
+					waitText, state = fixWaitText(dev, catalog, time.Now())
+					wait = 10
+				}
 				if !allPaused {
 					allPaused = true
 					e.logEvent(deviceID, "", "", "PLATFORMS_ALL_BLOCKED", "WARN",
-						fmt.Sprintf("Mọi nền tảng có album của máy này đang tạm ngưng vì lỗi (%s): máy chờ, tự thử lại sau %s, hoặc bấm Thử lại ngay trên dashboard.",
-							strings.Join(paused, ", "), durationText(wait)))
+						fmt.Sprintf("Mọi nền tảng có album của máy này đang tạm ngưng vì lỗi (%s): máy chờ %s.",
+							strings.Join(paused, ", "), waitText))
 				}
-				e.setState(deviceID, "Mọi nền tảng đang lỗi: tự thử lại sau "+durationText(wait))
+				e.setState(deviceID, "Mọi nền tảng đang lỗi: "+state)
 				if !e.sleep(ctx, float64(min(10, max(1, wait)))) {
 					return
 				}
@@ -712,19 +712,19 @@ func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	}
 	why := fmt.Sprintf("%d album khác nhau liền mở mà không phát", models.PlatformBlockAfter)
 	if old, had := dev.IssueFor(p); had && old.Level > 0 && !now.Before(old.BlockedUntil) {
-		why = "thử lại sau lần tạm ngưng trước vẫn không phát"
+		why = "album thử sau khi bấm Đã sửa tài khoản vẫn không phát"
 	}
 	why += fmt.Sprintf(" (có thể tài khoản %s bị đăng xuất hoặc hết gói, lỗi mạng, hoặc app không mở được)", label)
 	if hint := e.store.PlatformHint(deviceID, p, now); hint != "" {
 		why += ". iPhone báo: " + hint
 	}
-	iss, paused := e.store.RecordPlatformSilent(deviceID, p, item.ID, why, now, e.platformRetry)
+	iss, paused := e.store.RecordPlatformSilent(deviceID, p, item.ID, why, now)
 	if !paused {
 		return false
 	}
 	e.logEvent(deviceID, "", p, "PLATFORM_BLOCKED", "WARN",
-		fmt.Sprintf("Tạm ngưng %s trên máy này trong %s (lần %d): %s. Máy phát các nền tảng khác; sửa xong thì bấm Thử lại ngay trên dashboard.",
-			label, durationText(e.ruleSecs(iss.BlockedUntil.Sub(now))), iss.Level, why))
+		fmt.Sprintf("Ngừng mở album %[1]s trên máy này, không tự thử lại (lần %[2]d): %[3]s. Máy phát các nền tảng khác. Kiểm tra tài khoản %[1]s trên iPhone (đăng nhập lại), rồi bấm \"Đã sửa tài khoản\" ở mục iPhone cần kiểm tra tài khoản trên dashboard.",
+			label, iss.Level, why))
 	return true
 }
 
@@ -765,6 +765,31 @@ func pausedWithAlbums(dev *models.Device, catalog []models.MediaItem, now time.T
 		}
 	}
 	return labels, first
+}
+
+// fixWaitText says what the phone waits for when every platform it has
+// albums of is paused with no end: the operator to fix an account ("Đã sửa
+// tài khoản"), an app to be installed, or either. It returns the log text
+// and the device state.
+func fixWaitText(dev *models.Device, catalog []models.MediaItem, now time.Time) (string, string) {
+	forApp, forFix := false, false
+	for _, item := range catalog {
+		if iss, ok := dev.IssueFor(item.Platform); ok && dev.PlatformOn(item.Platform) && dev.PlatformBlocked(item.Platform, now) {
+			if iss.WaitsForApp() {
+				forApp = true
+			} else {
+				forFix = true
+			}
+		}
+	}
+	switch {
+	case forApp && forFix:
+		return "tới khi cài app nhạc trên iPhone, hoặc sửa tài khoản rồi bấm Đã sửa tài khoản trên dashboard", "chờ cài app hoặc sửa tài khoản"
+	case forApp:
+		return "tới khi cài app nhạc trên iPhone", "chờ cài app nhạc trên iPhone"
+	default:
+		return "tới khi sửa tài khoản trên iPhone rồi bấm Đã sửa tài khoản trên dashboard", "chờ sửa tài khoản (bấm Đã sửa tài khoản)"
+	}
 }
 
 // ruleSecs turns a real duration into rule seconds (Engine.unit), rounded
@@ -986,14 +1011,21 @@ func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome,
 // phone, so its album does not play on while the next album is chosen, or
 // while no album of the platforms left on exists. Only apps that know the
 // playback state (v4.2+) get the pause, as for a platform switch; the
-// switch before the next album then has nothing left to pause. It reports
-// false when the worker should end (stopped, phone offline).
+// switch before the next album then has nothing left to pause. A platform
+// whose app the iPhone says is missing gets no pause: nothing of it plays.
+// It reports false when the worker should end (stopped, phone offline).
 func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item models.MediaItem) bool {
 	p := item.Platform
 	label := models.PlatformLabel(p)
 	dev, ok := e.store.GetDevice(deviceID)
 	if !ok {
 		return false
+	}
+	if iss, has := dev.IssueFor(p); has && iss.WaitsForApp() && dev.PlatformOn(p) {
+		// No app, so no music of it to stop.
+		e.logEvent(deviceID, "", p, "PLATFORM_OFF", "OK", fmt.Sprintf(
+			"Bỏ album '%s': iPhone báo chưa cài app %s. Chuyển sang album của nền tảng khác.", item.Title, label))
+		return true
 	}
 	msg := fmt.Sprintf("Đã tắt %s cho máy này trên dashboard: dừng album '%s'", label, item.Title)
 	if dev.PlatformOn(p) {
@@ -1147,6 +1179,12 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 	})
 	if res := e.dispatch(ctx, deviceID, openCmd); res != dispatchOK {
 		return outcomeOf(res)
+	}
+	// An iPhone without the app of this platform (app v4.6) does not open
+	// the link: it says the app is missing, then ACKs. Nothing opened, so
+	// no Play either: it would start whatever played there last.
+	if out, ok := e.albumStillWanted(deviceID, run); !ok {
+		return out
 	}
 	run.openedAt = time.Now()
 

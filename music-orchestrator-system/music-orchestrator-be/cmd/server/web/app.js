@@ -301,11 +301,12 @@ function platformSwitchesHtml(d) {
     let title = on
       ? `Đang bật: máy này phát album ${p.label}. Bấm để tắt nếu iPhone không cài app ${p.label}.`
       : `Đang tắt: máy này không mở album ${p.label}. Bấm để bật.`;
-    if (issue) title = `Đang tạm ngưng vì lỗi: ${issue.message} ${retryText(issue)}. ` + title;
+    if (issue) title = `Đang ngừng vì lỗi: ${issue.message}. ${retryText(issue)}. ` + title;
+    const mark = !issue ? "" : (waitsForApp(issue) ? "⚠️ chưa cài app" : "⚠️ lỗi tài khoản");
     return `<label class="switch mini" title="${escapeHtml(title)}">
         <input type="checkbox" data-id="${escapeHtml(d.id)}" data-platform="${p.id}" ${on ? "checked" : ""} onchange="setDevicePlatform(this)" />
         <span class="track"></span>
-        <span class="plat-name">${p.label}${issue ? ` <span class="plat-warn">⚠️ lỗi</span>` : ""}</span>
+        <span class="plat-name">${p.label}${mark ? ` <span class="plat-warn">${mark}</span>` : ""}</span>
       </label>`;
   }).join("");
   return `<div class="plat-list">${rows}</div>${platformNoteHtml(d)}`;
@@ -320,6 +321,18 @@ function pausedIssues(d) {
   return (d.platform_issues || []).filter(i => i.level > 0 && !off.includes(i.platform));
 }
 
+// The iPhone said the platform's app is not installed (app 4.6+): no timer
+// ends this pause, and "Đã sửa tài khoản" does not apply.
+function waitsForApp(issue) {
+  return issue.reason === "not_installed";
+}
+
+// Paused for albums that did not play (most likely a logged-out account)
+// until "Đã sửa tài khoản": blocked_until is the year 9999 (models.NoRetry).
+function waitsForFix(issue) {
+  return issue.reason === "silent" && issue.level > 0 && new Date(issue.blocked_until).getUTCFullYear() >= 9999;
+}
+
 function platformLabel(id) {
   const p = PLATFORMS.find(x => x.id === id);
   return p ? p.label : id;
@@ -332,10 +345,12 @@ function secondsUntil(ts) {
   return Math.round((new Date(ts).getTime() - Date.now()) / 1000);
 }
 
-// When the server tries the platform again: a time while paused, then
-// "Đang thử lại" until an album of it plays (cleared) or fails (paused
-// again for longer).
+// What ends the pause: the app installed, "Đã sửa tài khoản", or (pauses
+// saved before 06/12/2026) a time; then "Đang thử lại" until an album of
+// the platform plays (cleared) or fails (paused again).
 function retryText(issue) {
+  if (waitsForApp(issue)) return "Tự gỡ khi iPhone báo đã cài app";
+  if (waitsForFix(issue)) return "Chờ bấm Đã sửa tài khoản";
   const left = secondsUntil(issue.blocked_until);
   if (left === null || left <= 0) return "Đang thử lại: chờ album kế tiếp của nền tảng này";
   const at = new Date(issue.blocked_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -344,38 +359,58 @@ function retryText(issue) {
   return `Tự thử lại lúc ${at} (còn ${inText})`;
 }
 
-// The card "Nền tảng đang lỗi" at the top of tab 1: one row per paused
-// platform of each phone, hidden while there is none.
+// The card "iPhone cần kiểm tra tài khoản" at the top of tab 1: one row
+// per phone with a platform paused for errors, one cell per platform
+// showing its switch (Bật/Tắt) next to its error, so the two can be
+// compared. Always shown, so it can be found while nothing is wrong.
 function renderPlatformIssues() {
-  const rows = [];
-  for (const d of cachedDevices) {
-    for (const issue of pausedIssues(d)) rows.push({ d, issue });
-  }
+  const devs = cachedDevices.filter(d => pausedIssues(d).length > 0);
+  devs.sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b), "vi", { numeric: true, sensitivity: "base" }));
+  const title = document.getElementById("platformIssuesTitle");
   const card = document.getElementById("platformIssuesCard");
-  if (rows.length === 0) {
-    card.style.display = "none";
+  card.classList.toggle("issue-card", devs.length > 0);
+  title.innerText = devs.length > 0 ? `⚠️ iPhone cần kiểm tra tài khoản (${devs.length})` : "✅ iPhone cần kiểm tra tài khoản (0)";
+  const body = document.getElementById("platformIssuesBody");
+  if (devs.length === 0) {
+    body.innerHTML = `<tr><td colspan="${PLATFORMS.length + 1}" style="color:var(--muted)">Không có iPhone nào cần kiểm tra: không nền tảng đang bật nào bị ngừng vì lỗi.</td></tr>`;
     return;
   }
-  card.style.display = "";
-  document.getElementById("platformIssuesTitle").innerText = `⚠️ Nền tảng đang lỗi (${rows.length})`;
-  const order = id => PLATFORMS.findIndex(p => p.id === id);
-  rows.sort((a, b) => deviceLabel(a.d).localeCompare(deviceLabel(b.d), "vi", { numeric: true, sensitivity: "base" })
-    || order(a.issue.platform) - order(b.issue.platform));
-  document.getElementById("platformIssuesBody").innerHTML = rows.map(({ d, issue }) => {
-    const since = secondsAgo(issue.since);
-    const attrs = `data-id="${escapeHtml(d.id)}" data-platform="${escapeHtml(issue.platform)}"`;
-    return `<tr>
+  body.innerHTML = devs.map(d => `<tr>
       <td><strong>${escapeHtml(deviceLabel(d) || d.id)}</strong><small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)}${d.online ? "" : " • OFFLINE"}</small></td>
-      <td><strong class="warn-text">${escapeHtml(platformLabel(issue.platform))}</strong>${issue.level > 1 ? `<small class="sub" style="color:var(--muted)">tạm ngưng lần ${issue.level}</small>` : ""}</td>
-      <td><small>${escapeHtml(issue.message || "")}</small></td>
-      <td><small>${since === null ? "-" : fmtAgo(since)}</small></td>
-      <td><small>${escapeHtml(retryText(issue))}</small></td>
-      <td><div class="actions">
-        <button class="btn secondary sm" ${attrs} onclick="retryPlatform(this)" title="Đã sửa xong (đăng nhập lại, cài lại app...): cho máy mở album của nền tảng này ngay">↻ Thử lại ngay</button>
-        <button class="btn danger sm" ${attrs} onclick="turnPlatformOff(this)" title="Tắt hẳn nền tảng này cho máy (như công tắc ở cột Nền tảng)">Tắt hẳn</button>
-      </div></td>
-    </tr>`;
-  }).join("");
+      ${PLATFORMS.map(p => `<td class="acct-cell">${accountCellHtml(d, p.id)}</td>`).join("")}
+    </tr>`).join("");
+}
+
+// One platform of one phone in the card: its switch, then its error.
+function accountCellHtml(d, platform) {
+  const on = !(d.disabled_platforms || []).includes(platform);
+  const sw = on ? `<span class="badge on">Bật</span>` : `<span class="badge off">Tắt</span>`;
+  const issue = (d.platform_issues || []).find(i => i.platform === platform && i.level > 0);
+  if (!issue) {
+    return `${sw}<small class="sub" style="color:var(--muted)">${on ? "Không lỗi" : "Không mở album (đã tắt)"}</small>`;
+  }
+  const attrs = `data-id="${escapeHtml(d.id)}" data-platform="${escapeHtml(platform)}"`;
+  const since = secondsAgo(issue.since);
+  const sinceText = since === null ? "" : `từ ${fmtAgo(since)}`;
+  const why = escapeHtml(issue.message || "");
+  const offNote = on ? "" : `<small class="sub" style="color:var(--muted)">Công tắc đang tắt: bật lại ở cột Nền tảng thì máy mới mở album.</small>`;
+  if (waitsForApp(issue)) {
+    return `${sw} <strong class="warn-text" title="${why}">⚠️ Chưa cài app</strong>
+      <small class="sub" style="color:var(--muted)">${sinceText}. Tự gỡ khi iPhone báo đã cài app.</small>${offNote}`;
+  }
+  const left = secondsUntil(issue.blocked_until);
+  if (left !== null && left <= 0) {
+    return `${sw} <strong title="${why}">⏳ Đang thử lại</strong>
+      <small class="sub" style="color:var(--muted)">Chờ album kế tiếp của nền tảng này; phát được thì hết lỗi.</small>${offNote}`;
+  }
+  const level = issue.level > 1 ? `, lần ${issue.level}` : "";
+  const timed = waitsForFix(issue) ? "" : `<small class="sub" style="color:var(--muted)">${escapeHtml(retryText(issue))}</small>`;
+  return `${sw} <strong class="warn-text" title="${why}">⚠️ Lỗi tài khoản</strong>
+    <small class="sub" style="color:var(--muted)" title="${why}">${sinceText}${level}. Mở album mà không phát.</small>${timed}${offNote}
+    <div class="actions">
+      <button class="btn success sm" ${attrs} onclick="retryPlatform(this)" title="Đã đăng nhập lại (hoặc sửa xong) trên iPhone: server mở lại album của nền tảng này cho máy; album thử phát được thì hết lỗi, không phát thì ngừng lại.">✓ Đã sửa tài khoản</button>
+      ${on ? `<button class="btn danger sm" ${attrs} onclick="turnPlatformOff(this)" title="Tắt hẳn nền tảng này cho máy (như công tắc ở cột Nền tảng)">Tắt hẳn</button>` : ""}
+    </div>`;
 }
 
 async function retryPlatform(btn) {
@@ -384,8 +419,8 @@ async function retryPlatform(btn) {
   try {
     const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/platforms/${encodeURIComponent(platform)}/retry`, { method: "POST" });
     const data = await res.json();
-    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không thử lại được"));
-    showToast(`Đã cho ${deviceNameOf(id)} thử lại ${platformLabel(platform)} từ album kế tiếp`, 4000);
+    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không ghi được"));
+    showToast(`Đã ghi ${platformLabel(platform)} của ${deviceNameOf(id)} là đã sửa: máy mở lại album ${platformLabel(platform)} từ album kế tiếp`, 4000);
     await loadDevices();
     loadTelemetry();
   } finally {
