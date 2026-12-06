@@ -20,6 +20,7 @@ const (
 	afterPlaySec      = 2   // after pressing Play on a freshly opened album
 	reopenAfterSec    = 25  // music paused on its own this long mid-album: open the album again
 	reopenCheckSec    = 5   // how often a listen looks at the playback state
+	startCheckSec     = 12  // a Spotify play link still paused this long after it was sent: send it again
 	maxReopens        = 2   // reopens per album before moving to the next one
 	silentRetryMaxSec = 300 // longest wait between albums that would not play
 	afterNextSec      = 2   // gap after a "next" before the next track counts
@@ -692,6 +693,9 @@ type albumRun struct {
 	// opening it starts the music, so no Play is pressed after it.
 	link        string
 	playsOnOpen bool
+	// checkStart: link is a Spotify play link, which Spotify now and then
+	// ignores, so confirmStart looks whether the music started.
+	checkStart bool
 	// When the album was opened: a pause pressed on the dashboard after it
 	// keeps the engine from reopening the album.
 	openedAt time.Time
@@ -728,23 +732,81 @@ func (e *Engine) pressPlay(ctx context.Context, deviceID string, run *albumRun, 
 	return 0, true
 }
 
-// launchLink is the link that opens the album on the phone, and whether
-// opening it starts the music. Spotify albums and playlists get a play link
+// launchLink sets the link that opens the album on the phone (run.link),
+// whether opening it starts the music (run.playsOnOpen) and whether to check
+// that it did (run.checkStart). Spotify albums and playlists get a play link
 // (looked up once per album, see SpotifyLinks); when the lookup fails they
 // open as they are, show the album page and get Play as before.
-func (e *Engine) launchLink(ctx context.Context, deviceID string, run *albumRun) (string, bool) {
+func (e *Engine) launchLink(ctx context.Context, deviceID string, run *albumRun) {
 	item := run.item
 	if item.Platform == models.PlatformSpotify && e.spotify != nil {
 		link, err := e.spotify.Link(ctx, item.AlbumURL)
 		switch {
 		case err == nil && link != "":
-			return link, true
+			run.link, run.playsOnOpen, run.checkStart = link, true, true
+			return
 		case err != nil && ctx.Err() == nil:
 			e.logEvent(deviceID, run.task, item.Platform, "SPOTIFY_LINK_FAILED", "WARN",
 				fmt.Sprintf("Không tìm được bài đầu của album '%s' để Spotify tự phát (%v): mở link gốc và bấm Play.", item.Title, err))
 		}
 	}
-	return models.LaunchURL(item.Platform, item.AlbumURL), models.PlaysOnOpen(item.Platform, item.AlbumURL)
+	run.link = models.LaunchURL(item.Platform, item.AlbumURL)
+	run.playsOnOpen = models.PlaysOnOpen(item.Platform, item.AlbumURL)
+}
+
+// confirmStart sends a Spotify play link again when Spotify ignored it.
+// Spotify now and then opens the album page from the link and plays nothing
+// (1 open in about 9 on a test iPhone, cause unknown); the same link sent
+// again plays. Left to listen, that was about 40 s of silence and a "next"
+// could be sent into it. So a phone that still reports paused startCheckSec
+// after the link was sent (sentAt) gets it once more, right away. Playing or
+// an unknown state (older app, phone offline) counts as started, and a pause
+// pressed on the dashboard since sentAt is left alone. The retry does not
+// count as a reopen; if it fails too, listen reopens as before.
+//
+// startCheckSec leaves room for a cold start: Spotify plays about 8 s after
+// the link, and the app reports it after 2 readings a second apart.
+func (e *Engine) confirmStart(ctx context.Context, deviceID string, run *albumRun, sentAt time.Time) (albumOutcome, bool) {
+	if !run.checkStart {
+		return 0, true
+	}
+	deadline := sentAt.Add(e.secs(startCheckSec))
+	for {
+		dev, ok := e.store.GetDevice(deviceID)
+		if !ok || !dev.Online || !dev.SupportsPlayback || dev.PlaybackState != models.PlaybackPaused ||
+			dev.ManualPauseAt.After(sentAt) {
+			return 0, true
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			break
+		}
+		if !e.sleepFor(ctx, min(left, e.secs(1))) {
+			return albumStopped, false
+		}
+	}
+	if out, ok := e.albumStillWanted(deviceID, run); !ok {
+		return out, false
+	}
+	e.logEvent(deviceID, run.task, run.item.Platform, "SPOTIFY_START_RETRY", "WARN",
+		fmt.Sprintf("Spotify chưa phát %ds sau khi mở album '%s' (Spotify đôi khi bỏ qua link): gửi lại link ngay.",
+			startCheckSec, run.item.Title))
+	e.setState(deviceID, "Spotify chưa phát: gửi lại link")
+	if res := e.dispatch(ctx, deviceID, models.CommandPayload{
+		TaskID:      run.nextTaskID(models.ActionOpenURL),
+		Action:      models.ActionOpenURL,
+		Platform:    run.item.Platform,
+		URL:         run.link,
+		NextPollSec: e.pollSec(),
+	}); res != dispatchOK {
+		return outcomeOf(res), false
+	}
+	// Spotify is open by now: the link plays within about 2 s.
+	if !e.sleep(ctx, afterPlaySec) {
+		return albumStopped, false
+	}
+	run.wantPlayingSince = time.Now()
+	return 0, true
 }
 
 // stoppedFor is how long the music has been paused on its own: 0 while it
@@ -823,7 +885,8 @@ func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item mod
 // app closed from the app switcher, a phone call, an album that played out.
 // Opening the link starts the music app again even when it was closed, and
 // Apple Music (app v4.3+), Amazon app links and Spotify play links play the
-// album from the start.
+// album from the start; a Spotify play link that Spotify ignores is sent
+// again (confirmStart).
 func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pausedFor time.Duration) (albumOutcome, bool) {
 	run.reopens++
 	e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_REOPENED", "WARN",
@@ -839,6 +902,7 @@ func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pau
 	}); res != dispatchOK {
 		return outcomeOf(res), false
 	}
+	sentAt := time.Now()
 	if !e.sleep(ctx, launchSettleSec) {
 		return albumStopped, false
 	}
@@ -846,7 +910,7 @@ func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pau
 		return out, false
 	}
 	run.wantPlayingSince = time.Now()
-	return 0, true
+	return e.confirmStart(ctx, deviceID, run, sentAt)
 }
 
 // listen lets the music play for sec. When the app reports the playback
@@ -893,7 +957,7 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return fmt.Sprintf("%s_%s_%d", albumTask, action, seq)
 	}
 	run := &albumRun{item: item, task: albumTask, nextTaskID: nextTaskID}
-	run.link, run.playsOnOpen = e.launchLink(ctx, deviceID, run)
+	e.launchLink(ctx, deviceID, run)
 	if ctx.Err() != nil {
 		return albumStopped
 	}
@@ -962,6 +1026,9 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		return out
 	}
 	run.wantPlayingSince = time.Now()
+	if out, ok := e.confirmStart(ctx, deviceID, run, run.openedAt); !ok {
+		return out
+	}
 
 	fullListens := 0
 	for t := 1; t <= tracks; t++ {
