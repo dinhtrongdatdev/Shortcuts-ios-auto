@@ -27,10 +27,10 @@ func callID(t *testing.T, fn http.HandlerFunc, id, body string, out any) int {
 
 func TestGroupEndpoints(t *testing.T) {
 	h, st := newCatalogHandler(t)
-	active := st.ActiveGroup()
+	first := st.ListGroups()[0]
 
 	var created groupView
-	if code := callID(t, h.CreateGroup, "", `{"name":"Kệ B"}`, &created); code != 200 || created.Name != "Kệ B" || created.Active {
+	if code := callID(t, h.CreateGroup, "", `{"name":"Kệ B"}`, &created); code != 200 || created.Name != "Kệ B" || !created.Enabled {
 		t.Fatalf("create: %d %+v", code, created)
 	}
 	var errOut map[string]string
@@ -47,25 +47,22 @@ func TestGroupEndpoints(t *testing.T) {
 		t.Fatalf("name changed by a refused update: %q", g.Name)
 	}
 	var updated groupView
-	code := callID(t, h.UpdateGroup, created.ID, `{"shares":{"apple_music":60,"amazon_music":30,"spotify":10},"shortage_mode":"wait"}`, &updated)
-	if code != 200 || updated.Shares[models.PlatformAppleMusic] != 60 || updated.ShortageMode != models.ShortageWait {
+	code := callID(t, h.UpdateGroup, created.ID, `{"shares":{"apple_music":60,"amazon_music":30,"spotify":10}}`, &updated)
+	if code != 200 || updated.Shares[models.PlatformAppleMusic] != 60 {
 		t.Fatalf("set shares: %d %+v", code, updated)
 	}
 	if !hasLog(st, "SHARES_CHANGED") {
 		t.Fatal("SHARES_CHANGED not logged")
 	}
-	if code := callID(t, h.UpdateGroup, created.ID, `{"shortage_mode":"later"}`, &errOut); code != 400 {
-		t.Fatalf("bad mode: %d %v", code, errOut)
-	}
 	if code := callID(t, h.UpdateGroup, "nope", `{"name":"x"}`, nil); code != 404 {
 		t.Fatalf("unknown group: %d", code)
 	}
 
-	// Import into the new group: the same link as in the group playing is
+	// Import into the new group: the same link as in the first group is
 	// added there too.
 	code, out := call(t, h.ImportCatalog, "/api/v1/admin/catalog/import",
 		`{"format":"txt","mode":"append","group_id":"`+created.ID+`","raw":"https://music.apple.com/us/album/k/1\nhttps://open.spotify.com/album/b2"}`)
-	if code != 200 || out["imported"] != float64(2) {
+	if code != 200 || out["imported"] != float64(2) || out["group_total"] != float64(2) {
 		t.Fatalf("import into group: %d %v", code, out)
 	}
 	code, out = call(t, h.ImportCatalog, "/api/v1/admin/catalog/import", `{"format":"txt","group_id":"nope","raw":"https://open.spotify.com/album/z"}`)
@@ -74,32 +71,47 @@ func TestGroupEndpoints(t *testing.T) {
 	}
 	var groups []groupView
 	callID(t, h.ListGroups, "", "", &groups)
-	if len(groups) != 2 || groups[1].AlbumCount != 2 || groups[1].PlatformCounts[models.PlatformSpotify] != 1 || !groups[0].Active {
+	if len(groups) != 2 || groups[1].AlbumCount != 2 || groups[1].PlatformCounts[models.PlatformSpotify] != 1 ||
+		groups[0].PhoneShare != 50 || groups[1].PhoneShare != 50 {
 		t.Fatalf("list: %+v", groups)
 	}
 
-	if code := callID(t, h.DeleteGroup, active.ID, "", &errOut); code != 409 {
-		t.Fatalf("delete the group playing: %d %v", code, errOut)
+	// Switching the new group off: logged, and the first group gets every
+	// phone.
+	if code := callID(t, h.UpdateGroup, created.ID, `{"enabled":false}`, &updated); code != 200 || updated.Enabled || updated.PhoneShare != 0 {
+		t.Fatalf("switch off: %d %+v", code, updated)
 	}
-	var activated groupView
-	if code := callID(t, h.ActivateGroup, created.ID, "", &activated); code != 200 || !activated.Active {
-		t.Fatalf("activate: %d %+v", code, activated)
+	if !hasLog(st, "GROUP_OFF") {
+		t.Fatal("GROUP_OFF not logged")
 	}
-	if !hasLog(st, "GROUP_ACTIVATED") {
-		t.Fatal("GROUP_ACTIVATED not logged")
+	callID(t, h.ListGroups, "", "", &groups)
+	if groups[0].PhoneShare != 100 {
+		t.Fatalf("first group share %v, want 100", groups[0].PhoneShare)
 	}
+
+	// A group switched on can be deleted.
 	var deleted map[string]any
-	if code := callID(t, h.DeleteGroup, active.ID, "", &deleted); code != 200 || deleted["albums_removed"] != float64(2) {
-		t.Fatalf("delete old group: %d %v", code, deleted)
+	if code := callID(t, h.DeleteGroup, first.ID, "", &deleted); code != 200 || deleted["albums_removed"] != float64(2) {
+		t.Fatalf("delete the first group: %d %v", code, deleted)
 	}
 	if n := len(st.GetCatalog()); n != 2 {
-		t.Fatalf("%d albums left, want the 2 of the group playing", n)
+		t.Fatalf("%d albums left, want the 2 of Kệ B", n)
 	}
 
 	var alloc store.Allocation
 	callID(t, h.GetAllocation, "", "", &alloc)
-	if alloc.GroupID != created.ID || !alloc.SharesOn || alloc.Mode != models.ShortageWait {
-		t.Fatalf("allocation: %+v", alloc)
+	if alloc.Mode != models.ShortageShare || len(alloc.Groups) != 0 {
+		t.Fatalf("allocation with no group on: %+v", alloc)
+	}
+
+	// The shortage mode is one setting for every group.
+	code, out = call(t, h.UpdateSettings, "/api/v1/admin/settings", `{"shortage_mode":"later"}`)
+	if code != 400 {
+		t.Fatalf("bad mode: %d %v", code, out)
+	}
+	code, out = call(t, h.UpdateSettings, "/api/v1/admin/settings", `{"shortage_mode":"wait"}`)
+	if code != 200 || out["shortage_mode"] != "wait" || !hasLog(st, "SHORTAGE_MODE_CHANGED") {
+		t.Fatalf("set mode: %d %v", code, out)
 	}
 }
 

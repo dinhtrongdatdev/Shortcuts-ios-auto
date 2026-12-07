@@ -10,41 +10,51 @@ import (
 	"unicode"
 )
 
-// Albums are kept in named groups. One group is the one playing: every
-// phone plays albums of it. A group may split the playing phones across
-// platforms by percent (Shares): with 60% Apple Music and 40% Spotify, six
-// phones out of ten play Apple Music albums at any time and four play
-// Spotify. Phones rotate: at the end of an album a phone may move to
-// another platform, as long as the number of phones on each platform stays
-// on its share (ChoosePlatform). The iPhone knows nothing of this: it gets
-// open_url as before.
+// Albums are kept in named groups, each switched on or off on the
+// dashboard. Every group switched on plays at the same time: the running
+// phones are split across the places they can play, a place (Slot) being
+// the albums of one platform in one group. A group gets phones in
+// proportion to its number of albums; inside it, a group may split its
+// phones across platforms by percent (Shares). Phones rotate: at the end of
+// an album a phone may move to another place, as long as each place keeps
+// about its number of phones (ChooseSlot). The iPhone knows nothing of
+// this: it gets open_url as before.
 
 // AlbumGroup is a named list of albums (MediaItem.GroupID) and how its
 // albums are shared across platforms.
 type AlbumGroup struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
-	// Shares is the percent of the playing phones each platform gets. Empty
-	// or all 0 turns sharing off: phones pick any album of the group, as
-	// before groups existed. Otherwise the values add up to 100.
+	// Enabled groups play; a group switched off plays nothing.
+	Enabled bool `json:"enabled"`
+	// Shares is the percent of the group's phones each platform gets. Empty
+	// or all 0: the group's phones go to its platforms in proportion to its
+	// albums of each. Otherwise the values add up to 100.
 	Shares map[Platform]int `json:"shares,omitempty"`
-	// ShortageMode says what phones do when a platform has fewer phones
-	// able to play it than its share asks for: ShortageShare (default) or
-	// ShortageWait.
+	// ShortageMode is only read from state files of the version where one
+	// group played at a time: the setting is now SystemSettings.ShortageMode.
 	ShortageMode string    `json:"shortage_mode,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// What phones do when a platform cannot get the phones its share asks for
+// What phones do when a place cannot get the phones its share asks for
 // (accounts logged out, apps missing, platform turned off on phones).
 const (
-	// ShortageShare gives the phones left over to the other platforms, in
-	// proportion to their shares, so every phone plays.
+	// ShortageShare gives the phones left over to the other places, in
+	// proportion to their weight, so every phone plays.
 	ShortageShare = "share"
-	// ShortageWait keeps every platform at its share of the phones: the
-	// phones left over wait until a platform can take them again.
+	// ShortageWait keeps every place at its share of the phones: the phones
+	// left over wait until a place can take them again.
 	ShortageWait = "wait"
 )
+
+// ShortageModeOf is m, or ShortageShare when m is not a known mode.
+func ShortageModeOf(m string) string {
+	if m == ShortageWait {
+		return ShortageWait
+	}
+	return ShortageShare
+}
 
 // DefaultGroupName names the group made for albums saved before groups
 // existed.
@@ -53,7 +63,7 @@ const DefaultGroupName = "Nhóm mặc định"
 // MaxGroupNameLen bounds, in characters, a group's name.
 const MaxGroupNameLen = 60
 
-// SharesOn reports whether the group splits phones across platforms.
+// SharesOn reports whether the group sets a percent per platform.
 func (g AlbumGroup) SharesOn() bool {
 	for _, v := range g.Shares {
 		if v > 0 {
@@ -61,14 +71,6 @@ func (g AlbumGroup) SharesOn() bool {
 		}
 	}
 	return false
-}
-
-// Mode is the group's shortage mode, ShortageShare unless set to wait.
-func (g AlbumGroup) Mode() string {
-	if g.ShortageMode == ShortageWait {
-		return ShortageWait
-	}
-	return ShortageShare
 }
 
 // CleanGroupName tidies a group name like CleanDisplayName and requires one.
@@ -165,52 +167,186 @@ func apportion(total int, weights []int) []int {
 	return out
 }
 
-// PlanTargets says how many of n playing phones each platform gets.
-// caps[p] is how many of them can play p (the platform is on and not paused
-// on the phone, and the group has albums of it). The shares are split by
-// largest remainder (10 phones at 60/30/10 → 6/3/1; 3 phones → 2/1/0), then
-// cut to caps. With ShortageShare the phones cut off go to the other
-// platforms with a share, in proportion to it, then to platforms without a
-// share that have albums; with ShortageWait they are left out and wait.
-func PlanTargets(shares map[Platform]int, mode string, n int, caps map[Platform]int) map[Platform]int {
-	weights := make([]int, len(AllPlatforms))
-	for i, p := range AllPlatforms {
-		weights[i] = shares[p]
+// apportionRand is apportion with the seats left after the floors drawn at
+// random instead of by largest remainder: part i gets its extra seat with
+// chance remainder/sum exactly (systematic sampling), so over many draws
+// every part gets its share on average, even parts below one seat. A nil
+// rng is apportion.
+func apportionRand(total int, weights []int, rng *rand.Rand) []int {
+	if rng == nil {
+		return apportion(total, weights)
 	}
-	base := apportion(n, weights)
-	out := make(map[Platform]int, len(AllPlatforms))
-	left := n
-	for i, p := range AllPlatforms {
-		out[p] = min(base[i], max(caps[p], 0))
-		left -= out[p]
+	out := make([]int, len(weights))
+	sum := 0
+	for _, w := range weights {
+		sum += max(w, 0)
 	}
-	if mode == ShortageWait {
+	if total <= 0 || sum == 0 {
 		return out
 	}
-	// Platforms with a share first, in proportion to it; then platforms
-	// without one, evenly.
-	for _, withShare := range []bool{true, false} {
+	rem := make([]int, len(weights))
+	given := 0
+	for i, w := range weights {
+		if w <= 0 {
+			continue
+		}
+		out[i] = total * w / sum
+		rem[i] = total * w % sum
+		given += out[i]
+	}
+	seats := total - given
+	if seats == 0 {
+		return out
+	}
+	// Remainders add up to seats×sum; a point every sum steps from a random
+	// start picks seats parts, each at most once (each remainder < sum).
+	next := rng.Intn(sum)
+	acc := 0
+	for i := range weights {
+		acc += rem[i]
+		for seats > 0 && next < acc {
+			out[i]++
+			seats--
+			next += sum
+		}
+	}
+	return out
+}
+
+// Slot is one place a phone can play: the albums of one platform in one
+// group.
+type Slot struct {
+	Group    string
+	Platform Platform
+}
+
+// SlotWeight is a slot and its share of the phones. Albums is how many
+// albums of Platform the group has: a slot without any gets no phone, its
+// weight stays unused (or is given to other slots, see PlanSlots).
+type SlotWeight struct {
+	Slot
+	Weight int
+	Albums int
+}
+
+// GroupSlots lists the slots of a group switched on, given how many albums
+// of each platform it has. The group's weight is 100 per album, so groups
+// get phones in proportion to their albums. With shares, a platform's slot
+// weighs albums × percent; without, albums of that platform × 100. Slots
+// come in AllPlatforms order; a platform with neither a share nor albums
+// has none.
+func GroupSlots(g AlbumGroup, albums map[Platform]int) []SlotWeight {
+	total := 0
+	for _, n := range albums {
+		total += n
+	}
+	var out []SlotWeight
+	for _, p := range AllPlatforms {
+		w := albums[p] * 100
+		if g.SharesOn() {
+			w = total * g.Shares[p]
+		}
+		if w == 0 && albums[p] == 0 {
+			continue
+		}
+		out = append(out, SlotWeight{Slot: Slot{Group: g.ID, Platform: p}, Weight: w, Albums: albums[p]})
+	}
+	return out
+}
+
+// PlanSlots says how many of n playing phones each slot gets. caps[p] is
+// how many of them can play platform p (on and not paused on the phone).
+//
+//  1. The phones are split by weight, by largest remainder (10 phones at
+//     60/30/10 → 6/3/1; 3 phones → 2/1/0). With an rng the seats left after
+//     the floors are drawn at random by remainder instead (apportionRand):
+//     each phone's choice draws them anew, so slots below one phone (3
+//     phones at 60/30/10, small groups) still get played, on average in
+//     proportion.
+//  2. A slot whose group has no album of its platform gets none.
+//  3. The slots of a platform together get at most caps of it: when over,
+//     they are cut, in proportion to their weight.
+//  4. ShortageWait stops there: the phones cut off wait.
+//  5. ShortageShare gives them to the slots with room, by weight; then to
+//     slots without weight that have albums (0% in their group); then the
+//     rest wait.
+func PlanSlots(slots []SlotWeight, n int, caps map[Platform]int, mode string, rng *rand.Rand) map[Slot]int {
+	weights := make([]int, len(slots))
+	for i, s := range slots {
+		weights[i] = s.Weight
+	}
+	base := apportionRand(n, weights, rng)
+	out := make(map[Slot]int, len(slots))
+	for i, s := range slots {
+		if s.Albums > 0 {
+			out[s.Slot] = base[i]
+		} else {
+			out[s.Slot] = 0
+		}
+	}
+	used := make(map[Platform]int)
+	for _, p := range AllPlatforms {
+		var idx []int
+		sum := 0
+		for i, s := range slots {
+			if s.Platform == p && s.Albums > 0 {
+				idx = append(idx, i)
+				sum += out[s.Slot]
+			}
+		}
+		limit := max(caps[p], 0)
+		if sum > limit {
+			w := make([]int, len(idx))
+			for k, i := range idx {
+				w[k] = weights[i]
+			}
+			cut := apportion(limit, w)
+			sum = 0
+			for k, i := range idx {
+				out[slots[i].Slot] = cut[k]
+				sum += cut[k]
+			}
+		}
+		used[p] = sum
+	}
+	if ShortageModeOf(mode) == ShortageWait {
+		return out
+	}
+	left := n
+	for _, v := range out {
+		left -= v
+	}
+	// Slots with weight first, in proportion to it; then the others, evenly.
+	for _, withWeight := range []bool{true, false} {
 		for left > 0 {
-			w := make([]int, len(AllPlatforms))
+			w := make([]int, len(slots))
 			room := 0
-			for i, p := range AllPlatforms {
-				if (shares[p] > 0) != withShare || out[p] >= caps[p] {
+			counted := map[Platform]bool{}
+			for i, s := range slots {
+				if s.Albums == 0 || (s.Weight > 0) != withWeight || used[s.Platform] >= caps[s.Platform] {
 					continue
 				}
 				w[i] = 1
-				if withShare {
-					w[i] = shares[p]
+				if withWeight {
+					w[i] = s.Weight
 				}
-				room += caps[p] - out[p]
+				if !counted[s.Platform] {
+					counted[s.Platform] = true
+					room += caps[s.Platform] - used[s.Platform]
+				}
 			}
 			if room == 0 {
 				break
 			}
 			give := apportion(min(left, room), w)
 			moved := 0
-			for i, p := range AllPlatforms {
-				add := min(give[i], caps[p]-out[p])
-				out[p] += add
+			for i, s := range slots {
+				add := min(give[i], caps[s.Platform]-used[s.Platform])
+				if add <= 0 {
+					continue
+				}
+				out[s.Slot] += add
+				used[s.Platform] += add
 				moved += add
 			}
 			left -= moved
@@ -222,122 +358,129 @@ func PlanTargets(shares map[Platform]int, mode string, n int, caps map[Platform]
 	return out
 }
 
-// ShareChoice is what ChoosePlatform decides from, for one phone whose
-// album just ended (or that has none yet).
-type ShareChoice struct {
-	// Last is the platform of the album it just played ("" for none); Cand
-	// the platforms it can play in the group.
-	Last Platform
-	Cand []Platform
-	// Targets is what PlanTargets gave for Phones phones, Caps how many of
-	// them can play each platform, and Others how many phones other than
-	// this one are on an album of each platform.
-	Targets map[Platform]int
-	Others  map[Platform]int
-	Caps    map[Platform]int
-	Phones  int
-	// Swaps are the platforms on which some other phone could play Last.
-	Swaps map[Platform]bool
+// SlotChoice is what ChooseSlot decides from, for one phone whose album
+// just ended (or that has none yet).
+type SlotChoice struct {
+	// Last is the slot of the album it just played (the zero Slot for
+	// none); Cand the slots it can play, in a fixed order.
+	Last Slot
+	Cand []Slot
+	// Targets is what PlanSlots gave, and Others how many phones other than
+	// this one are on an album of each slot.
+	Targets map[Slot]int
+	Others  map[Slot]int
+	// Slack is, per platform few phones can play, how many of those phones
+	// are not needed on it. A platform not listed has no limit.
+	Slack map[Platform]int
+	// Swaps are the slots on which some other phone could play Last's
+	// platform.
+	Swaps map[Slot]bool
 	Mode  string
 }
 
-// slack is how many phones able to play p are not needed on it. Platforms
-// every phone can play (or with Caps unknown) have no limit.
-func (c ShareChoice) slack(p Platform) int {
-	if c.Caps == nil || c.Caps[p] >= c.Phones {
-		return math.MaxInt
+func (c SlotChoice) slack(s Slot) int {
+	if v, ok := c.Slack[s.Platform]; ok {
+		return v
 	}
-	return c.Caps[p] - c.Targets[p]
+	return math.MaxInt
 }
 
-// ChoosePlatform picks the platform of a phone's next album. It reports
-// false when the phone should wait (ShortageWait, every platform it can
-// play is full).
+// ChooseSlot picks the slot of a phone's next album. It reports false when
+// the phone should wait (ShortageWait, every slot it can play is full).
 //
-//  1. Balanced (counting this phone on Last, every platform at its target;
+//  1. Balanced (counting this phone on Last, every slot at its target;
 //     never for a phone with no last album, which is counted nowhere):
-//     move to another platform in Swaps, so phones rotate. That leaves the
-//     platform one phone over and Last one short; the next phone there to
-//     finish an album moves to Last (step 2), which only a phone able to
-//     play Last can do. Without one, rotating would leave Last short for a
-//     whole album (a platform few phones can play), so the phone stays.
-//  2. Some platforms are short of phones: fill first the one with the
-//     least slack (few phones can play it), so a phone that can play a
-//     scarce platform does not take a place others could fill. Among those,
-//     prefer a platform other than Last (rotation), by how short it is.
-//  3. None is short: ShortageShare takes the platform least over its
-//     target; ShortageWait waits.
-func ChoosePlatform(c ShareChoice, rng *rand.Rand) (Platform, bool) {
+//     move to another slot in Swaps, so phones rotate across groups and
+//     platforms. That leaves the new slot one phone over and Last one
+//     short; the next phone there to finish an album moves to Last (step
+//     2), which only a phone able to play Last's platform can do. Without
+//     one, rotating would leave Last short for a whole album, so the phone
+//     stays.
+//  2. Some slots are short of phones: fill first those of the platform
+//     with the least slack (few phones can play it), so a phone that can
+//     play a scarce platform does not take a place others could fill.
+//     Among those, prefer a slot other than Last (rotation), by how short
+//     it is.
+//  3. None is short: ShortageShare takes the slot least over its target;
+//     ShortageWait waits.
+func ChooseSlot(c SlotChoice, rng *rand.Rand) (Slot, bool) {
 	if len(c.Cand) == 0 {
-		return "", false
+		return Slot{}, false
 	}
 	last := c.Last
+	hasLast := last != Slot{}
 	// A phone on no album (new, or waiting) is not counted anywhere: every
-	// platform at its target then means there is no room for it, not a
-	// chance to rotate.
-	balanced := last != ""
-	for _, p := range AllPlatforms {
-		if !balanced {
-			break
-		}
-		held := c.Others[p]
-		if p == last {
+	// slot at its target then means there is no room for it, not a chance
+	// to rotate.
+	balanced := hasLast
+	check := func(s Slot) {
+		held := c.Others[s]
+		if s == last {
 			held++
 		}
-		if held != c.Targets[p] {
+		if held != c.Targets[s] {
 			balanced = false
 		}
 	}
 	if balanced {
-		var moves []Platform
-		for _, p := range c.Cand {
-			if p != last && c.Targets[p] > 0 && c.Swaps[p] {
-				moves = append(moves, p)
+		for s := range c.Targets {
+			check(s)
+		}
+		for s := range c.Others {
+			check(s)
+		}
+		check(last)
+	}
+	if balanced {
+		var moves []Slot
+		for _, s := range c.Cand {
+			if s != last && c.Targets[s] > 0 && c.Swaps[s] {
+				moves = append(moves, s)
 			}
 		}
 		if len(moves) > 0 {
-			return weightedPick(rng, moves, func(p Platform) int { return c.Targets[p] }), true
+			return weightedPick(rng, moves, func(s Slot) int { return c.Targets[s] }), true
 		}
 	}
 
-	var short []Platform
+	var short []Slot
 	least := math.MaxInt
-	for _, p := range c.Cand {
-		if c.Others[p] >= c.Targets[p] {
+	for _, s := range c.Cand {
+		if c.Others[s] >= c.Targets[s] {
 			continue
 		}
-		switch sl := c.slack(p); {
+		switch sl := c.slack(s); {
 		case sl < least:
-			short, least = []Platform{p}, sl
+			short, least = []Slot{s}, sl
 		case sl == least:
-			short = append(short, p)
+			short = append(short, s)
 		}
 	}
 	if len(short) > 0 {
-		var moves []Platform
-		for _, p := range short {
-			if p != last {
-				moves = append(moves, p)
+		var moves []Slot
+		for _, s := range short {
+			if s != last {
+				moves = append(moves, s)
 			}
 		}
 		if len(moves) == 0 {
 			return last, true
 		}
-		return weightedPick(rng, moves, func(p Platform) int { return c.Targets[p] - c.Others[p] }), true
+		return weightedPick(rng, moves, func(s Slot) int { return c.Targets[s] - c.Others[s] }), true
 	}
 
-	if c.Mode == ShortageWait {
-		return "", false
+	if ShortageModeOf(c.Mode) == ShortageWait {
+		return Slot{}, false
 	}
-	var fewest []Platform
+	var fewest []Slot
 	best := 0
-	for _, p := range c.Cand {
-		over := c.Others[p] - c.Targets[p]
+	for _, s := range c.Cand {
+		over := c.Others[s] - c.Targets[s]
 		switch {
 		case len(fewest) == 0 || over < best:
-			fewest, best = []Platform{p}, over
+			fewest, best = []Slot{s}, over
 		case over == best:
-			fewest = append(fewest, p)
+			fewest = append(fewest, s)
 		}
 	}
 	return fewest[randIntn(rng, len(fewest))], true
@@ -345,7 +488,7 @@ func ChoosePlatform(c ShareChoice, rng *rand.Rand) (Platform, bool) {
 
 // weightedPick picks one of ps with chance in proportion to weight (all
 // equal when every weight is 0).
-func weightedPick(rng *rand.Rand, ps []Platform, weight func(Platform) int) Platform {
+func weightedPick[T any](rng *rand.Rand, ps []T, weight func(T) int) T {
 	total := 0
 	for _, p := range ps {
 		total += max(weight(p), 0)

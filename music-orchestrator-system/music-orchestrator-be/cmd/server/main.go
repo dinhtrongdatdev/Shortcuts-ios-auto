@@ -120,8 +120,8 @@ func main() {
 	mux.HandleFunc("POST /api/v1/admin/groups", authMgr.RequireAdminAPI(h.CreateGroup))
 	mux.HandleFunc("PUT /api/v1/admin/groups/{id}", authMgr.RequireAdminAPI(h.UpdateGroup))
 	mux.HandleFunc("DELETE /api/v1/admin/groups/{id}", authMgr.RequireAdminAPI(h.DeleteGroup))
-	mux.HandleFunc("POST /api/v1/admin/groups/{id}/activate", authMgr.RequireAdminAPI(h.ActivateGroup))
 	mux.HandleFunc("GET /api/v1/admin/allocation", authMgr.RequireAdminAPI(h.GetAllocation))
+	mux.HandleFunc("GET /api/v1/admin/stats", authMgr.RequireAdminAPI(h.GetStats))
 
 	mux.HandleFunc("GET /api/v1/admin/telemetry", authMgr.RequireAdminAPI(h.ListTelemetry))
 	mux.HandleFunc("GET /api/v1/admin/telemetry/export.csv", authMgr.RequireAdminAPI(h.ExportTelemetryCSV))
