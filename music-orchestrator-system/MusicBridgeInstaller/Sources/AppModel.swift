@@ -1,0 +1,386 @@
+import AppKit
+import Foundation
+
+enum ServerChoice: String, CaseIterable, Identifiable {
+    case production, thisMac, custom
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .production: return "Production"
+        case .thisMac: return "Server thử trên Mac này"
+        case .custom: return "Tự nhập"
+        }
+    }
+}
+
+struct LogLine: Identifiable {
+    let id = UUID()
+    let time: Date
+    let text: String
+}
+
+/// One iPhone in "iPhone đã cài": installed from this Mac, in the
+/// provisioning profile, or plugged in now.
+struct InstalledRow: Identifiable, Hashable {
+    var udid: String
+    var name: String
+    var model: String
+    var ios: String
+    var last: InstallRecord?
+    var installs: Int
+    var inProfile: Bool
+    var connected: Bool
+
+    var id: String { udid }
+}
+
+enum Fmt {
+    private static func formatter(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.dateFormat = format
+        return f
+    }
+
+    private static let timeF = formatter("HH:mm:ss")
+    private static let shortF = formatter("dd/MM HH:mm")
+    private static let dayF = formatter("dd/MM/yyyy")
+
+    static func time(_ d: Date) -> String { timeF.string(from: d) }
+    static func short(_ d: Date) -> String { shortF.string(from: d) }
+    static func day(_ d: Date) -> String { dayF.string(from: d) }
+
+    /// "còn 5 ngày", "hết hạn".
+    static func remaining(_ d: Date) -> String {
+        let days = Int(ceil(d.timeIntervalSinceNow / 86400))
+        return days <= 0 ? "hết hạn" : "còn \(days) ngày"
+    }
+
+    /// UDIDs as Apple's developer page shows them: the old 40-character ones
+    /// in lower case, the newer ones (00008020-…) in upper case.
+    static func udid(_ s: String) -> String { s.count == 40 ? s.lowercased() : s.uppercased() }
+
+    /// The server without the scheme: "music.amz.pw", "192.168.1.20:8090".
+    static func server(_ url: String) -> String {
+        url.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
+    }
+}
+
+@MainActor
+final class AppModel: ObservableObject {
+    nonisolated static let productionURL = "https://music.amz.pw"
+
+    @Published var teams: [Team] = []
+    @Published var teamID: String { didSet { save(); refreshProfile() } }
+    @Published var serverChoice: ServerChoice { didSet { save() } }
+    @Published var customServer: String { didSet { save() } }
+    @Published var macPort: String { didSet { save() } }
+    @Published var macIP = ""
+    @Published var appDir: String { didSet { save(); refreshProfile() } }
+
+    @Published var devices: [PhoneDevice] = []
+    @Published var scanProblems: [String] = []
+    @Published var scanning = false
+    @Published var busy = false
+    /// What is happening on each iPhone (by UDID) during and after an install.
+    @Published var status: [String: String] = [:]
+    @Published var log: [LogLine] = []
+    @Published var history: [InstallRecord] = []
+    /// Names of iPhones by UDID (upper case): seen plugged in, or named by hand.
+    @Published var known: [String: KnownDevice] = [:]
+    @Published var profile: ProfileInfo?
+
+    private lazy var pipeline = Pipeline(log: { [weak self] line in self?.logFromAnyThread(line) })
+    private var started = false
+
+    init() {
+        let d = UserDefaults.standard
+        teamID = d.string(forKey: "teamID") ?? ""
+        serverChoice = ServerChoice(rawValue: d.string(forKey: "serverChoice") ?? "") ?? .production
+        customServer = d.string(forKey: "customServer") ?? ""
+        macPort = d.string(forKey: "macPort") ?? "8090"
+        appDir = d.string(forKey: "appDir") ?? AppModel.defaultAppDir()
+        history = Storage.loadHistory()
+        known = Storage.loadKnown()
+    }
+
+    private func save() {
+        let d = UserDefaults.standard
+        d.set(teamID, forKey: "teamID")
+        d.set(serverChoice.rawValue, forKey: "serverChoice")
+        d.set(customServer, forKey: "customServer")
+        d.set(macPort, forKey: "macPort")
+        d.set(appDir, forKey: "appDir")
+    }
+
+    /// The MusicBridgeApp folder next to this app's source, else the usual one.
+    nonisolated static func defaultAppDir() -> String {
+        if let p = Bundle.main.object(forInfoDictionaryKey: "MBIAppProjectDir") as? String {
+            let path = (p as NSString).standardizingPath
+            if FileManager.default.fileExists(atPath: path + "/project.yml") { return path }
+        }
+        return Shell.home + "/Desktop/Shortcuts-ios-auto/music-orchestrator-system/MusicBridgeApp"
+    }
+
+    // MARK: Settings
+
+    var selectedTeam: Team? { teams.first { $0.id == teamID } }
+
+    var serverURL: String {
+        switch serverChoice {
+        case .production:
+            return Self.productionURL
+        case .thisMac:
+            return "http://\(macIP.isEmpty ? "127.0.0.1" : macIP):\(macPort.trimmingCharacters(in: .whitespaces))"
+        case .custom:
+            var s = customServer.trimmingCharacters(in: .whitespacesAndNewlines)
+            while s.hasSuffix("/") { s.removeLast() }
+            return s
+        }
+    }
+
+    /// Why the chosen server cannot be built in, if it cannot.
+    var serverProblem: String? {
+        guard let u = URL(string: serverURL), let scheme = u.scheme, ["http", "https"].contains(scheme),
+              let host = u.host, !host.isEmpty else {
+            return "Địa chỉ server phải có dạng http://IP:cổng hoặc https://tên-miền."
+        }
+        if serverChoice == .thisMac && macIP.isEmpty {
+            return "Không tìm thấy IP của Mac trong mạng (Wi-Fi hoặc LAN)."
+        }
+        let local = host.hasSuffix(".local") || !host.contains(".") || host.allSatisfy { $0.isNumber || $0 == "." }
+        if scheme == "http" && !local {
+            return "iOS chỉ cho app dùng http với IP trong mạng nội bộ hoặc tên .local; server ngoài phải dùng https."
+        }
+        return nil
+    }
+
+    var isProduction: Bool { serverURL == Self.productionURL }
+
+    /// Whether the Cài buttons work: nothing running, a team and a usable
+    /// server chosen.
+    var canInstall: Bool { !busy && !teamID.isEmpty && serverProblem == nil }
+
+    func chooseAppDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: appDir)
+        panel.message = "Chọn thư mục MusicBridgeApp (có project.yml)"
+        if panel.runModal() == .OK, let url = panel.url { appDir = url.path }
+    }
+
+    // MARK: Refresh
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        reloadTeams()
+        macIP = await Self.findMacIP()
+        await scan()
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self else { return }
+                if !self.busy && !self.scanning { await self.scan() }
+            }
+        }
+    }
+
+    /// Opens Xcode on its Accounts settings, where Apple IDs are added; the
+    /// teams show here when this app comes back to the front.
+    func openXcodeAccounts() {
+        UserDefaults(suiteName: "com.apple.dt.Xcode")?.set("IDEKit.IDESettingsPane.Accounts", forKey: "IDELastViewedSettingsPane")
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/Applications/Xcode.app"),
+                                           configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        append("Thêm tài khoản: trong Xcode bấm Xcode › Settings… (⌘,) › Accounts › + › Apple ID, đăng nhập, rồi quay lại đây (danh sách tự tải lại).")
+    }
+
+    func reloadTeams() {
+        teams = Signing.xcodeTeams()
+        if selectedTeam == nil { teamID = teams.first?.id ?? "" }
+        refreshProfile()
+    }
+
+    /// The newest profile of the team for MusicBridgeApp: the one in the last
+    /// build, or one Xcode keeps.
+    func refreshProfile() {
+        guard !teamID.isEmpty else {
+            profile = nil
+            return
+        }
+        let built = Signing.readProfile(at: Pipeline.productPath(appDir) + "/embedded.mobileprovision")
+        let kept = Signing.latestProfile(teamID: teamID)
+        profile = [built, kept].compactMap { $0 }.filter { $0.teamID == teamID }.max { $0.created < $1.created }
+    }
+
+    static func findMacIP() async -> String {
+        for iface in ["en0", "en1", "en2"] {
+            let r = await Shell.run(Tools.ipconfig, ["getifaddr", iface], timeout: 5)
+            let ip = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+            if r.ok && !ip.isEmpty { return ip }
+        }
+        return ""
+    }
+
+    func scan() async {
+        scanning = true
+        let (found, problems) = await DeviceScanner.scan()
+        devices = found
+        scanProblems = problems
+        scanning = false
+        remember(found)
+    }
+
+    /// Keeps the name, model and iOS of each iPhone seen, for the rows of
+    /// "iPhone đã cài" when it is unplugged.
+    private func remember(_ found: [PhoneDevice]) {
+        var changed = false
+        for d in found {
+            let k = d.udid.uppercased()
+            var entry = known[k] ?? KnownDevice(name: d.name, model: d.model, iosVersion: d.iosVersion)
+            if !entry.custom { entry.name = d.name }
+            entry.model = d.model
+            entry.iosVersion = d.iosVersion
+            if known[k] != entry {
+                known[k] = entry
+                changed = true
+            }
+        }
+        if changed { Storage.saveKnown(known) }
+    }
+
+    /// Names an iPhone by hand ("" goes back to the iPhone's own name).
+    func rename(_ udid: String, to name: String) {
+        let k = udid.uppercased()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var entry = known[k] ?? KnownDevice(name: "", model: "", iosVersion: "")
+        entry.custom = !trimmed.isEmpty
+        entry.name = trimmed.isEmpty ? (devices.first { $0.udid.uppercased() == k }?.name ?? lastInstall(k)?.name ?? "") : trimmed
+        known[k] = entry
+        Storage.saveKnown(known)
+    }
+
+    // MARK: Log
+
+    func append(_ text: String) {
+        log.append(LogLine(time: Date(), text: text))
+        if log.count > 3000 { log.removeFirst(log.count - 3000) }
+    }
+
+    nonisolated func logFromAnyThread(_ text: String) {
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.append(text) } }
+    }
+
+    func openLogs() { NSWorkspace.shared.open(Storage.logsDir) }
+
+    // MARK: Install
+
+    func cancel() {
+        guard busy else { return }
+        append("⏹ Đang dừng…")
+        pipeline.cancel()
+    }
+
+    func install(_ targets: [PhoneDevice]) {
+        guard !busy, !targets.isEmpty else { return }
+        if let problem = serverProblem {
+            append("❌ " + problem)
+            return
+        }
+        busy = true
+        pipeline.reset()
+        for d in targets { status[d.udid] = "Chờ build…" }
+        Task {
+            await runInstall(targets)
+            busy = false
+            refreshProfile()
+            await scan()
+        }
+    }
+
+    private func runInstall(_ targets: [PhoneDevice]) async {
+        let cfg = BuildConfig(appDir: appDir, teamID: teamID, serverURL: serverURL)
+        append("━━ Cài MusicBridgeApp lên \(targets.map(\.name).joined(separator: ", ")) · server \(Fmt.server(cfg.serverURL))")
+        var app: BuiltApp
+        do {
+            for d in targets { status[d.udid] = "Đang build…" }
+            app = try await pipeline.build(cfg)
+        } catch {
+            for d in targets { status[d.udid] = "❌ " + Self.firstLine(error) }
+            append("❌ " + error.localizedDescription)
+            return
+        }
+        let commit = await pipeline.gitCommit(appDir)
+        app.gitCommit = commit
+        for (i, d) in targets.enumerated() {
+            do {
+                if !(app.profile?.has(d.udid) ?? false) {
+                    status[d.udid] = "Đang đăng ký máy vào tài khoản…"
+                    append("   \(d.name) chưa có trong provisioning profile: build riêng cho máy này để Xcode đăng ký nó.")
+                    app = try await pipeline.build(cfg, registering: d.udid)
+                    app.gitCommit = commit
+                    guard app.profile?.has(d.udid) ?? false else {
+                        throw PipelineError("Xcode chưa thêm \(d.name) vào profile: mở khoá iPhone, bật Developer Mode, rồi thử lại.")
+                    }
+                }
+                status[d.udid] = "Đang cài (\(d.installTool))…"
+                try await pipeline.install(app, on: d)
+                record(d, app)
+                status[d.udid] = "✅ Đã cài \(app.appVersion) lúc \(Fmt.time(Date()))"
+                append("✅ Đã cài MusicBridgeApp \(app.appVersion) lên \(d.name) (server \(Fmt.server(app.serverURL))).")
+            } catch {
+                status[d.udid] = "❌ " + Self.firstLine(error)
+                append("❌ " + error.localizedDescription)
+                if pipeline.isCancelled {
+                    for rest in targets[(i + 1)...] { status[rest.udid] = "Đã dừng" }
+                    return
+                }
+            }
+        }
+    }
+
+    private static func firstLine(_ error: Error) -> String {
+        String(error.localizedDescription.split(separator: "\n").first ?? "lỗi")
+    }
+
+    private func record(_ d: PhoneDevice, _ app: BuiltApp) {
+        history.append(InstallRecord(
+            udid: d.udid.uppercased(), name: d.name, model: d.model, iosVersion: d.iosVersion,
+            appVersion: app.appVersion, serverURL: app.serverURL, gitCommit: app.gitCommit, teamID: teamID,
+            profileExpires: app.profile?.expires, method: d.installTool, installedAt: Date()))
+        Storage.saveHistory(history)
+    }
+
+    /// The last install on each iPhone, from this Mac's history.
+    func lastInstall(_ udid: String) -> InstallRecord? {
+        history.filter { $0.udid == udid.uppercased() }.max { $0.installedAt < $1.installedAt }
+    }
+
+    var installedRows: [InstalledRow] {
+        var latest: [String: InstallRecord] = [:]
+        var counts: [String: Int] = [:]
+        for r in history {
+            counts[r.udid, default: 0] += 1
+            if let known = latest[r.udid], known.installedAt > r.installedAt { continue }
+            latest[r.udid] = r
+        }
+        var connected: [String: PhoneDevice] = [:]
+        for d in devices { connected[d.udid.uppercased()] = d }
+        var keys = Set(latest.keys).union(connected.keys)
+        if let p = profile { keys.formUnion(p.devices) }
+        return keys.map { k in
+            let c = connected[k], l = latest[k], n = known[k]
+            let name = (n?.custom == true ? n?.name : nil) ?? c?.name ?? n?.name ?? l?.name
+            return InstalledRow(udid: k, name: (name ?? "").isEmpty ? "—" : name!,
+                                model: c?.model ?? n?.model ?? l?.model ?? "",
+                                ios: c?.iosVersion ?? n?.iosVersion ?? l?.iosVersion ?? "", last: l,
+                                installs: counts[k] ?? 0, inProfile: profile?.has(k) ?? false, connected: c != nil)
+        }.sorted { a, b in
+            if (a.last != nil) != (b.last != nil) { return a.last != nil }
+            if let x = a.last?.installedAt, let y = b.last?.installedAt, x != y { return x > y }
+            return a.name < b.name
+        }
+    }
+}

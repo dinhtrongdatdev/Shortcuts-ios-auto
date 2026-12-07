@@ -1,0 +1,231 @@
+import Foundation
+
+struct PipelineError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/// What to build: the MusicBridgeApp folder, the team that signs it and the
+/// server the app talks to (MB_SERVER_URL).
+struct BuildConfig {
+    var appDir: String
+    var teamID: String
+    var serverURL: String
+}
+
+/// A built MusicBridgeApp.app, ready to install.
+struct BuiltApp {
+    var path: String
+    var bundleID: String
+    var serverURL: String
+    var appVersion: String
+    var gitCommit: String
+    var profile: ProfileInfo?
+}
+
+/// Builds MusicBridgeApp and installs it, as done by hand before:
+/// xcodegen, xcodebuild with the team on the command line (the repo is
+/// public: no team ID in project.yml), then devicectl (iOS 17+) or
+/// pymobiledevice3 (iOS 16).
+final class Pipeline: @unchecked Sendable {
+    private let log: (String) -> Void
+    private let lock = NSLock()
+    private var running: Process?
+    private var cancelled = false
+
+    init(log: @escaping (String) -> Void) { self.log = log }
+
+    /// Stops the command running now.
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let p = running
+        lock.unlock()
+        p?.terminate()
+    }
+
+    func reset() {
+        lock.lock()
+        cancelled = false
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    private func track(_ p: Process?) {
+        lock.lock()
+        running = p
+        lock.unlock()
+    }
+
+    private func run(_ exe: String, _ args: [String], cwd: String? = nil, timeout: TimeInterval? = nil,
+                     onLine: ((String) -> Void)? = nil) async throws -> ShellResult {
+        if isCancelled { throw PipelineError("Đã dừng.") }
+        let r = await Shell.run(exe, args, cwd: cwd, timeout: timeout, started: { [weak self] in self?.track($0) },
+                                onLine: onLine)
+        track(nil)
+        if isCancelled { throw PipelineError("Đã dừng.") }
+        return r
+    }
+
+    static func productPath(_ appDir: String) -> String {
+        appDir + "/build/Build/Products/Debug-iphoneos/MusicBridgeApp.app"
+    }
+
+    /// Builds the app. With udid, builds for that iPhone so Xcode registers
+    /// it to the team and adds it to the profile
+    /// (-allowProvisioningDeviceRegistration).
+    func build(_ cfg: BuildConfig, registering udid: String? = nil) async throws -> BuiltApp {
+        guard FileManager.default.fileExists(atPath: cfg.appDir + "/project.yml") else {
+            throw PipelineError("Không thấy \(cfg.appDir)/project.yml: chọn lại thư mục MusicBridgeApp.")
+        }
+        guard !cfg.teamID.isEmpty else {
+            throw PipelineError("Chưa chọn tài khoản: đăng nhập Apple ID trong Xcode › Settings › Accounts rồi chọn team.")
+        }
+        guard let xcodegen = Tools.xcodegen else {
+            throw PipelineError("Không thấy xcodegen (~/.local/bin/xcodegen hoặc Homebrew).")
+        }
+        log("▶︎ Tạo project (xcodegen)")
+        let gen = try await run(xcodegen, ["generate", "--quiet"], cwd: cfg.appDir, timeout: 120)
+        guard gen.ok else { throw PipelineError("xcodegen lỗi:\n" + gen.tail()) }
+
+        var args = ["xcodebuild", "-project", "MusicBridgeApp.xcodeproj", "-scheme", "MusicBridgeApp",
+                    "-configuration", "Debug", "-derivedDataPath", "build", "-allowProvisioningUpdates"]
+        if let udid {
+            args += ["-destination", "id=\(udid)", "-allowProvisioningDeviceRegistration"]
+            log("▶︎ Build cho máy \(udid) để đăng ký máy vào tài khoản")
+        } else {
+            args += ["-destination", "generic/platform=iOS"]
+            log("▶︎ Build MusicBridgeApp (server \(cfg.serverURL))")
+        }
+        args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "MB_SERVER_URL=\(cfg.serverURL)", "build"]
+
+        let lines = LineBuffer()
+        let started = Date()
+        let r = try await run(Tools.xcrun, args, cwd: cfg.appDir, timeout: 1200) { [log] line in
+            lines.append(line)
+            if Pipeline.showBuildLine(line) { log("   " + line.trimmingCharacters(in: .whitespaces)) }
+        }
+        let logPath = Storage.saveLog(lines.text, prefix: "build")
+        guard r.ok else {
+            var msg = "Build lỗi" + (r.timedOut ? " (quá 20 phút)" : "") + ". Log đầy đủ: \(logPath)"
+            let errors = lines.all.filter { $0.contains("error:") }.suffix(6)
+            if !errors.isEmpty { msg += "\n" + errors.joined(separator: "\n") }
+            if lines.all.contains(where: { $0.contains("No Accounts") || $0.contains("No account for team") }) {
+                msg += "\nXcode chưa đăng nhập tài khoản của team này: Xcode › Settings › Accounts."
+            }
+            if udid != nil, lines.all.contains(where: { $0.contains("Unable to find a destination") }) {
+                msg += "\nXcode chưa dùng được iPhone này: mở khoá máy, bấm Tin cậy, bật Developer Mode (Cài đặt › Quyền riêng tư & Bảo mật), rồi thử lại."
+            }
+            throw PipelineError(msg)
+        }
+        log("   Build xong sau \(Int(Date().timeIntervalSince(started))) giây.")
+        return try describe(cfg)
+    }
+
+    /// Reads the built app: bundle ID, server, version, profile.
+    func describe(_ cfg: BuildConfig) throws -> BuiltApp {
+        let path = Pipeline.productPath(cfg.appDir)
+        guard let data = FileManager.default.contents(atPath: path + "/Info.plist"),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
+            throw PipelineError("Không đọc được \(path)/Info.plist.")
+        }
+        let server = info["MBServerURL"] as? String ?? ""
+        guard server == cfg.serverURL else {
+            throw PipelineError("Bản build trỏ tới \"\(server)\", không phải \(cfg.serverURL): kiểm tra MB_SERVER_URL trong project.yml và Info.plist của MusicBridgeApp.")
+        }
+        return BuiltApp(path: path,
+                        bundleID: info["CFBundleIdentifier"] as? String ?? Signing.appBundleID,
+                        serverURL: server,
+                        appVersion: Pipeline.appVersion(cfg.appDir),
+                        gitCommit: "",
+                        profile: Signing.readProfile(at: path + "/embedded.mobileprovision"))
+    }
+
+    /// The git commit of the app's source, "-sửa" when it has local edits.
+    func gitCommit(_ appDir: String) async -> String {
+        let head = await Shell.run(Tools.git, ["-C", appDir, "rev-parse", "--short", "HEAD"], timeout: 15)
+        guard head.ok else { return "" }
+        let dirty = await Shell.run(Tools.git, ["-C", appDir, "status", "--porcelain", "--", "."], timeout: 15)
+        let commit = head.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return commit + (dirty.out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : "-sửa")
+    }
+
+    /// WebSocketManager.appVersion ("4.6"), the version the dashboard shows.
+    static func appVersion(_ appDir: String) -> String {
+        guard let src = try? String(contentsOfFile: appDir + "/Core/WebSocketManager.swift", encoding: .utf8),
+              let m = src.firstMatch(of: #/static let appVersion\s*=\s*"([^"]+)"/#) else { return "?" }
+        return String(m.1)
+    }
+
+    /// Lines of xcodebuild worth showing: errors, signing, the result.
+    static func showBuildLine(_ line: String) -> Bool {
+        line.contains("error:") || line.hasPrefix("** ") ||
+            (line.contains("warning:") && (line.contains("rovision") || line.contains("ign"))) ||
+            line.contains("Signing Identity:") || line.contains("Provisioning Profile:")
+    }
+
+    /// Installs the built app on d, then opens it where devicectl can.
+    func install(_ app: BuiltApp, on d: PhoneDevice) async throws {
+        if d.usesDevicectl {
+            log("▶︎ Cài lên \(d.name) (iOS \(d.iosVersion)) bằng devicectl")
+            let r = try await run(Tools.xcrun, ["devicectl", "device", "install", "app", "--device", d.udid, app.path],
+                                  timeout: 600) { [log] line in
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if !t.isEmpty { log("   " + t) }
+            }
+            guard r.ok else {
+                throw PipelineError("Cài lỗi trên \(d.name)" + (r.timedOut ? " (quá 10 phút)" : "") + ":\n" + r.tail())
+            }
+            log("▶︎ Mở MusicBridgeApp trên \(d.name)")
+            let open = try await run(Tools.xcrun, ["devicectl", "device", "process", "launch", "--device", d.udid,
+                                                   app.bundleID], timeout: 60)
+            if !open.ok { log("   Không mở được app (iPhone đang khoá?): mở MusicBridgeApp bằng tay.") }
+            return
+        }
+        guard let pmd3 = Tools.pymobiledevice3 else {
+            throw PipelineError("iOS \(d.iosVersion) cần pymobiledevice3 (~/pmd3/bin/pymobiledevice3) để cài, mà Mac này chưa có.")
+        }
+        log("▶︎ Cài lên \(d.name) (iOS \(d.iosVersion)) bằng pymobiledevice3")
+        // The old app keeps itself alive with silent audio, and iOS will not
+        // replace it while it runs (see MusicBridgeApp's README).
+        let hint = DispatchWorkItem { [log] in
+            log("   Lâu quá? Vuốt tắt MusicBridgeApp trên iPhone (app cũ đang chạy nên iOS chưa thay được); cài sẽ xong sau vài giây.")
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 25, execute: hint)
+        defer { hint.cancel() }
+        let r = try await run(pmd3, ["apps", "install", "--udid", d.udid, app.path], timeout: 600) { [log] line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if !t.isEmpty && !Shell.isNoise(t) { log("   " + t) }
+        }
+        guard r.ok else {
+            throw PipelineError("Cài lỗi trên \(d.name)" + (r.timedOut ? " (quá 10 phút)" : "") + ":\n" + r.tail())
+        }
+        log("   Mở MusicBridgeApp trên iPhone bằng tay (iOS \(d.iosVersion) không mở từ Mac được).")
+    }
+}
+
+/// Lines collected from several threads.
+final class LineBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock()
+        lines.append(line)
+        lock.unlock()
+    }
+
+    var all: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines
+    }
+
+    var text: String { all.joined(separator: "\n") }
+}

@@ -29,6 +29,34 @@ App Swift chỉ nhận lệnh, giữ chạy nền và mở cổng `127.0.0.1:808
 
 Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1, chạy khi khoá và Apple Music, Automation tự phục hồi) theo [`shortcuts/SHORTCUT_SETUP_GUIDE.md`](shortcuts/SHORTCUT_SETUP_GUIDE.md).
 
+### Cài app lên iPhone bằng MusicBridge Installer (Mac)
+
+`MusicBridgeInstaller/` là một app Mac: cắm iPhone, bấm **Cài**, app tự build MusicBridgeApp và cài lên máy. Không cần gõ lệnh như trước.
+
+**Cần có trên Mac:**
+- Xcode đã đăng nhập Apple ID (Xcode › Settings › Accounts).
+- `xcodegen` (`~/.local/bin/xcodegen` hoặc Homebrew).
+- `pymobiledevice3` (`~/pmd3/bin/pymobiledevice3`), chỉ cần cho iPhone chạy iOS 16 trở xuống.
+
+**Build app Mac một lần** (sau mỗi lần sửa mã của nó):
+```bash
+cd music-orchestrator-system/MusicBridgeInstaller && ~/.local/bin/xcodegen generate && xcodebuild -project MusicBridgeInstaller.xcodeproj -scheme MusicBridgeInstaller -configuration Release -derivedDataPath build build
+```
+App nằm ở `MusicBridgeInstaller/build/Build/Products/Release/MusicBridgeInstaller.app`. Chép vào Applications để mở từ Launchpad hay Spotlight: `ditto MusicBridgeInstaller/build/Build/Products/Release/MusicBridgeInstaller.app "/Applications/MusicBridge Installer.app"`. App ký ad hoc, chỉ chạy trên Mac này, không cần team. Icon là icon của app iPhone, ở dạng Icon Composer (`Resources/AppIcon.icon`): app build bằng SDK macOS 26 trở lên mà chỉ có icon PNG kiểu cũ thì macOS đặt icon vào một khung xám.
+
+**Dùng:**
+- **Tài khoản:** chọn team trong các Apple ID đã đăng nhập Xcode. Mỗi Apple ID có thể có nhiều team (Personal Team và các team trả phí), app hiện hết. Muốn thêm Apple ID: bấm **Thêm tài khoản…**, Xcode mở ra, bấm Xcode › Settings… (⌘,) › Accounts › **+** › Apple ID và đăng nhập; quay lại app thì danh sách tự cập nhật. Team ID không ghi vào repo; app truyền `DEVELOPMENT_TEAM` khi build. Tài khoản miễn phí (Personal Team) thì profile chỉ có hạn 7 ngày: app trên iPhone ngừng mở khi hết hạn, bấm Cài lại để gia hạn.
+- **Server:** *Production* (`https://music.amz.pw`), *Server thử trên Mac này* (`http://<IP của Mac>:<cổng>`, mặc định 8090), hoặc *Tự nhập*. Chọn khác Production thì app hiện cảnh báo màu cam. iOS chỉ cho dùng `http` với IP mạng nội bộ hoặc tên `.local`.
+- **iPhone đang cắm:** cắm cáp, mở khoá, bấm Tin cậy. Mỗi máy có nút **Cài**; cắm nhiều máy thì có thêm **Cài tất cả**. Khi cài, app:
+  1. chạy `xcodegen generate`, rồi `xcodebuild … -allowProvisioningUpdates DEVELOPMENT_TEAM=<team> MB_SERVER_URL=<server>` (Debug, thư mục `MusicBridgeApp/build` như build tay);
+  2. nếu máy chưa có trong provisioning profile, build riêng cho máy đó với `-allowProvisioningDeviceRegistration` để Xcode đăng ký nó vào tài khoản (máy cần bật Developer Mode);
+  3. cài bằng `xcrun devicectl` (iOS 17 trở lên, rồi tự mở app), hoặc `pymobiledevice3 apps install` (iOS 16, mở app bằng tay). Nếu bước cài treo quá 25 giây, app nhắc vuốt tắt MusicBridgeApp cũ trên iPhone.
+- **Nhật ký:** các bước, lỗi và dòng ký của xcodebuild. Log build đầy đủ ở `~/Library/Application Support/MusicBridgeInstaller/logs/`.
+- **iPhone đã cài:** mỗi máy một dòng, gồm tên, mã (UDID, viết như trang developer của Apple), đời máy, iOS, bản app và commit, server, lúc cài, ngày app hết hạn, và có trong profile không. Danh sách gộp lịch sử cài từ Mac này với các máy có trong provisioning profile. Không đọc trang developer của Apple, nên máy chỉ có UDID trong profile sẽ hiện "—": tên được nhớ khi máy được cắm vào, hoặc chuột phải › **Đặt tên…**. Dữ liệu lưu ở `~/Library/Application Support/MusicBridgeInstaller/` (`history.json`, `known-devices.json`).
+- **Kiểm tra từ Terminal:** `MusicBridgeInstaller.app/Contents/MacOS/MusicBridgeInstaller --check` in ra team, iPhone đang cắm, profile và lịch sử; `--build [--server URL]` chỉ build MusicBridgeApp, không cài.
+
+Build tay vẫn chạy như cũ. Server mặc định là `MB_SERVER_URL` trong `MusicBridgeApp/project.yml` (`https://music.amz.pw`). Bản thử trỏ vào Mac thì thêm `MB_SERVER_URL=http://<IP của Mac>:8090` vào lệnh `xcodebuild`, không cần sửa `StatusView.swift` nữa.
+
 ## 4. Định dạng danh sách album
 
 **Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ.
