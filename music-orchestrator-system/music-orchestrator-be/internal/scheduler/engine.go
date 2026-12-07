@@ -96,7 +96,14 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 	e.workers[deviceID] = w
 	e.mu.Unlock()
 
+	// With shares, the album the phone was on before says nothing about the
+	// platform the new worker picks (RandomizeStartAlbum): it must not count
+	// for that platform while other phones choose theirs.
+	sharesOn := e.store.ActiveGroup().SharesOn()
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+		if sharesOn {
+			d.CurrentAlbumIdx = -1
+		}
 		d.WorkerRunning = true
 		d.CurrentState = "Starting"
 		d.ConsecutiveFails = 0
@@ -297,7 +304,7 @@ func (e *Engine) AutoStartOnConnect(deviceID string) {
 		e.logEvent(deviceID, "", "", "RESUMED_ON_CONNECT", "OK", "Máy đang bật: iPhone kết nối nên tự phát nhạc lại.")
 		return
 	}
-	if !e.store.GetSettings().AutoStartDevices || len(e.store.GetCatalog()) == 0 {
+	if !e.store.GetSettings().AutoStartDevices || len(e.store.ActiveCatalog()) == 0 {
 		return
 	}
 	if err := e.StartDeviceWorker(deviceID); err != nil {
@@ -568,13 +575,18 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	// so once each time it starts.
 	noAllowedAlbum := false
 	allPaused := false
+	// Whether the phone waits for a share of the group playing (kept
+	// exactly, ShortageWait); logged once each time it starts.
+	shareWait := false
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 
 		catalog := e.store.GetCatalog()
-		if len(catalog) == 0 {
+		// The albums of the group playing: the phone plays only those.
+		active := e.store.ActiveCatalog()
+		if len(active) == 0 {
 			e.setState(deviceID, "Chờ danh sách album")
 			if !e.sleep(ctx, 10) {
 				return
@@ -594,24 +606,34 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 
 		albumIdx := dev.CurrentAlbumIdx
-		if albumIdx < 0 {
-			albumIdx = 0
-		}
-		albumIdx %= len(catalog)
-		item := catalog[albumIdx]
-		if !dev.PlatformUsable(item.Platform, time.Now()) {
-			// Its platform is turned off for this phone, or paused for
-			// errors: move to an album it may play, or wait for the list,
-			// the platforms or the end of a pause.
-			if e.store.MoveToAllowedAlbum(deviceID, rng) {
+		if albumIdx < 0 || albumIdx >= len(catalog) || !e.store.InActiveGroup(catalog[albumIdx]) ||
+			!dev.PlatformUsable(catalog[albumIdx].Platform, time.Now()) {
+			// Not placed yet, on an album of a group no longer playing, or
+			// its platform is turned off for this phone or paused for
+			// errors: move to an album it may play, or wait for a share,
+			// the list, the platforms or the end of a pause.
+			switch e.store.PlaceDevice(deviceID, rng) {
+			case store.Placed:
+				continue
+			case store.WaitForShare:
+				if !shareWait {
+					shareWait = true
+					e.logEvent(deviceID, "", "", "SHARE_WAIT", "OK",
+						fmt.Sprintf("Nhóm '%s' giữ đúng %% theo nền tảng: các nền tảng máy này phát được (%s) đã đủ máy. Máy chờ tới khi có chỗ (có máy tắt, nền tảng khác sửa xong tài khoản, hoặc đổi %%).",
+							e.store.ActiveGroup().Name, strings.Join(usableLabels(dev, active, time.Now()), ", ")))
+				}
+				e.setState(deviceID, "Chờ suất phát (nhóm giữ đúng % theo nền tảng)")
+				if !e.sleep(ctx, 10) {
+					return
+				}
 				continue
 			}
-			if paused, until := pausedWithAlbums(dev, catalog, time.Now()); len(paused) > 0 {
+			if paused, until := pausedWithAlbums(dev, active, time.Now()); len(paused) > 0 {
 				wait := e.ruleSecs(time.Until(until))
 				// A pause saved before pauses stopped ending on a timer.
 				waitText, state := "tự thử lại sau "+durationText(wait)+", hoặc bấm Đã sửa tài khoản trên dashboard", "tự thử lại sau "+durationText(wait)
 				if !until.Before(models.NoRetry) {
-					waitText, state = fixWaitText(dev, catalog, time.Now())
+					waitText, state = fixWaitText(dev, active, time.Now())
 					wait = 10
 				}
 				if !allPaused {
@@ -639,6 +661,8 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 		noAllowedAlbum = false
 		allPaused = false
+		shareWait = false
+		item := catalog[albumIdx]
 		rule := item.Rule
 		rule.Normalize(item.Platform)
 
@@ -708,7 +732,7 @@ func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	p := item.Platform
 	label := models.PlatformLabel(p)
 	album := item.ID
-	only := albumsOf(e.store.GetCatalog(), p) <= 1
+	only := albumsOf(e.store.ActiveCatalog(), p) <= 1
 	if only {
 		album = "" // counted even when it failed last time
 	} else if models.RepeatSilentAlbum(dev.PlatformIssues, p, item.ID) {
@@ -775,6 +799,20 @@ func (e *Engine) neverPlayed(deviceID string, run *albumRun) bool {
 		return false
 	}
 	return time.Since(run.openedAt) >= e.secs(reopenAfterSec)
+}
+
+// usableLabels lists the platforms of the albums in catalog that the phone
+// may play at now (labels, in list order).
+func usableLabels(dev *models.Device, catalog []models.MediaItem, now time.Time) []string {
+	var labels []string
+	seen := map[models.Platform]bool{}
+	for _, item := range catalog {
+		if p := item.Platform; !seen[p] && dev.PlatformUsable(p, now) {
+			seen[p] = true
+			labels = append(labels, models.PlatformLabel(p))
+		}
+	}
+	return labels
 }
 
 // albumsOf counts the albums of p in the list.

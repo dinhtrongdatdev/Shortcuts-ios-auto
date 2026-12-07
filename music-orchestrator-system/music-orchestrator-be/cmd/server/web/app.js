@@ -39,7 +39,7 @@ async function apiFetch(url, options = {}) {
 
 async function refreshAll() {
   try {
-    await Promise.all([loadSettings(), loadDevices(), loadCatalog(), loadTelemetry()]);
+    await Promise.all([loadSettings(), loadDevices(), loadGroups().then(loadCatalog), loadTelemetry(), loadAllocation()]);
   } catch (e) {
     console.error(e);
   }
@@ -452,12 +452,13 @@ async function turnPlatformOff(btn) {
   }
 }
 
-// Warns when the album list has nothing this phone may play.
+// Warns when the group playing has nothing this phone may play.
 function platformNoteHtml(d) {
   const off = d.disabled_platforms || [];
-  if (off.length === 0 || cachedCatalog.length === 0) return "";
-  if (cachedCatalog.some(it => !off.includes(it.platform))) return "";
-  return `<span class="sub warn-text">Danh mục không có album nào của nền tảng đang bật: máy này sẽ chờ.</span>`;
+  const playing = activeCatalog();
+  if (off.length === 0 || playing.length === 0) return "";
+  if (playing.some(it => !off.includes(it.platform))) return "";
+  return `<span class="sub warn-text">Nhóm đang phát không có album nào của nền tảng đang bật: máy này sẽ chờ.</span>`;
 }
 
 async function setDevicePlatform(input) {
@@ -498,16 +499,39 @@ async function setDevicePlatform(input) {
   }
 }
 
+// Every album of every group (each has group_id).
 let cachedCatalog = [];
+
+// The albums of the group playing.
+function activeCatalog() {
+  const g = activeGroup();
+  return g ? cachedCatalog.filter(it => it.group_id === g.id) : cachedCatalog;
+}
+
+// The albums of the group shown on the catalog tab.
+function selectedCatalog() {
+  return selectedGroupId ? cachedCatalog.filter(it => it.group_id === selectedGroupId) : cachedCatalog;
+}
 
 async function loadCatalog() {
   const res = await apiFetch("/api/v1/admin/catalog");
   if (!res.ok) return;
-  const items = await res.json();
-  cachedCatalog = items;
-  document.getElementById("statCatalogCount").innerText = items.length;
+  cachedCatalog = await res.json();
+  renderCatalog();
+}
+
+function renderCatalog() {
+  const items = selectedCatalog();
+  document.getElementById("statCatalogCount").innerText = activeCatalog().length;
+  const g = selectedGroup();
+  document.getElementById("catalogTitle").innerText = g ? `Album của nhóm "${g.name}" (${items.length})` : "Album";
+  document.getElementById("importTitle").innerText = g ? `Nhập Danh Sách Thủ Công vào nhóm "${g.name}"` : "Nhập Danh Sách Thủ Công";
 
   const tbody = document.getElementById("catalogTableBody");
+  if (items.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted)">Nhóm này chưa có album. Dán link vào ô Nhập Danh Sách Thủ Công phía trên.</td></tr>`;
+    return;
+  }
   tbody.innerHTML = items.map((it, idx) => `
     <tr>
       <td>${idx + 1}</td>
@@ -555,7 +579,8 @@ function openRuleDialog(id) {
   setVal("ePauseProb", Math.round((r.pause_probability ?? 0) * 100));
   setVal("eMinPause", r.pause_min_sec); setVal("eMaxPause", r.pause_max_sec);
   document.getElementById("eApplyAll").checked = false;
-  document.getElementById("eApplyAllLabel").firstChild.textContent = `Áp dụng quy tắc này cho tất cả ${cachedCatalog.length} album`;
+  const inGroup = cachedCatalog.filter(x => x.group_id === it.group_id).length;
+  document.getElementById("eApplyAllLabel").firstChild.textContent = `Áp dụng quy tắc này cho tất cả ${inGroup} album trong nhóm`;
   document.getElementById("eTotalHint").innerText = it.platform === "apple_music"
     ? "Album Apple Music: server tự lấy từ Apple. Để 0 để lấy lại."
     : "Nền tảng này không tự lấy được: nhập tay nếu dùng số bài theo %.";
@@ -656,7 +681,9 @@ document.getElementById("ruleForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = readRuleDialog();
   if (!body) return;
-  if (body.apply_all && !confirm(`Ghi đè quy tắc phát của tất cả ${cachedCatalog.length} album bằng quy tắc này?`)) return;
+  const editing = cachedCatalog.find(x => x.id === editingItemId);
+  const inGroup = editing ? cachedCatalog.filter(x => x.group_id === editing.group_id).length : cachedCatalog.length;
+  if (body.apply_all && !confirm(`Ghi đè quy tắc phát của tất cả ${inGroup} album trong nhóm bằng quy tắc này?`)) return;
   const res = await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(editingItemId)}`, {
     method: "PUT",
     body: JSON.stringify(body)
@@ -743,8 +770,9 @@ function importResultText(data, verb) {
   if (data.duplicates) notes.push(`bỏ qua ${data.duplicates} album đã có`);
   if (data.skipped) notes.push(`bỏ qua ${data.skipped} dòng không hợp lệ`);
   const extra = notes.length ? ` (${notes.join(", ")})` : "";
-  if (!data.imported) return `Không có album mới${extra}. Tổng: ${data.total}.`;
-  return `${verb} ${data.imported} album${extra}. Tổng: ${data.total}.`;
+  const total = data.group_total !== undefined ? `Nhóm có ${data.group_total} album` : `Tổng: ${data.total}`;
+  if (!data.imported) return `Không có album mới${extra}. ${total}.`;
+  return `${verb} ${data.imported} album${extra}. ${total}.`;
 }
 
 async function importCatalog() {
@@ -757,6 +785,7 @@ async function importCatalog() {
     body: JSON.stringify({
       format: document.getElementById("importFormat").value,
       mode: document.getElementById("importMode").value,
+      group_id: selectedGroupId || "",
       raw,
       preset
     })
@@ -764,6 +793,7 @@ async function importCatalog() {
   const data = await res.json();
   if (res.ok) {
     showToast(importResultText(data, "Đã nhập"));
+    await loadGroups();
     loadCatalog();
   } else {
     showToast("Lỗi: " + (data.error || "Không thể nhập danh sách"));
@@ -771,9 +801,299 @@ async function importCatalog() {
 }
 
 async function deleteCatalogItem(id) {
-  await apiFetch(`/api/v1/admin/catalog/${id}`, { method: "DELETE" });
-  showToast("Đã xóa album khỏi hàng đợi");
+  await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(id)}`, { method: "DELETE" });
+  showToast("Đã xóa album khỏi nhóm");
+  await loadGroups();
   loadCatalog();
+}
+
+// --- Album groups ---
+
+let cachedGroups = [];
+const GROUP_STORAGE_KEY = "mo_selected_group";
+// The group shown on the catalog tab (remembered by this browser).
+let selectedGroupId = localStorage.getItem(GROUP_STORAGE_KEY) || "";
+// The shares form has edits not saved yet: refreshes leave it alone.
+let sharesDirty = false;
+
+function activeGroup() {
+  return cachedGroups.find(g => g.active) || null;
+}
+
+function selectedGroup() {
+  return cachedGroups.find(g => g.id === selectedGroupId) || null;
+}
+
+async function loadGroups() {
+  const res = await apiFetch("/api/v1/admin/groups");
+  if (!res.ok) return;
+  cachedGroups = await res.json();
+  if (!selectedGroup()) {
+    const g = activeGroup() || cachedGroups[0];
+    selectedGroupId = g ? g.id : "";
+  }
+  renderGroups();
+}
+
+function renderGroups() {
+  const sel = document.getElementById("groupSelect");
+  const options = cachedGroups.map(g =>
+    `<option value="${escapeHtml(g.id)}">${g.active ? "▶ " : ""}${escapeHtml(g.name)} (${g.album_count} album)</option>`
+  ).join("");
+  // Rebuilt only when it changed: rebuilding closes the list if it is open.
+  if (sel.dataset.options !== options) {
+    sel.innerHTML = options;
+    sel.dataset.options = options;
+  }
+  sel.value = selectedGroupId;
+  const g = selectedGroup();
+  if (!g) return;
+  document.getElementById("groupActiveBadge").innerHTML = g.active
+    ? `<span class="badge on">▶ Đang phát</span>`
+    : `<span class="badge off">Không phát</span>`;
+  document.getElementById("activateGroupBtn").style.display = g.active ? "none" : "";
+  const del = document.getElementById("deleteGroupBtn");
+  del.disabled = g.active;
+  del.title = g.active ? "Không xoá được nhóm đang phát: đặt nhóm khác làm nhóm đang phát trước" : "Xoá nhóm này cùng các album của nhóm";
+  document.getElementById("sharesTitle").innerText = `Chia % số máy theo nền tảng — nhóm "${g.name}"`;
+  if (!sharesDirty) fillSharesForm(g);
+  updateShareTotal();
+}
+
+function selectGroup(id) {
+  selectedGroupId = id;
+  localStorage.setItem(GROUP_STORAGE_KEY, id);
+  sharesDirty = false;
+  renderGroups();
+  renderCatalog();
+}
+
+// The group being renamed in the name dialog; "" while making a new one.
+let namingGroupId = "";
+
+function openGroupDialog(group) {
+  namingGroupId = group ? group.id : "";
+  document.getElementById("groupDialogTitle").innerText = group ? `Đổi tên nhóm "${group.name}"` : "Nhóm mới";
+  const input = document.getElementById("groupNameInput");
+  input.value = group ? group.name : "";
+  document.getElementById("groupDialog").showModal();
+  input.focus();
+  input.select();
+}
+
+function closeGroupDialog() {
+  document.getElementById("groupDialog").close();
+}
+
+function createGroup() {
+  openGroupDialog(null);
+}
+
+function renameGroup() {
+  const g = selectedGroup();
+  if (g) openGroupDialog(g);
+}
+
+async function saveGroupName(e) {
+  e.preventDefault();
+  const name = document.getElementById("groupNameInput").value;
+  const id = namingGroupId;
+  const res = id
+    ? await apiFetch(`/api/v1/admin/groups/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ name }) })
+    : await apiFetch("/api/v1/admin/groups", { method: "POST", body: JSON.stringify({ name }) });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được tên nhóm"), 4500);
+  closeGroupDialog();
+  if (id) {
+    showToast(`Đã đổi tên nhóm thành "${data.name}"`);
+  } else {
+    showToast(`Đã tạo nhóm "${data.name}". Dán link album vào ô Nhập Danh Sách để thêm album cho nhóm.`, 4500);
+  }
+  await loadGroups();
+  selectGroup(data.id);
+  loadAllocation();
+}
+
+async function deleteGroup() {
+  const g = selectedGroup();
+  if (!g || g.active) return;
+  if (!confirm(`Xoá nhóm "${g.name}" cùng ${g.album_count} album của nhóm? Không khôi phục được.`)) return;
+  const res = await apiFetch(`/api/v1/admin/groups/${encodeURIComponent(g.id)}`, { method: "DELETE" });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không xoá được nhóm"), 4500);
+  showToast(`Đã xoá nhóm "${g.name}" và ${data.albums_removed} album`);
+  selectedGroupId = "";
+  await loadGroups();
+  await loadCatalog();
+  loadTelemetry();
+}
+
+async function activateGroup() {
+  const g = selectedGroup();
+  if (!g || g.active) return;
+  if (g.album_count === 0 && !confirm(`Nhóm "${g.name}" chưa có album: mọi máy sẽ chờ tới khi nhóm có album. Vẫn đặt làm nhóm đang phát?`)) return;
+  if (g.album_count > 0 && !confirm(`Đặt "${g.name}" làm nhóm đang phát? Mỗi iPhone phát hết album đang nghe rồi chuyển sang album của nhóm này.`)) return;
+  const res = await apiFetch(`/api/v1/admin/groups/${encodeURIComponent(g.id)}/activate`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không đổi được nhóm đang phát"), 4500);
+  showToast(`Nhóm đang phát: "${data.name}". Máy chuyển sang nhóm này từ album kế tiếp.`, 4500);
+  await loadGroups();
+  renderCatalog();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// --- Shares per platform ---
+
+function shareInput(p) {
+  return document.getElementById("share_" + p);
+}
+
+function fillSharesForm(g) {
+  const shares = g.shares || {};
+  PLATFORMS.forEach(p => {
+    shareInput(p.id).value = shares[p.id] ? shares[p.id] : "";
+    const n = (g.platform_counts || {})[p.id] || 0;
+    const note = document.getElementById("shareAlbums_" + p.id);
+    note.innerText = n ? `${n} album trong nhóm` : "Nhóm chưa có album";
+    note.className = "sub " + (n ? "" : "warn-text");
+    note.style.color = n ? "var(--muted)" : "";
+  });
+  const mode = g.shortage_mode === "wait" ? "wait" : "share";
+  document.querySelectorAll('input[name="shortageMode"]').forEach(r => { r.checked = r.value === mode; });
+  sharesDirty = false;
+}
+
+function readShares() {
+  const shares = {};
+  for (const p of PLATFORMS) {
+    const raw = shareInput(p.id).value.trim();
+    if (raw === "") continue;
+    const v = Number(raw);
+    if (!Number.isInteger(v) || v < 0 || v > 100) {
+      showToast(`% của ${p.label} phải là số nguyên từ 0 tới 100`);
+      return null;
+    }
+    if (v > 0) shares[p.id] = v;
+  }
+  return shares;
+}
+
+function updateShareTotal() {
+  let total = 0;
+  PLATFORMS.forEach(p => { total += Number(shareInput(p.id).value) || 0; });
+  const el = document.getElementById("shareTotal");
+  el.innerText = total === 0 ? "0% (tắt)" : `${total}%`;
+  el.className = "share-total " + (total === 100 || total === 0 ? "ok-text" : "bad-text");
+  const g = selectedGroup();
+  const warn = [];
+  if (g) {
+    PLATFORMS.forEach(p => {
+      if ((Number(shareInput(p.id).value) || 0) > 0 && !((g.platform_counts || {})[p.id])) {
+        warn.push(`${p.label} có % nhưng nhóm chưa có album ${p.label}: phần đó sẽ ${document.querySelector('input[name="shortageMode"]:checked').value === "wait" ? "để trống (máy chờ)" : "chia sang nền tảng khác"}.`);
+      }
+    });
+  }
+  document.getElementById("sharesWarn").innerText = warn.join(" ");
+}
+
+// Shares the % still missing equally among the empty boxes (platforms the
+// group has albums of first).
+function fillShareRemainder() {
+  const g = selectedGroup();
+  let total = 0;
+  const empty = [];
+  PLATFORMS.forEach(p => {
+    const raw = shareInput(p.id).value.trim();
+    if (raw === "" || Number(raw) === 0) empty.push(p.id); else total += Number(raw) || 0;
+  });
+  const left = 100 - total;
+  if (left <= 0) return showToast(left === 0 ? "Tổng đã đủ 100%" : `Tổng đang vượt 100% (${total}%)`);
+  let targets = empty.filter(id => g && (g.platform_counts || {})[id]);
+  if (targets.length === 0) targets = empty;
+  if (targets.length === 0) return showToast("Không còn ô trống để chia");
+  const each = Math.floor(left / targets.length);
+  targets.forEach((id, i) => { shareInput(id).value = each + (i < left - each * targets.length ? 1 : 0); });
+  sharesDirty = true;
+  updateShareTotal();
+}
+
+function clearShares() {
+  PLATFORMS.forEach(p => { shareInput(p.id).value = ""; });
+  sharesDirty = true;
+  updateShareTotal();
+}
+
+async function saveShares(e) {
+  e.preventDefault();
+  const g = selectedGroup();
+  if (!g) return;
+  const shares = readShares();
+  if (!shares) return;
+  const total = Object.values(shares).reduce((a, b) => a + b, 0);
+  if (total !== 0 && total !== 100) return showToast(`Tổng % phải bằng 100 (đang là ${total}), hoặc để trống hết để tắt chia %`, 4500);
+  const mode = document.querySelector('input[name="shortageMode"]:checked').value;
+  const res = await apiFetch(`/api/v1/admin/groups/${encodeURIComponent(g.id)}`, {
+    method: "PUT",
+    body: JSON.stringify({ shares, shortage_mode: mode })
+  });
+  const data = await res.json();
+  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được chia %"), 4500);
+  sharesDirty = false;
+  showToast(total === 0 ? `Đã tắt chia % cho nhóm "${g.name}"` : `Đã lưu chia % cho nhóm "${g.name}". Máy áp dụng từ album kế tiếp.`, 4000);
+  await loadGroups();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// --- Allocation of the running phones (tab 1) ---
+
+async function loadAllocation() {
+  const res = await apiFetch("/api/v1/admin/allocation");
+  if (!res.ok) return;
+  renderAllocation(await res.json());
+}
+
+function renderAllocation(a) {
+  document.getElementById("allocationTitle").innerText = `Phân bổ nền tảng — nhóm đang phát "${a.group_name}"`;
+  const mode = a.shortage_mode === "wait" ? "giữ đúng %, máy dư chờ" : "thiếu máy thì chia sang nền tảng khác";
+  let sub = `${a.phones} máy đang phát`;
+  sub += a.shares_on ? ` • chia % theo số máy (${mode})` : " • chưa chia %: mỗi máy chọn album ngẫu nhiên trong nhóm (đặt % ở tab 2)";
+  if (a.waiting) sub += ` • ${a.waiting} máy chưa có album của nhóm (đang chờ suất phát, hoặc đang phát hết album của nhóm cũ)`;
+  document.getElementById("allocationSub").innerText = sub;
+
+  const rows = a.platforms || [];
+  const body = document.getElementById("allocationBody");
+  if (rows.length === 0) {
+    body.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">Nhóm đang phát chưa có album.</td></tr>`;
+    return;
+  }
+  body.innerHTML = rows.map(r => {
+    const notes = [];
+    const why = [];
+    if (r.account_issue) why.push(`${r.account_issue} máy lỗi tài khoản`);
+    if (r.not_installed) why.push(`${r.not_installed} máy chưa cài app`);
+    if (r.off) why.push(`${r.off} máy đã tắt nền tảng`);
+    if (a.shares_on && r.share > 0 && r.albums === 0) notes.push(`<span class="warn-text">⚠️ Nhóm chưa có album ${platformLabel(r.platform)}</span>`);
+    const wanted = Math.floor(r.share * a.phones / 100);
+    if (a.shares_on && r.share > 0 && r.albums > 0 && r.target < wanted) {
+      notes.push(`<span class="warn-text">⚠️ Thiếu ${wanted - r.target} máy: chỉ ${r.able} máy phát được${why.length ? " (" + why.join(", ") + ")" : ""}</span>`);
+    } else if (why.length) {
+      notes.push(`<span style="color:var(--muted)">${why.join(", ")}</span>`);
+    }
+    if (a.shares_on && r.playing !== r.target) {
+      notes.push(`<span style="color:var(--muted)">Đang cân đối: máy đổi nền tảng ở album kế tiếp</span>`);
+    }
+    const ok = !a.shares_on || r.playing === r.target;
+    return `<tr>
+      <td><span class="badge platform">${escapeHtml(platformLabel(r.platform))}</span></td>
+      <td>${a.shares_on ? r.share + "%" : "—"}</td>
+      <td>${a.shares_on ? r.target : "—"}</td>
+      <td class="${ok ? "" : "warn-text"}">${r.playing}</td>
+      <td>${r.able}</td>
+      <td>${notes.join("<br>")}</td>
+    </tr>`;
+  }).join("");
 }
 
 // "Máy 01 (ID abc…)" for toasts and confirms; the ID alone when unnamed.
@@ -1084,6 +1404,9 @@ function escapeHtml(str) {
 
 restorePreset();
 PRESET_FIELDS.forEach(id => document.getElementById(id).addEventListener("change", savePreset));
+document.getElementById("sharesForm").addEventListener("submit", saveShares);
+document.getElementById("groupForm").addEventListener("submit", saveGroupName);
+document.getElementById("sharesForm").addEventListener("input", () => { sharesDirty = true; updateShareTotal(); });
 
 setInterval(refreshAll, 5000);
 refreshAll();
