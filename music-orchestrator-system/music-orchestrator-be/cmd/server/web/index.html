@@ -132,6 +132,10 @@
     .switch.mini input:checked + .track::after { transform: translateX(14px); }
     .plat-name { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
     .switch.mini input:checked ~ .plat-name { color: var(--text); }
+    .share-total { font-size: 1.3rem; font-weight: 700; padding: 6px 0; }
+    .group-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .group-bar select { min-width: 240px; }
+    .check + .check { margin-top: 8px; }
     .toast {
       position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
       color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
@@ -161,7 +165,7 @@
       <div class="stat-card"><div class="label">Tổng Thiết Bị</div><div class="val" id="statTotalDev">0</div></div>
       <div class="stat-card"><div class="label">Đang Online (WS)</div><div class="val" style="color:var(--success)" id="statOnlineDev">0</div></div>
       <div class="stat-card"><div class="label">Đang Chạy Scheduler</div><div class="val" id="statRunningDev">0</div></div>
-      <div class="stat-card"><div class="label">Album Trong Hàng Đợi</div><div class="val" id="statCatalogCount">0</div></div>
+      <div class="stat-card"><div class="label">Album Nhóm Đang Phát</div><div class="val" id="statCatalogCount">0</div></div>
     </div>
 
     <!-- TAB 1: DEVICES -->
@@ -183,6 +187,27 @@
               </tr>
             </thead>
             <tbody id="platformIssuesBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" id="allocationCard">
+        <div class="card-header">
+          <h2 id="allocationTitle">Phân bổ nền tảng</h2>
+          <small id="allocationSub" style="color:var(--muted)"></small>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Nền tảng</th>
+                <th>%</th>
+                <th title="Số máy nên phát nền tảng này lúc này, theo % và số máy đang phát">Mục tiêu</th>
+                <th title="Số máy đang phát (hoặc sắp mở) album của nền tảng này">Đang phát</th>
+                <th title="Số máy đang phát có thể phát nền tảng này: nền tảng đang bật, không lỗi tài khoản, đã cài app">Máy phát được</th>
+                <th>Ghi chú</th>
+              </tr>
+            </thead>
+            <tbody id="allocationBody"></tbody>
           </table>
         </div>
       </div>
@@ -214,6 +239,51 @@
 
     <!-- TAB 2: CATALOG -->
     <div id="tab-catalog" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <h2>Nhóm album</h2>
+          <div class="actions">
+            <button class="btn secondary sm" type="button" onclick="createGroup()">+ Nhóm mới</button>
+            <button class="btn secondary sm" type="button" onclick="renameGroup()">✏️ Đổi tên</button>
+            <button class="btn danger sm" type="button" id="deleteGroupBtn" onclick="deleteGroup()">Xoá nhóm</button>
+          </div>
+        </div>
+        <div class="group-bar">
+          <label for="groupSelect" style="color:var(--muted); font-size:0.86rem;">Đang xem nhóm</label>
+          <select id="groupSelect" onchange="selectGroup(this.value)"></select>
+          <span id="groupActiveBadge"></span>
+          <button class="btn success sm" type="button" id="activateGroupBtn" onclick="activateGroup()">▶ Đặt làm nhóm đang phát</button>
+        </div>
+        <div class="hint">Mọi iPhone phát album của <strong>nhóm đang phát</strong>. Đổi nhóm đang phát thì mỗi máy phát hết album đang nghe rồi chuyển sang album của nhóm mới. Phần chia %, ô nhập danh sách và bảng album bên dưới làm việc trên <strong>nhóm đang xem</strong>. Cùng một link có thể nằm ở nhiều nhóm.</div>
+      </div>
+
+      <div class="card" id="sharesCard">
+        <div class="card-header">
+          <h2 id="sharesTitle">Chia % số máy theo nền tảng</h2>
+          <div class="actions">
+            <button class="btn secondary sm" type="button" onclick="fillShareRemainder()" title="Chia đều phần % còn thiếu cho các ô đang để trống">Chia đều phần còn lại</button>
+            <button class="btn secondary sm" type="button" onclick="clearShares()" title="Xoá hết %, bấm Lưu để tắt chia %">Xoá hết</button>
+          </div>
+        </div>
+        <form id="sharesForm">
+          <div class="preset-grid">
+            <div class="field"><label>Apple Music</label><div class="range"><input id="share_apple_music" type="number" min="0" max="100" placeholder="0" /> %</div><span class="sub" id="shareAlbums_apple_music"></span></div>
+            <div class="field"><label>Spotify</label><div class="range"><input id="share_spotify" type="number" min="0" max="100" placeholder="0" /> %</div><span class="sub" id="shareAlbums_spotify"></span></div>
+            <div class="field"><label>Amazon Music</label><div class="range"><input id="share_amazon_music" type="number" min="0" max="100" placeholder="0" /> %</div><span class="sub" id="shareAlbums_amazon_music"></span></div>
+            <div class="field"><label>YouTube Music</label><div class="range"><input id="share_youtube" type="number" min="0" max="100" placeholder="0" /> %</div><span class="sub" id="shareAlbums_youtube"></span></div>
+            <div class="field"><label>Tổng</label><div class="share-total" id="shareTotal">0%</div></div>
+          </div>
+          <div class="field">
+            <label>Khi một nền tảng thiếu máy (tài khoản bị thoát, chưa cài app, nền tảng bị tắt trên máy)</label>
+            <label class="check"><input type="radio" name="shortageMode" value="share" checked /> <span><strong>Chia sang nền tảng khác</strong>: máy dư phát các nền tảng còn lại theo tỉ lệ % của chúng, máy nào cũng phát.</span></label>
+            <label class="check"><input type="radio" name="shortageMode" value="wait" /> <span><strong>Giữ đúng %, máy dư chờ</strong>: nền tảng thiếu máy thì để thiếu, các nền tảng khác giữ đúng số máy của chúng; máy không có chỗ đứng chờ tới khi có chỗ.</span></label>
+          </div>
+          <div id="sharesWarn" class="hint warn-text"></div>
+          <div class="actions"><button class="btn" type="submit">Lưu chia %</button></div>
+          <div class="hint">% tính trên <strong>số iPhone đang phát</strong>, không phải số album. Ví dụ 10 máy với Apple Music 60, Amazon Music 30, Spotify 10: 6 máy phát Apple Music, 3 máy Amazon Music, 1 máy Spotify. Máy bật/tắt hay online/offline thì số máy mỗi nền tảng tự tính lại. Hết mỗi album, máy có thể đổi sang nền tảng khác (xoay vòng), số máy mỗi nền tảng vẫn giữ theo % (lệch tối đa 1 máy trong lúc đổi). Ít máy thì làm tròn: 3 máy với 60/30/10 là 2/1/0.</div>
+          <div class="hint">Tổng phải bằng 100. Để trống hết (hoặc 0) rồi Lưu để <strong>tắt chia %</strong>: mỗi máy chọn album ngẫu nhiên trong nhóm như trước. Máy áp dụng % mới từ album kế tiếp.</div>
+        </form>
+      </div>
       <div class="card">
         <div class="card-header">
           <h2>Bộ thông số Random chung (Preset)</h2>
@@ -248,14 +318,14 @@
       </div>
 
       <div class="card">
-          <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
+          <div class="card-header"><h2 id="importTitle">Nhập Danh Sách Thủ Công</h2></div>
           <div class="actions" style="margin-bottom:10px;">
             <select id="importFormat">
               <option value="txt" selected>TXT (mỗi dòng 1 link)</option>
             </select>
             <select id="importMode">
               <option value="append" selected>Nối thêm vào cuối</option>
-              <option value="replace">Ghi đè danh sách cũ</option>
+              <option value="replace">Ghi đè album của nhóm này</option>
             </select>
             <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
           </div>
@@ -267,12 +337,12 @@ https://music.youtube.com/playlist?list=PL...
 
 Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện tự động từ link. Dòng không phải link hợp lệ sẽ bị bỏ qua."></textarea>
           <div class="hint">
-            Mỗi dòng 1 link, thông số lấy theo Preset phía trên. Link đã có trong hàng đợi (hoặc lặp lại trong ô này) được bỏ qua, không thêm lần nữa.
+            Mỗi dòng 1 link, thông số lấy theo Preset phía trên. Album được thêm vào <strong>nhóm đang xem</strong>. Link đã có trong nhóm này (hoặc lặp lại trong ô này) được bỏ qua, không thêm lần nữa. Ghi đè chỉ thay album của nhóm này, các nhóm khác giữ nguyên.
           </div>
       </div>
 
       <div class="card">
-        <div class="card-header"><h2>Hàng Đợi Album Hiện Tại</h2></div>
+        <div class="card-header"><h2 id="catalogTitle">Album của nhóm</h2></div>
         <div style="overflow-x:auto;">
           <table>
             <thead>
@@ -452,7 +522,7 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
       </div>
       <label class="check" style="margin:6px 0 4px;">
         <input id="eApplyAll" type="checkbox" />
-        <span id="eApplyAllLabel">Áp dụng quy tắc này cho tất cả album<br>
+        <span id="eApplyAllLabel">Áp dụng quy tắc này cho tất cả album trong nhóm<br>
           <small style="color:var(--muted)">Tổng số bài vẫn giữ riêng cho từng album.</small></span>
       </label>
       <div class="hint">Máy đang phát album này dùng quy tắc mới từ lần mở album kế tiếp.</div>
@@ -478,6 +548,21 @@ Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album đư�
       <div class="modal-actions">
         <button class="btn secondary" type="button" onclick="useIphoneName()" style="margin-right:auto;">Dùng tên iPhone</button>
         <button class="btn secondary" type="button" onclick="closeRenameDialog()">Huỷ</button>
+        <button class="btn success" type="submit">Lưu</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="groupDialog" class="modal narrow">
+    <form id="groupForm" method="dialog">
+      <h2 id="groupDialogTitle">Nhóm mới</h2>
+      <div class="field" style="margin-top:16px;">
+        <label for="groupNameInput">Tên nhóm</label>
+        <input id="groupNameInput" type="text" maxlength="60" autocomplete="off" placeholder="VD: Kệ A, Album tháng 12" />
+        <div class="hint">Tối đa 60 ký tự, không trùng tên nhóm khác.</div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn secondary" type="button" onclick="closeGroupDialog()">Huỷ</button>
         <button class="btn success" type="submit">Lưu</button>
       </div>
     </form>

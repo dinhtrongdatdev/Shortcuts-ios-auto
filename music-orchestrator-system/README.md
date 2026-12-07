@@ -33,7 +33,7 @@ Làm đủ 3 bước (tạo phím tắt 8 hành động, cấp quyền 127.0.0.1
 
 **Cách nhanh (v4.3):** dán mỗi dòng một link album/playlist. Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện từ link; thông số random lấy theo **Preset** ở tab *2. Danh mục Album*. Dòng không phải link hợp lệ bị bỏ qua và được đếm trong kết quả nhập. Nếu cả lô không có album hợp lệ nào, server trả lỗi 400 và **giữ nguyên** danh sách cũ.
 
-Ô *Nhập Danh Sách Thủ Công* chỉ nhận TXT (mỗi dòng 1 link) và mặc định **Nối thêm vào cuối**. Album đã có trong hàng đợi thì **không thêm lần nữa**. Album lặp lại ngay trong ô dán cũng chỉ thêm một lần. Hai link được coi là cùng một album khi giống nhau sau khi bỏ `www.`, dấu `/` cuối, phần `#...` và các tham số chia sẻ như `?si=` của Spotify, `?uo=` của Apple, `utm_*`. Các tham số chọn nội dung như `?list=` của YouTube hay `?i=` của Apple vẫn được so sánh. Kết quả nhập báo số album bị bỏ qua (`duplicates` trong API). Khi chọn *Ghi đè*, danh sách cũ bị xoá nên chỉ bỏ các link lặp trong chính lô mới.
+Ô *Nhập Danh Sách Thủ Công* chỉ nhận TXT (mỗi dòng 1 link) và mặc định **Nối thêm vào cuối**. Album được thêm vào **nhóm đang xem** (xem mục *Nhóm album và chia % theo nền tảng*). Album đã có trong nhóm đó thì **không thêm lần nữa**; cùng link vẫn thêm được vào nhóm khác. Album lặp lại ngay trong ô dán cũng chỉ thêm một lần. Hai link được coi là cùng một album khi giống nhau sau khi bỏ `www.`, dấu `/` cuối, phần `#...` và các tham số chia sẻ như `?si=` của Spotify, `?uo=` của Apple, `utm_*`. Các tham số chọn nội dung như `?list=` của YouTube hay `?i=` của Apple vẫn được so sánh. Kết quả nhập báo số album bị bỏ qua (`duplicates` trong API). Khi chọn *Ghi đè*, album cũ **của nhóm đó** bị xoá (nhóm khác giữ nguyên) nên chỉ bỏ các link lặp trong chính lô mới.
 ```
 https://music.apple.com/us/album/midnight-memories-deluxe/710688867
 https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
@@ -52,11 +52,11 @@ apple_music|https://music.apple.com/...|Tên album|45|80|4-6|8-25|0.15
 | `switch_delay` | Nghỉ ngẫu nhiên (giây) trước khi mở album kế tiếp. Nhạc vẫn phát tiếp bài đang nghe trong lúc chờ | `8-25` |
 | `full_listen_prob` | Xác suất một bài được nghe 150–240s thay vì nghe ngắn. `0` = tắt | `0.15` |
 
-XML/JSON chỉ nhập được qua API `POST /api/v1/admin/catalog/import` (`{"format": "xml", "mode": "append", "raw": "..."}`), Dashboard chỉ nhận TXT. Hai định dạng này có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `tracks_pct_min`, `tracks_pct_max` (số bài theo %) và phần tử `total_tracks` (tổng số bài của album). Xem `sample_data/catalog.xml`.
+XML/JSON chỉ nhập được qua API `POST /api/v1/admin/catalog/import` (`{"format": "xml", "mode": "append", "group_id": "...", "raw": "..."}`; bỏ `group_id` thì nhập vào nhóm đang phát), Dashboard chỉ nhận TXT. Hai định dạng này có thêm các thuộc tính `pause_prob`, `pause_min`, `pause_max`, `full_min`, `full_max`, `tracks_pct_min`, `tracks_pct_max` (số bài theo %) và phần tử `total_tracks` (tổng số bài của album). Xem `sample_data/catalog.xml`.
 
 File cũ còn cột `voice` (TXT) hoặc thuộc tính `assistive*` (XML) vẫn nhập được: phần đó bị bỏ qua vì tính năng Voice Control đã gỡ.
 
-Album nhập từ bản v3 được tự điền giá trị mặc định khi server khởi động. Khi **ghi đè** danh sách, mọi thiết bị quay về album đầu tiên. Khi **xoá** một album, con trỏ của các thiết bị được dịch lại để vẫn trỏ đúng album kế tiếp.
+Album nhập từ bản v3 được tự điền giá trị mặc định khi server khởi động. Khi **ghi đè** album của nhóm đang phát, mọi thiết bị được xếp lại vào album của danh sách mới. Khi **xoá** một album, con trỏ của các thiết bị được dịch lại để vẫn trỏ đúng album kế tiếp.
 
 ## 5. Thay đổi ở v4
 
@@ -233,6 +233,43 @@ Có thể tài khoản đã bị thoát. Máy vẫn phát các nền tảng khá
 **API:**
 - `POST /api/v1/admin/devices/{id}/platforms/{platform}/retry`: Đã sửa tài khoản. Trả thiết bị. Trả 400 khi mã nền tảng sai, 404 khi không có máy hoặc nền tảng không bị tạm ngưng, 409 khi nền tảng đang chờ cài app.
 - Danh sách thiết bị trả thêm `platform_issues`, mỗi phần tử gồm `platform`, `reason` (`silent`: mở không phát, dashboard gọi là lỗi tài khoản; hoặc `not_installed` khi iPhone báo chưa cài app), `message`, `fails` (số album khác nhau liền không phát đang đếm), `last_album` (mã trong danh mục của album không phát gần nhất; trống khi đó là album duy nhất của nền tảng), `level` (số lần tạm ngưng liên tiếp; 0 là mới đếm, chưa tạm ngưng), `since`, `blocked_until` (năm 9999 khi đang chờ bấm Đã sửa tài khoản hoặc chờ cài app; bằng lúc bấm nút khi đang thử lại).
+
+### Nhóm album và chia % theo nền tảng
+
+Album được xếp vào **nhóm**. Mỗi nhóm chứa link album của nhiều nền tảng. Một nhóm là **nhóm đang phát**: mọi iPhone phát album của nhóm đó. Nhóm có thể chia số iPhone đang phát theo % cho từng nền tảng, ví dụ 60% Apple Music, 30% Amazon Music, 10% Spotify. Chỉ đổi trên server: không cần cập nhật app hay phím tắt, iPhone vẫn nhận `open_url` như trước.
+
+**Nhóm album** (tab *2. Danh mục Album*, card *Nhóm album*):
+- **+ Nhóm mới**, **✏️ Đổi tên** (1–60 ký tự, không trùng tên nhóm khác), **Xoá nhóm** (xoá cả album của nhóm, có hỏi xác nhận). Không xoá được nhóm đang phát.
+- Ô *Đang xem nhóm* chọn nhóm để làm việc. Phần chia %, ô *Nhập Danh Sách Thủ Công* và bảng album bên dưới làm việc trên nhóm đang xem. Trình duyệt nhớ nhóm đang xem.
+- **▶ Đặt làm nhóm đang phát**: mỗi máy phát hết album đang nghe rồi chuyển sang album của nhóm mới. Nhật ký ghi `GROUP_ACTIVATED`.
+- Cùng một link được nằm ở nhiều nhóm. Trong một nhóm, link đã có thì không thêm lần nữa.
+- Ô *Áp dụng quy tắc này cho tất cả album* ở nút **Sửa** chỉ áp cho album **trong cùng nhóm**.
+- Nâng cấp từ bản cũ: mọi album có sẵn vào nhóm *"Nhóm mặc định"*, nhóm này là nhóm đang phát và chưa chia %, nên máy phát như trước. Quay về server cũ vẫn chạy (server cũ bỏ qua nhóm và thấy mọi album của mọi nhóm).
+
+**Chia % số máy theo nền tảng** (card *Chia % số máy theo nền tảng* của nhóm đang xem):
+- % tính trên **số iPhone đang phát** (máy đang bật và phát được ít nhất một nền tảng có album trong nhóm), không phải số album. 10 máy với 60/30/10: 6 máy phát Apple Music, 3 máy Amazon Music, 1 máy Spotify. Máy bật/tắt, online/offline thì số máy mỗi nền tảng tự tính lại.
+- Làm tròn theo phần dư lớn nhất, tổng luôn đúng số máy: 3 máy với 60/30/10 là 2/1/0, nên ít máy thì nền tảng % nhỏ có thể không có máy nào.
+- Tổng phải bằng 100. Nút **Chia đều phần còn lại** chia phần % còn thiếu cho các ô để trống. Để trống hết rồi **Lưu chia %** là tắt chia %: mỗi máy chọn album ngẫu nhiên trong nhóm như trước.
+- **Xoay vòng:** hết mỗi album, máy có thể đổi sang nền tảng khác; máy khác hết album sau đó bù vào chỗ vừa trống. Số máy mỗi nền tảng lệch tối đa 1 máy trong lúc đổi. Máy chỉ rời một nền tảng khi có máy khác phát được nền tảng đó để bù, nên nền tảng ít máy phát được (ví dụ chỉ 1 máy còn tài khoản Apple) không bị bỏ trống. Máy chọn nền tảng trước, rồi chọn ngẫu nhiên một album của nền tảng đó trong nhóm (tránh album vừa nghe, ưu tiên album chưa máy nào phát).
+- Máy áp dụng % mới, và cân đối lại khi số máy đổi, từ **album kế tiếp**. Album đang phát không bị cắt ngang, trừ khi nền tảng của nó bị tắt hoặc bị tạm ngưng vì lỗi trên máy đó (như trước).
+- Nhật ký ghi `SHARES_CHANGED` mỗi lần đổi %.
+
+**Khi một nền tảng thiếu máy.** Máy không phát được một nền tảng khi nền tảng đó bị tắt cho máy (cột *Nền tảng*), bị tạm ngưng vì lỗi tài khoản, hoặc iPhone báo chưa cài app. Ví dụ 10 máy với 60/30/10 mà chỉ 5 máy còn phát được Apple Music. Chọn một trong hai chế độ ở card chia %:
+- **Chia sang nền tảng khác** (mặc định): Apple Music 5 máy, phần thiếu chia cho các nền tảng còn lại theo tỉ lệ của chúng: Amazon Music 4, Spotify 1. Máy nào cũng phát. Hết chỗ ở các nền tảng có % thì máy phát nền tảng 0% có album trong nhóm.
+- **Giữ đúng %, máy dư chờ**: Apple Music 5, Amazon Music 3, Spotify 1, còn 1 máy **chờ**. Dòng máy hiện *"Chờ suất phát (nhóm giữ đúng % theo nền tảng)"*, Nhật ký ghi `SHARE_WAIT` một lần mỗi đợt chờ. Máy thử lại mỗi 10 giây và phát khi có chỗ (sửa xong tài khoản, có máy tắt, đổi %).
+- Server biết máy bị thoát tài khoản sau khoảng 2 album không phát (luật ở mục trên), chưa cài app thì biết ngay. Phân bổ cân đối lại từ album kế tiếp sau đó.
+
+**Card *Phân bổ nền tảng*** (tab *1. Thiết bị & Điều phối*, tự làm mới mỗi 5 giây): mỗi nền tảng một dòng gồm %, *Mục tiêu* (số máy nên phát lúc này), *Đang phát* (số máy đang phát hoặc sắp mở album của nền tảng đó), *Máy phát được*, và ghi chú lý do thiếu, ví dụ *"⚠️ Thiếu 1 máy: chỉ 5 máy phát được (5 máy lỗi tài khoản)"*. Dòng dưới tiêu đề đếm số máy chưa có album của nhóm (đang chờ suất phát, hoặc đang phát hết album của nhóm cũ). Máy có phím tắt đang dừng (`SHORTCUT_STALLED`) vẫn giữ chỗ ở nền tảng của album nó đang mở cho tới khi chạy lại.
+
+**API:**
+- Kết quả `POST /api/v1/admin/catalog/import` có thêm `group_id` và `group_total` (số album của nhóm đó); `total` vẫn là số album của mọi nhóm.
+- `GET /api/v1/admin/groups`: mỗi nhóm gồm `id`, `name`, `shares` (vd `{"apple_music": 60, "amazon_music": 30, "spotify": 10}`, không có nghĩa là tắt chia %), `shortage_mode` (`share` hoặc `wait`), `active`, `album_count`, `platform_counts`.
+- `POST /api/v1/admin/groups` với `{"name": "Kệ A"}`.
+- `PUT /api/v1/admin/groups/{id}` với `{"name": "...", "shares": {...}, "shortage_mode": "wait"}`; trường bỏ trống giữ nguyên. Tổng % khác 100 (và khác 0) trả 400, không đổi gì.
+- `DELETE /api/v1/admin/groups/{id}`: trả `{"deleted": id, "albums_removed": n}`, 409 với nhóm đang phát, 404 khi không có nhóm. Nhật ký ghi `GROUP_DELETED`.
+- `POST /api/v1/admin/groups/{id}/activate`.
+- `GET /api/v1/admin/allocation`: `group_id`, `group_name`, `shares_on`, `shortage_mode`, `phones`, `waiting`, và `platforms[]` gồm `platform`, `share`, `albums`, `target`, `playing`, `able`, `off`, `not_installed`, `account_issue`.
+- Album trong `GET /api/v1/admin/catalog` có thêm `group_id`. `PUT /api/v1/admin/settings` không đổi được nhóm đang phát (`active_group_id` chỉ để đọc).
 
 ### App iOS 4.4: kết nối lại ngay khi có mạng
 

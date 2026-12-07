@@ -673,6 +673,8 @@ type importRequest struct {
 	Mode   string             `json:"mode"`
 	Raw    *string            `json:"raw"`
 	Preset *models.RulePreset `json:"preset"`
+	// GroupID is the album group to import into; "" for the one playing.
+	GroupID string `json:"group_id"`
 }
 
 // decodeImportRequest recognises the JSON form: an object with a "raw" key.
@@ -707,6 +709,7 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 
 	format := r.URL.Query().Get("format")
 	mode := r.URL.Query().Get("mode")
+	groupID := r.URL.Query().Get("group_id")
 	raw := body
 	var preset *models.RulePreset
 	if req, ok := decodeImportRequest(body); ok {
@@ -716,8 +719,17 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 		if req.Mode != "" {
 			mode = req.Mode
 		}
+		if req.GroupID != "" {
+			groupID = req.GroupID
+		}
 		raw = []byte(*req.Raw)
 		preset = req.Preset
+	}
+	if groupID != "" {
+		if _, ok := h.store.GetGroup(groupID); !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": store.ErrGroupNotFound.Error()})
+			return
+		}
 	}
 	if format == "" {
 		format = "txt"
@@ -738,30 +750,46 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeImportResult(w, items, skipped, mode != "append")
+	h.writeImportResult(w, groupID, items, skipped, mode != "append")
 }
 
-// writeImportResult adds parsed albums to the list, skipping those already
-// in it, and answers with the counts: imported (added), duplicates
-// (already listed, or repeated in the batch), skipped (not a valid album).
-func (h *Handler) writeImportResult(w http.ResponseWriter, items []models.MediaItem, skipped int, replace bool) {
-	updated, added, duplicates := h.store.ImportCatalog(items, replace)
+// writeImportResult adds parsed albums to a group ("" for the one playing),
+// skipping those already in it, and answers with the counts: imported
+// (added), duplicates (already in the group, or repeated in the batch),
+// skipped (not a valid album).
+func (h *Handler) writeImportResult(w http.ResponseWriter, groupID string, items []models.MediaItem, skipped int, replace bool) {
+	updated, added, duplicates, err := h.store.ImportCatalogTo(groupID, items, replace)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
 	if added > 0 {
 		h.tracks.Kick()
 	}
+	if groupID == "" {
+		groupID = h.store.ActiveGroup().ID
+	}
+	inGroup := 0
+	for _, it := range updated {
+		if it.GroupID == groupID {
+			inGroup++
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"imported":   added,
-		"duplicates": duplicates,
-		"skipped":    skipped,
-		"total":      len(updated),
-		"items":      updated,
+		"imported":    added,
+		"duplicates":  duplicates,
+		"skipped":     skipped,
+		"total":       len(updated),
+		"group_id":    groupID,
+		"group_total": inGroup,
+		"items":       updated,
 	})
 }
 
 // UpdateCatalogItem saves the playback rule and track total edited on the
 // dashboard for one album. With apply_all the rule (not the track total,
-// which belongs to each album) is given to every album in the list. Workers
-// pick the change up the next time they open an album.
+// which belongs to each album) is given to every album of the album's
+// group. Workers pick the change up the next time they open an album.
 func (h *Handler) UpdateCatalogItem(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
@@ -783,7 +811,14 @@ func (h *Handler) UpdateCatalogItem(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !h.store.HasCatalogItem(id) {
+	groupID, found := "", false
+	for _, it := range h.store.GetCatalog() {
+		if it.ID == id {
+			groupID, found = it.GroupID, true
+			break
+		}
+	}
+	if !found {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy album này (có thể vừa bị xoá hoặc danh sách đã được nhập lại)"})
 		return
 	}
@@ -795,7 +830,7 @@ func (h *Handler) UpdateCatalogItem(w http.ResponseWriter, r *http.Request) {
 
 	count := 1
 	if req.ApplyAll {
-		count = h.store.SetAllRules(rule)
+		count = h.store.SetGroupRules(groupID, rule)
 	}
 	item, ok := h.store.UpdateCatalogItem(id, func(it *models.MediaItem) {
 		r := rule

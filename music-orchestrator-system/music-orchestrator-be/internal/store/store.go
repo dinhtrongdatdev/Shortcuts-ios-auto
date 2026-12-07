@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,12 +15,15 @@ import (
 )
 
 type PersistentData struct {
-	Admin     models.AdminUser          `json:"admin"`
-	Sessions  map[string]models.Session `json:"sessions"`
-	Settings  models.SystemSettings     `json:"settings"`
-	Devices   map[string]*models.Device `json:"devices"`
-	Catalog   []models.MediaItem        `json:"catalog"`
-	Telemetry []models.TelemetryLog     `json:"telemetry"`
+	Admin    models.AdminUser          `json:"admin"`
+	Sessions map[string]models.Session `json:"sessions"`
+	Settings models.SystemSettings     `json:"settings"`
+	Devices  map[string]*models.Device `json:"devices"`
+	Catalog  []models.MediaItem        `json:"catalog"`
+	// Groups the albums of Catalog belong to (MediaItem.GroupID); never
+	// empty once loaded. Settings.ActiveGroupID is the one playing.
+	Groups    []models.AlbumGroup   `json:"groups"`
+	Telemetry []models.TelemetryLog `json:"telemetry"`
 }
 
 // Store keeps everything in memory and persists it to one JSON file.
@@ -128,6 +132,7 @@ func (s *Store) load(cfg *config.Config) error {
 			MustChangePass:    true,
 			PasswordUpdatedAt: time.Now(),
 		}
+		s.ensureGroupsLocked()
 		return s.saveLocked()
 	}
 
@@ -183,6 +188,8 @@ func (s *Store) load(cfg *config.Config) error {
 	for i := range s.data.Catalog {
 		s.data.Catalog[i].Rule.Normalize(s.data.Catalog[i].Platform)
 	}
+	// Albums saved before groups existed go to a default group.
+	s.ensureGroupsLocked()
 	return s.saveLocked()
 }
 
@@ -663,28 +670,44 @@ func (s *Store) ListDevices() []*models.Device {
 
 // --- Catalog Methods ---
 
-// SetCatalog replaces or extends the album list. A replace starts every
-// device over from the first album of the new list.
+// SetCatalog replaces or extends the albums of the group playing. A replace
+// starts every device over from the first album of the new list.
 func (s *Store) SetCatalog(items []models.MediaItem, replace bool) []models.MediaItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.setCatalogLocked(items, replace)
+	s.setCatalogLocked(s.data.Settings.ActiveGroupID, items, replace)
 	return s.GetCatalogLocked()
 }
 
-// ImportCatalog is SetCatalog for an import from the dashboard: an album
-// whose link is already in the list (models.AlbumKey), or earlier in the
-// same batch, is skipped instead of added again. On replace only repeats
-// within the batch count, since the old list goes away. It returns the new
-// list, how many albums were added and how many were skipped as repeats.
-// An append with nothing new leaves the list as it was.
+// ImportCatalog is ImportCatalogTo for the group playing.
 func (s *Store) ImportCatalog(items []models.MediaItem, replace bool) (catalog []models.MediaItem, added, duplicates int) {
+	catalog, added, duplicates, _ = s.ImportCatalogTo("", items, replace)
+	return catalog, added, duplicates
+}
+
+// ImportCatalogTo adds albums from the dashboard to a group ("" for the
+// group playing), or replaces the group's albums with them. An album whose
+// link is already in the group (models.AlbumKey), or earlier in the same
+// batch, is skipped instead of added again; the same link may be in other
+// groups. On replace only repeats within the batch count, since the group's
+// old albums go away. Other groups are left alone. It returns the whole new
+// list, how many albums were added and how many were skipped as repeats. An
+// append with nothing new leaves the list as it was.
+func (s *Store) ImportCatalogTo(groupID string, items []models.MediaItem, replace bool) (catalog []models.MediaItem, added, duplicates int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if groupID == "" {
+		groupID = s.data.Settings.ActiveGroupID
+	}
+	if s.groupIndexLocked(groupID) < 0 {
+		return nil, 0, 0, ErrGroupNotFound
+	}
 	seen := make(map[string]bool, len(s.data.Catalog)+len(items))
 	if !replace {
 		for _, it := range s.data.Catalog {
-			seen[models.AlbumKey(it.AlbumURL)] = true
+			if it.GroupID == groupID {
+				seen[models.AlbumKey(it.AlbumURL)] = true
+			}
 		}
 	}
 	fresh := make([]models.MediaItem, 0, len(items))
@@ -698,12 +721,14 @@ func (s *Store) ImportCatalog(items []models.MediaItem, replace bool) (catalog [
 		fresh = append(fresh, it)
 	}
 	if len(fresh) > 0 {
-		s.setCatalogLocked(fresh, replace)
+		s.setCatalogLocked(groupID, fresh, replace)
 	}
-	return s.GetCatalogLocked(), len(fresh), duplicates
+	return s.GetCatalogLocked(), len(fresh), duplicates, nil
 }
 
-func (s *Store) setCatalogLocked(items []models.MediaItem, replace bool) {
+// setCatalogLocked adds items to group groupID, or replaces the group's
+// albums with them; albums of other groups stay.
+func (s *Store) setCatalogLocked(groupID string, items []models.MediaItem, replace bool) {
 	// An album imported again keeps the track total already known for its
 	// link (looked up from Apple or typed on the dashboard).
 	knownTotal := make(map[string]int, len(s.data.Catalog))
@@ -713,40 +738,76 @@ func (s *Store) setCatalogLocked(items []models.MediaItem, replace bool) {
 		}
 	}
 	for i := range items {
+		items[i].GroupID = groupID
 		if items[i].TotalTracks <= 0 {
 			items[i].TotalTracks = knownTotal[items[i].AlbumURL]
 		}
 	}
-	if replace {
-		// The album each device is on (or about to open), by link, so the
-		// new placement does not hand it the same album again.
-		currentURL := make(map[string]string, len(s.data.Devices))
-		for id, d := range s.data.Devices {
-			if d.CurrentAlbumIdx >= 0 && d.CurrentAlbumIdx < len(s.data.Catalog) {
-				currentURL[id] = s.data.Catalog[d.CurrentAlbumIdx].AlbumURL
-			}
-		}
-		s.data.Catalog = items
-		for _, d := range s.data.Devices {
-			d.CurrentAlbumIdx = -1 // not placed yet (ignored by pickAlbumLocked)
-			d.CurrentTrackNum = 0
-			d.CurrentTracks = 0
-		}
-		// With random order, give each device its own random album, so a
-		// new list does not send every phone to album 1 at the same time.
-		random := s.data.Settings.RandomAlbumOrder && len(items) > 1
-		for id, d := range s.data.Devices {
-			if random {
-				exclude := s.indexOfLocked(models.MediaItem{AlbumURL: currentURL[id]})
-				d.CurrentAlbumIdx = s.pickAlbumLocked(id, exclude, s.rng)
-			} else {
-				d.CurrentAlbumIdx = max(s.nextAllowedLocked(d, 0), 0)
-			}
-		}
-	} else {
+	if !replace {
 		s.data.Catalog = append(s.data.Catalog, items...)
+		_ = s.saveLocked()
+		return
+	}
+
+	// The album each device is on (or about to open), by link, so the new
+	// placement does not hand it the same album again.
+	currentURL := make(map[string]string, len(s.data.Devices))
+	for id, d := range s.data.Devices {
+		if d.CurrentAlbumIdx >= 0 && d.CurrentAlbumIdx < len(s.data.Catalog) {
+			currentURL[id] = s.data.Catalog[d.CurrentAlbumIdx].AlbumURL
+		}
+	}
+	kept := make([]models.MediaItem, 0, len(s.data.Catalog)+len(items))
+	for _, it := range s.data.Catalog {
+		if it.GroupID != groupID {
+			kept = append(kept, it)
+		}
+	}
+	// Devices on an album of another group keep it; the others are not
+	// placed yet (-1, ignored by pickAlbumLocked).
+	moved := s.setCatalogKeepingPointersLocked(append(kept, items...))
+	// With random order, give each device its own random album, so a new
+	// list does not send every phone to album 1 at the same time.
+	random := s.randomPickLocked()
+	for _, id := range moved {
+		d := s.data.Devices[id]
+		if random {
+			exclude := s.indexOfLocked(models.MediaItem{AlbumURL: currentURL[id]})
+			d.CurrentAlbumIdx = s.pickAlbumLocked(id, exclude, s.rng)
+		} else {
+			d.CurrentAlbumIdx = s.nextAllowedLocked(d, 0)
+		}
 	}
 	_ = s.saveLocked()
+}
+
+// setCatalogKeepingPointersLocked swaps in a new album list and keeps each
+// device on the album it was on, by ID. A device whose album is gone is set
+// to -1 (not placed) with its track progress cleared; their IDs are
+// returned, sorted, so callers place them in a stable order.
+func (s *Store) setCatalogKeepingPointersLocked(catalog []models.MediaItem) []string {
+	pos := make(map[string]int, len(catalog))
+	for i, it := range catalog {
+		pos[it.ID] = i
+	}
+	var moved []string
+	for id, d := range s.data.Devices {
+		cur := ""
+		if d.CurrentAlbumIdx >= 0 && d.CurrentAlbumIdx < len(s.data.Catalog) {
+			cur = s.data.Catalog[d.CurrentAlbumIdx].ID
+		}
+		if i, ok := pos[cur]; ok && cur != "" {
+			d.CurrentAlbumIdx = i
+			continue
+		}
+		d.CurrentAlbumIdx = -1
+		d.CurrentTrackNum = 0
+		d.CurrentTracks = 0
+		moved = append(moved, id)
+	}
+	s.data.Catalog = catalog
+	slices.Sort(moved)
+	return moved
 }
 
 // DeleteCatalogItem removes one album and shifts device pointers so each
@@ -769,7 +830,8 @@ func (s *Store) DeleteCatalogItem(id string) []models.MediaItem {
 			if d.CurrentAlbumIdx > removedIdx {
 				d.CurrentAlbumIdx--
 			}
-			if d.CurrentAlbumIdx >= len(filtered) || d.CurrentAlbumIdx < 0 {
+			// -1 stays: the device is not placed yet (waiting for a share).
+			if d.CurrentAlbumIdx >= len(filtered) {
 				d.CurrentAlbumIdx = 0
 			}
 		}
@@ -796,18 +858,29 @@ func (s *Store) UpdateCatalogItem(id string, update func(it *models.MediaItem)) 
 // SetAllRules gives every album the same playback rule and saves. Each
 // album keeps its own title, link and track total.
 func (s *Store) SetAllRules(rule models.PlaybackRule) int {
+	return s.SetGroupRules("*", rule)
+}
+
+// SetGroupRules is SetAllRules for the albums of one group ("*" for every
+// group). It returns how many albums got the rule.
+func (s *Store) SetGroupRules(groupID string, rule models.PlaybackRule) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	n := 0
 	for i := range s.data.Catalog {
+		if groupID != "*" && s.data.Catalog[i].GroupID != groupID {
+			continue
+		}
 		r := rule
 		if rule.FullListenProb != nil {
 			v := *rule.FullListenProb
 			r.FullListenProb = &v
 		}
 		s.data.Catalog[i].Rule = r
+		n++
 	}
 	_ = s.saveLocked()
-	return len(s.data.Catalog)
+	return n
 }
 
 // CatalogMissingTotals lists the albums of platform p whose track total is
@@ -899,9 +972,15 @@ func (s *Store) RecordAlbumFailure(deviceID string) bool {
 	if cur < 0 || cur >= n {
 		cur = 0
 	}
-	dev.CurrentAlbumIdx = (cur + 1) % n
-	if next := s.nextAllowedLocked(dev, cur+1); next >= 0 {
-		dev.CurrentAlbumIdx = next
+	switch {
+	case s.sharesOnLocked():
+		// Skipping the album must not break the split across platforms.
+		dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, cur, s.rng)
+	default:
+		dev.CurrentAlbumIdx = (cur + 1) % n
+		if next := s.nextAllowedLocked(dev, cur+1); next >= 0 {
+			dev.CurrentAlbumIdx = next
+		}
 	}
 	dev.ConsecutiveFails = 0
 	dev.CurrentState = "WatchdogSkippedAlbum"
@@ -932,18 +1011,36 @@ func (s *Store) HasCatalogItem(id string) bool {
 }
 
 // pickAlbumLocked chooses a random album index for deviceID, among the
-// albums of the platforms turned on for it. It never returns exclude (the
-// album just finished) when another such album exists, and prefers albums
-// that no other running device is on or about to open, so devices started
-// together spread over the list instead of opening the same album at the
-// same time. With no other album to play it returns exclude when the phone
-// may play it, else 0 (the engine then waits; see MoveToAllowedAlbum).
+// albums of the group playing whose platform the phone may play. With the
+// group's shares on it first chooses the platform (sharePlatformLocked) and
+// picks among that platform's albums, or returns -1 when the phone has to
+// wait for a share (ShortageWait). It never returns exclude (the album just
+// finished) when another such album exists, and prefers albums that no
+// other running device is on or about to open, so devices started together
+// spread over the list instead of opening the same album at the same time.
+// With no other album to play it returns exclude when the phone may play
+// it, else 0 (the engine then waits; see PlaceDevice). A nil rng uses the
+// store's.
 func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) int {
 	n := len(s.data.Catalog)
 	if n == 0 {
 		return 0
 	}
+	if rng == nil {
+		rng = s.rng
+	}
 	dev := s.data.Devices[deviceID]
+	var only models.Platform
+	if g, ok := s.activeGroupLocked(); ok && g.SharesOn() && dev != nil {
+		p, ok := s.sharePlatformLocked(deviceID, g, exclude, rng)
+		if !ok {
+			return -1
+		}
+		only = p
+	}
+	fits := func(i int) bool {
+		return s.allowedLocked(dev, i) && (only == "" || s.data.Catalog[i].Platform == only)
+	}
 	busy := make(map[int]bool)
 	for id, d := range s.data.Devices {
 		if id != deviceID && d.WorkerRunning {
@@ -952,7 +1049,7 @@ func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) in
 	}
 	var free, others []int
 	for i := 0; i < n; i++ {
-		if i == exclude || !s.allowedLocked(dev, i) {
+		if i == exclude || !fits(i) {
 			continue
 		}
 		others = append(others, i)
@@ -965,17 +1062,22 @@ func (s *Store) pickAlbumLocked(deviceID string, exclude int, rng *rand.Rand) in
 		return free[rng.Intn(len(free))]
 	case len(others) > 0:
 		return others[rng.Intn(len(others))]
-	case exclude >= 0 && exclude < n && s.allowedLocked(dev, exclude):
+	case exclude >= 0 && exclude < n && fits(exclude):
 		return exclude
 	}
 	return 0
 }
 
-// allowedLocked reports whether album i of the list may play on dev: its
-// platform is on for the phone and not paused for errors. A nil dev (not
-// saved yet) plays anything.
+// allowedLocked reports whether album i of the list may play on dev: it
+// belongs to the group playing, and its platform is on for the phone and
+// not paused for errors. A nil dev (not saved yet) plays any album of the
+// group.
 func (s *Store) allowedLocked(dev *models.Device, i int) bool {
-	return dev == nil || dev.PlatformUsable(s.data.Catalog[i].Platform, time.Now())
+	it := s.data.Catalog[i]
+	if it.GroupID != s.data.Settings.ActiveGroupID {
+		return false
+	}
+	return dev == nil || dev.PlatformUsable(it.Platform, time.Now())
 }
 
 // nextAllowedLocked is the first album at or after from (wrapping round the
@@ -991,49 +1093,85 @@ func (s *Store) nextAllowedLocked(dev *models.Device, from int) int {
 	return -1
 }
 
-// MoveToAllowedAlbum makes sure a device is on an album of a platform
-// turned on for it, moving it off one that was turned off (to a random
-// album with RandomAlbumOrder and an rng, else the next one in the list).
-// It reports false when the list has no album the phone may play.
-func (s *Store) MoveToAllowedAlbum(deviceID string, rng *rand.Rand) bool {
+// Placement is what PlaceDevice did with a phone.
+type Placement int
+
+const (
+	// Placed: the phone is on an album it may play.
+	Placed Placement = iota
+	// NoAlbum: no album of the group playing may play on the phone (its
+	// platforms are off or paused, or the group has no album of them).
+	NoAlbum
+	// WaitForShare: the group keeps its shares exactly (ShortageWait) and
+	// every platform the phone can play already has its share of phones.
+	// The phone is not placed (CurrentAlbumIdx -1) until one has room.
+	WaitForShare
+)
+
+// PlaceDevice makes sure a device is on an album it may play: one of the
+// group playing, of a platform turned on for it and not paused. A device
+// that is not (not placed yet, its platform just turned off or paused, the
+// group just changed) is moved to a random album (by share when the group
+// has shares; with RandomAlbumOrder and an rng), else to the next one in
+// the list.
+func (s *Store) PlaceDevice(deviceID string, rng *rand.Rand) Placement {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dev, ok := s.data.Devices[deviceID]
 	n := len(s.data.Catalog)
 	if !ok || n == 0 {
-		return false
+		return NoAlbum
 	}
-	cur := max(dev.CurrentAlbumIdx, 0) % n
-	if s.allowedLocked(dev, cur) {
-		return true
+	cur := dev.CurrentAlbumIdx
+	if cur >= 0 && cur < n && s.allowedLocked(dev, cur) {
+		return Placed
 	}
-	next := s.nextAllowedLocked(dev, cur)
+	if s.nextAllowedLocked(dev, 0) < 0 {
+		return NoAlbum
+	}
+	var next int
+	if r := s.pickRNGLocked(rng); r != nil {
+		next = s.pickAlbumLocked(deviceID, -1, r)
+	} else {
+		next = s.nextAllowedLocked(dev, max(cur, 0))
+	}
 	if next < 0 {
-		return false
-	}
-	if s.data.Settings.RandomAlbumOrder && rng != nil {
-		next = s.pickAlbumLocked(deviceID, -1, rng)
+		if dev.CurrentAlbumIdx != -1 {
+			dev.CurrentAlbumIdx = -1
+			dev.CurrentTrackNum = 0
+			dev.CurrentTracks = 0
+			s.markDirtyLocked()
+		}
+		return WaitForShare
 	}
 	dev.CurrentAlbumIdx = next
 	dev.CurrentTrackNum = 0
 	dev.CurrentTracks = 0
 	s.markDirtyLocked()
-	return true
+	return Placed
+}
+
+// MoveToAllowedAlbum is PlaceDevice reporting only whether the device is
+// now on an album it may play.
+func (s *Store) MoveToAllowedAlbum(deviceID string, rng *rand.Rand) bool {
+	return s.PlaceDevice(deviceID, rng) == Placed
 }
 
 // RandomizeStartAlbum picks a random starting album when RandomAlbumOrder
-// is enabled so devices started together do not play in lockstep.
+// is enabled so devices started together do not play in lockstep. With
+// the group's shares on it picks by share.
 func (s *Store) RandomizeStartAlbum(deviceID string, rng *rand.Rand) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.data.Settings.RandomAlbumOrder || rng == nil {
+	r := s.pickRNGLocked(rng)
+	if r == nil {
 		return
 	}
 	dev, ok := s.data.Devices[deviceID]
 	if !ok {
 		return
 	}
-	dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, -1, rng)
+	dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, -1, r)
 	dev.CurrentTrackNum = 0
 	dev.CurrentTracks = 0
 	dev.LastSeen = time.Now()
@@ -1043,8 +1181,9 @@ func (s *Store) RandomizeStartAlbum(deviceID string, rng *rand.Rand) {
 // AdvanceAlbum moves a device past the album it just finished. The position
 // is looked up by ID in the current list, so an import or delete that
 // happened while the album was playing is not overwritten by a stale index.
-// With RandomAlbumOrder on (and an rng), the next album is random and never
-// the one just finished; otherwise it is the following album in the list.
+// With RandomAlbumOrder on (and an rng), or the group's shares on, the next
+// album is random and never the one just finished; otherwise it is the
+// following album in the list.
 func (s *Store) AdvanceAlbum(deviceID string, finished models.MediaItem, rng *rand.Rand) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1066,15 +1205,14 @@ func (s *Store) AdvanceAlbum(deviceID string, finished models.MediaItem, rng *ra
 	// hold the same album under its link.
 	finishedIdx := s.indexOfLocked(finished)
 
-	switch {
-	case s.data.Settings.RandomAlbumOrder && rng != nil:
-		dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, finishedIdx, rng)
-	case finishedIdx >= 0:
+	if r := s.pickRNGLocked(rng); r != nil {
+		dev.CurrentAlbumIdx = s.pickAlbumLocked(deviceID, finishedIdx, r)
+	} else if finishedIdx >= 0 {
 		dev.CurrentAlbumIdx = (finishedIdx + 1) % n
 		if next := s.nextAllowedLocked(dev, finishedIdx+1); next >= 0 {
 			dev.CurrentAlbumIdx = next
 		}
-	case dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n:
+	} else if dev.CurrentAlbumIdx < 0 || dev.CurrentAlbumIdx >= n {
 		dev.CurrentAlbumIdx = max(s.nextAllowedLocked(dev, 0), 0)
 	}
 	s.markDirtyLocked()
