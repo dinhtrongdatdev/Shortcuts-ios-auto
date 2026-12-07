@@ -29,14 +29,48 @@ import (
 // Every link form tried, how the app handles amznmp3:// and how to test
 // again on an iPhone: music-orchestrator-system/docs/AMAZON_MUSIC.md. Keep it
 // current when this changes.
+//
+// YouTube playlist pages (<host>/playlist?list=<id>) become the player
+// link <host>/watch?list=<id>, which starts the playlist at its first
+// track. The page link only shows the playlist, and the Play pressed after
+// it resumed whatever the app had queued before: the last album, often
+// mid-song. Play is still pressed after the new link (PlaysOnOpen stays
+// false) in case it leaves the player paused; the queue is then the
+// playlist from its first track, so Play starts it there. Watch links
+// (watch?v=...) and youtu.be links already name what plays and go out
+// unchanged. See music-orchestrator-system/docs/YOUTUBE.md.
 func LaunchURL(platform Platform, rawURL string) string {
-	if platform != PlatformAmazonMusic {
-		return rawURL
-	}
-	if link, ok := amazonAppLink(rawURL); ok {
-		return link
+	switch platform {
+	case PlatformAmazonMusic:
+		if link, ok := amazonAppLink(rawURL); ok {
+			return link
+		}
+	case PlatformYouTube:
+		if link, ok := youtubePlayLink(rawURL); ok {
+			return link
+		}
 	}
 	return rawURL
+}
+
+// youtubePlayLink turns <host>/playlist?list=<id> on youtube.com or any
+// of its subdomains (music., www., m.) into <host>/watch?list=<id>. The
+// host is kept, so the same app opens it (music.youtube.com: YouTube
+// Music); so are the other parameters. The #fragment is dropped.
+func youtubePlayLink(rawURL string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "youtube.com" && !strings.HasSuffix(host, ".youtube.com") {
+		return "", false
+	}
+	if strings.TrimRight(u.Path, "/") != "/playlist" || u.Query().Get("list") == "" {
+		return "", false
+	}
+	u.Path, u.RawPath, u.Fragment, u.RawFragment = "/watch", "", "", ""
+	return u.String(), true
 }
 
 // PlaysOnOpen reports whether opening the album's link starts the music by

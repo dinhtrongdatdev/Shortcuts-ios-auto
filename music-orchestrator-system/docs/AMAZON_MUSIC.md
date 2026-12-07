@@ -1,6 +1,6 @@
 # Amazon Music: tự phát album/playlist trên iPhone
 
-Tài liệu này ghi lại cách server làm cho app Amazon Music trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Amazon đổi. **Mỗi khi sửa phần Amazon Music, cập nhật tài liệu này** (mục 8 ghi lịch sử). Tài liệu tương tự cho Spotify: [`SPOTIFY.md`](SPOTIFY.md).
+Tài liệu này ghi lại cách server làm cho app Amazon Music trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Amazon đổi. **Mỗi khi sửa phần Amazon Music, cập nhật tài liệu này** (mục 8 ghi lịch sử). Tài liệu tương tự cho Spotify: [`SPOTIFY.md`](SPOTIFY.md), cho YouTube: [`YOUTUBE.md`](YOUTUBE.md).
 
 Không dùng Amazon Music API hay tài khoản developer của Amazon: chỉ dùng link riêng của app Amazon Music và phím tắt `MusicBridgeRunner`.
 
