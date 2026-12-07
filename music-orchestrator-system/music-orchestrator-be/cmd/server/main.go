@@ -116,6 +116,14 @@ func main() {
 	mux.HandleFunc("PUT /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.UpdateCatalogItem))
 	mux.HandleFunc("DELETE /api/v1/admin/catalog/{id}", authMgr.RequireAdminAPI(h.DeleteCatalogItem))
 
+	mux.HandleFunc("GET /api/v1/admin/groups", authMgr.RequireAdminAPI(h.ListGroups))
+	mux.HandleFunc("POST /api/v1/admin/groups", authMgr.RequireAdminAPI(h.CreateGroup))
+	mux.HandleFunc("PUT /api/v1/admin/groups/{id}", authMgr.RequireAdminAPI(h.UpdateGroup))
+	mux.HandleFunc("DELETE /api/v1/admin/groups/{id}", authMgr.RequireAdminAPI(h.DeleteGroup))
+	mux.HandleFunc("PUT /api/v1/admin/groups/{id}/rules", authMgr.RequireAdminAPI(h.SetGroupRules))
+	mux.HandleFunc("GET /api/v1/admin/allocation", authMgr.RequireAdminAPI(h.GetAllocation))
+	mux.HandleFunc("GET /api/v1/admin/stats", authMgr.RequireAdminAPI(h.GetStats))
+
 	mux.HandleFunc("GET /api/v1/admin/telemetry", authMgr.RequireAdminAPI(h.ListTelemetry))
 	mux.HandleFunc("GET /api/v1/admin/telemetry/export.csv", authMgr.RequireAdminAPI(h.ExportTelemetryCSV))
 

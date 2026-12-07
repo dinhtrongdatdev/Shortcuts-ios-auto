@@ -1,28 +1,80 @@
-let cachedTelemetry = [];
-let cachedDevices = [];
-let defaultPollSec = 6;
+// Music Orchestrator dashboard: one page with every section (Thiết bị,
+// Phân bổ máy, Cần xử lý, Nhóm album, Nhật ký; Cài đặt folds out of the top
+// bar), refreshed every 5 seconds. Actions that change what phones do ask
+// first. Plain JS, no build step.
 
-// Same rule as the server: no poll for this long means Shortcuts stopped.
-function shortcutStaleSec() {
-  return Math.max(45, 2 * defaultPollSec + 20);
+// ---------- State ----------
+
+let cachedDevices = [];
+let cachedCatalog = [];
+let cachedGroups = [];
+let cachedTelemetry = [];
+let cachedAlloc = null;
+let cachedListens = null;
+let defaultPollSec = 6;
+let shortageMode = "share";
+let alertEnabled = false;
+
+let devFilter = "all";
+let drawerId = null;
+// The group the album list and add dialogs are open for.
+let selectedGroupId = "";
+// Per group: the % typed but not saved yet, and its album list as edited
+// but not saved yet.
+const shareDraft = {};
+const linkDraft = {};
+// The % filled in for a group that has none saved yet.
+const DEFAULT_SHARES = { apple_music: 50, amazon_music: 30, spotify: 10, youtube: 10 };
+let addMode = "append";
+let logKindFilter = "all";
+let logPage = 1;
+const LOG_PAGE_SIZE = 30;
+// How long the iPhone shows the ping: models.IdentifyDurationSec.
+const IDENTIFY_SEC = 60;
+
+// The music platforms, in the server's order (models.AllPlatforms).
+const PLATFORMS = [
+  { id: "apple_music", label: "Apple Music", short: "Apple", color: "var(--apple)" },
+  { id: "spotify", label: "Spotify", short: "Spotify", color: "var(--spotify)" },
+  { id: "amazon_music", label: "Amazon Music", short: "Amazon", color: "var(--amazon)" },
+  { id: "youtube", label: "YouTube Music", short: "YouTube", color: "var(--youtube)" },
+];
+
+// Small platform icons (simple shapes, not the brands' logos), drawn in
+// currentColor inside the 12px box of a platform button.
+const PICON = (body) => `<svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">${body}</svg>`;
+const PLATFORM_ICON = {
+  apple_music: PICON(`<path d="M6.3 11.4V4.2l6-1.4v7.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4.6" cy="11.5" r="1.8" fill="currentColor"/><circle cx="10.6" cy="10.1" r="1.8" fill="currentColor"/>`),
+  spotify: PICON(`<path d="M3.2 5.9c3.1-1 6.6-.8 9.6.8M3.9 8.4c2.7-.8 5.4-.6 7.9.7M4.6 10.9c2.1-.6 4.2-.4 6.1.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`),
+  amazon_music: PICON(`<circle cx="7.4" cy="6.2" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.7 3.9v4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2.8 10.4c3.2 2.1 7.2 2.1 10.4 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.4 9.6l1.9.7-.5 1.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`),
+  youtube: PICON(`<path d="M5.8 4.2v7.6l6.4-3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>`),
+};
+
+const ICON = {
+  pencil: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>`,
+  trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`,
+  close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>`,
+  more: `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`,
+  pin: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg>`,
+  disc: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>`,
+};
+
+// ---------- Small helpers ----------
+
+function escapeHtml(str) {
+  return String(str ?? "").replace(/[&<>"']/g, m => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[m]));
 }
 
 let toastTimer = null;
-
 // ms: how long to show it; longer for errors that explain what to do.
-function showToast(msg, ms = 3000) {
+function showToast(msg, ms = 3200) {
   const el = document.getElementById("toast");
   el.innerText = msg;
   el.style.display = "block";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.style.display = "none"; }, ms);
-}
-
-function switchTab(tabName, btnEl) {
-  document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-  document.getElementById("tab-" + tabName).classList.add("active");
-  if (btnEl) btnEl.classList.add("active");
 }
 
 async function apiFetch(url, options = {}) {
@@ -37,9 +89,148 @@ async function apiFetch(url, options = {}) {
   return res;
 }
 
+// Calls the API and returns [ok, data]; a failure shows its error.
+async function api(url, method = "GET", body, failText = "Không thực hiện được") {
+  const res = await apiFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+  let data = {};
+  try { data = await res.json(); } catch (e) { data = {}; }
+  if (!res.ok) showToast("Lỗi: " + (data.error || failText), 6000);
+  return [res.ok, data];
+}
+
+// Replaces an element's HTML only when it changed, so a list does not
+// flicker or lose the element being clicked on every refresh.
+function setHtml(el, html) {
+  if (typeof el === "string") el = document.getElementById(el);
+  if (!el || el._html === html) return;
+  el.innerHTML = html;
+  el._html = html;
+}
+
+// Go encodes an unset time.Time as year 1.
+function secondsAgo(ts) {
+  if (!ts || String(ts).startsWith("0001-")) return null;
+  const t = new Date(ts).getTime();
+  if (isNaN(t)) return null;
+  return Math.max(0, Math.round((Date.now() - t) / 1000));
+}
+
+function secondsUntil(ts) {
+  if (secondsAgo(ts) === null) return null;
+  return Math.round((new Date(ts).getTime() - Date.now()) / 1000);
+}
+
+function fmtDur(sec) {
+  if (sec < 60) return `${sec} giây`;
+  if (sec < 3600) return `${Math.floor(sec / 60)} phút`;
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return m ? `${h} giờ ${m} phút` : `${h} giờ`;
+}
+
+function fmtAgo(sec) {
+  return sec < 5 ? "vừa xong" : `${fmtDur(sec)} trước`;
+}
+
+function hhmm(ts) {
+  return new Date(ts).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+function platformOf(id) {
+  return PLATFORMS.find(p => p.id === id) || { id, label: id || "?", short: id || "?", color: "var(--off-dot)" };
+}
+
+function platformLabel(id) { return platformOf(id).label; }
+
+// Same rounding as PlaybackRule.TrackRange on the server.
+function pctOf(total, pct) {
+  return Math.max(1, Math.floor((total * pct + 50) / 100));
+}
+
+function rangeText(lo, hi) {
+  return lo === hi ? `${lo}` : `${lo}–${hi}`;
+}
+
+// Same rule as the server: no poll for this long means Shortcuts stopped.
+function shortcutStaleSec() {
+  return Math.max(45, 2 * defaultPollSec + 20);
+}
+
+// The name shown for a phone: the one typed on the dashboard, else the
+// iPhone's own name. Same rule as Device.Label on the server.
+function deviceLabel(d) {
+  return (d.display_name || (d.name || "").trim());
+}
+
+// "Máy 01 (ID abc…)" for toasts and confirms; the ID alone when unnamed.
+function deviceNameOf(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  const label = d ? deviceLabel(d) : "";
+  return label ? `${label} (${id})` : id;
+}
+
+function shortName(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  return (d && deviceLabel(d)) || id;
+}
+
+function switchHtml(on, label, onclick, small = false) {
+  return `<button class="sw${small ? " sm" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" onclick="${onclick}"><span class="knob"></span></button>`;
+}
+
+// ---------- Settings panel ----------
+
+function toggleSettings(open) {
+  const el = document.getElementById("settingsPanel");
+  el.hidden = open === undefined ? !el.hidden : !open;
+  document.getElementById("settingsToggle").setAttribute("aria-expanded", String(!el.hidden));
+}
+
+function openSettings() { toggleSettings(true); }
+
+// ---------- Dialogs ----------
+
+function closeDialog(id) {
+  const d = document.getElementById(id);
+  if (d.open) d.close();
+}
+
+// A confirmation in the page's own style instead of the browser's confirm().
+// Resolves true when the person agrees.
+function askConfirm({ title, message, ok = "Đồng ý", danger = false }) {
+  return new Promise(resolve => {
+    const dlg = document.getElementById("confirmDialog");
+    document.getElementById("confirmTitle").innerText = title;
+    document.getElementById("confirmMsg").innerText = message || "";
+    const yes = document.getElementById("confirmYes");
+    const no = document.getElementById("confirmNo");
+    yes.innerText = ok;
+    yes.className = "btn " + (danger ? "danger-solid" : "primary");
+    const done = (v) => {
+      yes.onclick = null; no.onclick = null; dlg.onclose = null;
+      if (dlg.open) dlg.close();
+      resolve(v);
+    };
+    yes.onclick = () => done(true);
+    no.onclick = () => done(false);
+    dlg.onclose = () => done(false);
+    dlg.showModal();
+    no.focus();
+  });
+}
+
+// ---------- Loading ----------
+
 async function refreshAll() {
   try {
-    await Promise.all([loadSettings(), loadDevices(), loadCatalog(), loadTelemetry()]);
+    await Promise.all([
+      loadSettings(),
+      loadGroups().then(loadCatalog),
+      loadDevices(),
+      loadTelemetry(),
+      loadAllocation(),
+      loadStats(),
+    ]);
+    renderDevices();
   } catch (e) {
     console.error(e);
   }
@@ -49,24 +240,8 @@ async function loadSettings() {
   const res = await apiFetch("/api/v1/admin/settings");
   if (!res.ok) return;
   const data = await res.json();
-  document.getElementById("defaultPassAlert").style.display = data.admin.must_change_pass ? "flex" : "none";
-  defaultPollSec = data.settings.default_poll_sec || 6;
-  // Don't overwrite the form while the admin is editing it.
-  if (!document.getElementById("settingsForm").contains(document.activeElement)) {
-    document.getElementById("defaultPoll").value = data.settings.default_poll_sec;
-    document.getElementById("alertEnabled").checked = !!data.settings.alert_enabled;
-    document.getElementById("alertOfflineAfter").value = data.settings.alert_offline_after_sec || 90;
-    document.getElementById("alertOnRecovery").checked = !!data.settings.alert_on_recovery;
-    document.getElementById("telegramChatId").value = data.settings.telegram_chat_id || "";
-    // The saved bot token is never sent back: the box stays empty and an
-    // empty box keeps it.
-    const token = document.getElementById("telegramBotToken");
-    token.value = "";
-    token.placeholder = data.settings.telegram_bot_token_set ? "•••••••• đã lưu (để trống để giữ nguyên)" : "123456789:AAH...";
-    document.getElementById("telegramTokenHint").innerText = data.settings.telegram_bot_token_set
-      ? "Đã lưu một bot token. Chỉ nhập khi muốn đổi sang bot khác."
-      : "";
-  }
+  document.getElementById("passBanner").hidden = !data.admin.must_change_pass;
+  fillSettings(data.settings);
 }
 
 async function loadDevices() {
@@ -78,241 +253,71 @@ async function loadDevices() {
   devices.sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b), "vi", { numeric: true, sensitivity: "base" })
     || a.id.localeCompare(b.id));
   cachedDevices = devices;
-  renderPlatformIssues();
+  renderDevices();
+  renderDrawer();
+}
 
-  document.getElementById("statTotalDev").innerText = devices.length;
-  document.getElementById("statOnlineDev").innerText = devices.filter(d => d.online).length;
-  document.getElementById("statRunningDev").innerText = devices.filter(d => d.worker_running).length;
-
-  const tbody = document.getElementById("deviceTableBody");
-  if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" style="color:var(--muted); text-align:center;">Chưa có thiết bị nào kết nối. Hãy mở app MusicBridge trên iPhone và bấm Kết nối.</td></tr>`;
-    return;
+async function loadGroups() {
+  const res = await apiFetch("/api/v1/admin/groups");
+  if (!res.ok) return;
+  cachedGroups = await res.json();
+  if (!selectedGroup()) {
+    const g = cachedGroups.find(x => x.enabled) || cachedGroups[0];
+    selectedGroupId = g ? g.id : "";
   }
-
-  tbody.innerHTML = devices.map(d => `
-    <tr>
-      <td>
-        <div class="dev-name">
-          <strong>${escapeHtml(deviceLabel(d) || d.id)}</strong>
-          <button class="icon-btn" data-id="${escapeHtml(d.id)}" onclick="openRenameDialog(this.dataset.id)" title="Đổi tên hiển thị">✏️</button>
-        </div>
-        <small class="sub" style="color:var(--muted)">📱 Tên iPhone: <span style="color:var(--text)">${d.name ? escapeHtml(d.name) : "chưa báo tên"}</span></small>
-        <small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)} • ${escapeHtml(d.os_version || "iOS")}</small>
-      </td>
-      <td><span class="badge ${d.online ? 'online' : 'offline'}">${d.online ? 'ONLINE' : 'OFFLINE'}</span>${playbackHtml(d)}${offlineForHtml(d)}${duplicateIdHtml(d)}${identifyHtml(d)}</td>
-      <td>
-        <span>${escapeHtml(d.current_state || "Idle")}</span><br>
-        <small style="color:var(--primary)">${escapeHtml(d.current_title || "-")}</small>
-        ${switchNoteHtml(d)}
-        ${shortcutStatusHtml(d)}
-      </td>
-      <td>${platformSwitchesHtml(d)}</td>
-      <td><div class="actions" style="align-items:center; justify-content:space-between;">
-        ${deviceSwitchHtml(d)}
-        <span class="actions">
-          ${identifyButtonHtml(d)}
-          <button class="btn danger sm" data-id="${escapeHtml(d.id)}" onclick="deleteDevice(this.dataset.id)">Xóa</button>
-        </span>
-      </div></td>
-    </tr>
-  `).join("");
+  renderGroups();
 }
 
-// The name shown for a phone: the one typed on the dashboard, else the
-// iPhone's own name. Same rule as Device.Label on the server.
-function deviceLabel(d) {
-  return (d.display_name || (d.name || "").trim());
+async function loadCatalog() {
+  const res = await apiFetch("/api/v1/admin/catalog");
+  if (!res.ok) return;
+  cachedCatalog = await res.json();
+  renderGroups();
+  if (document.getElementById("rhythmDialog").open) renderRhythm(false);
 }
 
-// --- Rename a phone (display name on the dashboard only) ---
-
-let renamingDeviceId = null;
-
-function openRenameDialog(id) {
-  const d = cachedDevices.find(x => x.id === id);
-  if (!d) return showToast("Thiết bị này không còn trong danh sách");
-  renamingDeviceId = id;
-  document.getElementById("renameIphoneName").innerText = d.name || "chưa báo tên";
-  document.getElementById("renameDeviceId").innerText = d.id;
-  const input = document.getElementById("renameInput");
-  input.value = d.display_name || "";
-  input.placeholder = d.name || "VD: Máy 01";
-  document.getElementById("renameDialog").showModal();
-  input.focus();
-  input.select();
-}
-
-function closeRenameDialog() {
-  document.getElementById("renameDialog").close();
-  renamingDeviceId = null;
-}
-
-// Drops the typed name and saves: the phone shows its iPhone name again.
-function useIphoneName() {
-  document.getElementById("renameInput").value = "";
-  document.getElementById("renameForm").requestSubmit();
-}
-
-document.getElementById("renameForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const id = renamingDeviceId;
-  const displayName = document.getElementById("renameInput").value.trim();
-  const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    body: JSON.stringify({ display_name: displayName })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được tên"));
-  closeRenameDialog();
-  showToast(data.display_name ? `Đã đổi tên hiển thị thành "${data.display_name}"` : "Đã bỏ tên hiển thị: dùng lại tên iPhone");
-  await loadDevices();
+async function loadTelemetry() {
+  const res = await apiFetch("/api/v1/admin/telemetry");
+  if (!res.ok) return;
+  cachedTelemetry = await res.json();
   renderTelemetry();
-});
-
-// --- Identify ping: find which physical iPhone a row is ---
-
-// How long the iPhone shows the ping: models.IdentifyDurationSec.
-const IDENTIFY_SEC = 60;
-
-// The 📍 Ping button: the iPhone (app v4.5+) shows this row's name full
-// screen and as a notification until someone taps "Đã thấy" there.
-function identifyButtonHtml(d) {
-  let title = `Hiện tên máy này trên chính iPhone đó (${IDENTIFY_SEC} giây hoặc tới khi bấm Đã thấy) để biết đây là máy nào`;
-  let disabled = "";
-  if (!d.online) {
-    title = "iPhone đang offline: chỉ ping được máy đang kết nối";
-    disabled = "disabled";
-  } else if (!d.supports_identify) {
-    title = `App trên máy này là bản ${d.client_version || "cũ"}: cần bản 4.5 trở lên để ping`;
-    disabled = "disabled";
-  }
-  return `<button class="btn secondary sm" data-id="${escapeHtml(d.id)}" onclick="identifyDevice(this)" title="${escapeHtml(title)}" ${disabled}>📍 Ping</button>`;
 }
 
-async function identifyDevice(btn) {
-  const id = btn.dataset.id;
-  btn.disabled = true;
-  try {
-    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/identify`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không ping được"));
-    showToast(`Đã ping ${deviceNameOf(id)}: iPhone hiện "${data.label}" trong ${data.duration_sec} giây`);
-    loadDevices();
-    refreshDevicesSoon();
-    loadTelemetry();
-  } finally {
-    btn.disabled = false;
-  }
+async function loadAllocation() {
+  const res = await apiFetch("/api/v1/admin/allocation");
+  if (!res.ok) return;
+  cachedAlloc = await res.json();
+  renderAllocation();
 }
 
-// The last ping of a phone and what its iPhone answered, for 10 minutes.
-function identifyHtml(d) {
-  const sec = secondsAgo(d.identify_at);
-  if (sec === null || sec > 600 || !d.identify_state) return "";
-  const at = new Date(d.identify_at).toLocaleTimeString();
-  switch (d.identify_state) {
-    case "sent":
-      // The phone answers within a second when it gets the ping.
-      return sec <= 20
-        ? `<span class="sub" style="color:var(--primary)">📍 Đã gửi ping, chờ iPhone hiện cảnh báo…</span>`
-        : `<span class="sub warn-text">📍 Ping lúc ${at}: iPhone không báo đã hiện cảnh báo</span>`;
-    case "shown":
-      return sec <= IDENTIFY_SEC
-        ? `<span class="sub" style="color:var(--primary)">📍 iPhone đang hiện cảnh báo (còn ${IDENTIFY_SEC - sec}s)</span>`
-        : `<span class="sub warn-text">📍 Đã hiện cảnh báo lúc ${at}, chưa ai bấm Đã thấy</span>`;
-    case "seen":
-      return `<span class="sub ok-text">✅ Đã có người bấm Đã thấy trên iPhone lúc ${at}</span>`;
-    case "expired":
-      return `<span class="sub warn-text">⌛ Hết ${IDENTIFY_SEC} giây lúc ${at}, chưa ai bấm Đã thấy</span>`;
-  }
-  return "";
+async function loadStats() {
+  const res = await apiFetch("/api/v1/admin/stats");
+  if (!res.ok) return;
+  cachedListens = (await res.json()).listens;
+  const l = cachedListens || { total: 0, by_platform: {} };
+  document.getElementById("tListens").innerText = (l.total || 0).toLocaleString("vi-VN");
+  const parts = PLATFORMS.filter(p => (l.by_platform || {})[p.id]).map(p => `${p.short} ${l.by_platform[p.id].toLocaleString("vi-VN")}`);
+  document.getElementById("tListensTile").title = "Bài đã nghe hết thời gian nghe, tính từ 0 giờ (giờ server)" + (parts.length ? ". " + parts.join(" · ") : "");
 }
 
-// Whether music is playing on the iPhone, as the app (v4.2+) reports it.
-// Only meaningful while the phone is connected.
-function playbackHtml(d) {
-  if (!d.online) return "";
-  if (!d.supports_playback) {
-    return `<span class="sub" style="color:var(--muted)">Nhạc: không rõ đang phát hay dừng (app iOS cũ, cần cập nhật)</span>`;
-  }
-  const sec = secondsAgo(d.playback_state_at);
-  const when = sec === null ? "" : ` <span style="color:var(--muted)">• ${fmtAgo(sec)}</span>`;
-  if (d.playback_state === "playing") return `<span class="sub ok-text">▶ Đang phát nhạc${when}</span>`;
-  if (d.playback_state === "paused") return `<span class="sub warn-text">⏸ Nhạc đang dừng${when}</span>`;
-  return `<span class="sub" style="color:var(--muted)">Nhạc: chờ iPhone báo trạng thái…</span>`;
+// The iPhone reports the new playback state a moment after it gets the
+// command; look again then instead of waiting for the 5s refresh.
+function refreshDevicesSoon() {
+  setTimeout(loadDevices, 1500);
+  setTimeout(loadDevices, 4000);
 }
 
-// The On/Off switch of a phone. On: the server plays on it and keeps
-// retrying until music plays, also after drops and restarts. Off: playback
-// ends and the music is paused.
-function deviceSwitchHtml(d) {
-  const on = !!(d.enabled || d.worker_running);
-  const title = on
-    ? "Đang bật: bấm để tắt (dừng phát nhạc)"
-    : "Đang tắt: bấm để bật (tự phát nhạc, tự thử lại tới khi phát được)";
-  return `<label class="switch" title="${title}">
-      <input type="checkbox" data-id="${escapeHtml(d.id)}" ${on ? "checked" : ""} onchange="setDeviceEnabled(this)" />
-      <span class="track"></span>
-      <span class="switch-label">${on ? "Bật" : "Tắt"}</span>
-    </label>`;
+// ---------- Devices: state of a phone ----------
+
+function deviceOn(d) {
+  return !!(d.enabled || d.worker_running);
 }
 
-async function setDeviceEnabled(input) {
-  const id = input.dataset.id;
-  const on = input.checked;
-  input.disabled = true;
-  try {
-    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/${on ? "start" : "stop"}`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast("Lỗi: " + (data.error || "Không đổi được trạng thái"));
-    } else if (on) {
-      showToast(data.waiting
-        ? `Đã bật ${deviceNameOf(id)}: iPhone đang offline, sẽ tự phát khi kết nối`
-        : `Đã bật ${deviceNameOf(id)}: đang phát nhạc, tự thử lại tới khi phát được`);
-    } else {
-      showToast(`Đã tắt ${deviceNameOf(id)}: dừng phát nhạc`);
-    }
-  } finally {
-    await loadDevices();
-    refreshDevicesSoon();
-    loadTelemetry();
-  }
+function shortcutStale(d) {
+  if (!d.supports_ack) return false;
+  const p = secondsAgo(d.last_shortcut_poll_at);
+  return p === null || p > shortcutStaleSec();
 }
-
-// --- Platforms per phone ---
-
-// The music platforms, in the server's order (models.AllPlatforms).
-const PLATFORMS = [
-  { id: "apple_music", label: "Apple Music" },
-  { id: "spotify", label: "Spotify" },
-  { id: "amazon_music", label: "Amazon Music" },
-  { id: "youtube", label: "YouTube Music" },
-];
-
-// One switch per platform. Off: the server opens no album of that
-// platform on this phone (its app is not installed, say).
-function platformSwitchesHtml(d) {
-  const off = d.disabled_platforms || [];
-  const rows = PLATFORMS.map(p => {
-    const on = !off.includes(p.id);
-    const issue = on ? pausedIssues(d).find(i => i.platform === p.id) : null;
-    let title = on
-      ? `Đang bật: máy này phát album ${p.label}. Bấm để tắt nếu iPhone không cài app ${p.label}.`
-      : `Đang tắt: máy này không mở album ${p.label}. Bấm để bật.`;
-    if (issue) title = `Đang ngừng vì lỗi: ${issue.message}. ${retryText(issue)}. ` + title;
-    const mark = !issue ? "" : (waitsForApp(issue) ? "⚠️ chưa cài app" : "⚠️ lỗi tài khoản");
-    return `<label class="switch mini" title="${escapeHtml(title)}">
-        <input type="checkbox" data-id="${escapeHtml(d.id)}" data-platform="${p.id}" ${on ? "checked" : ""} onchange="setDevicePlatform(this)" />
-        <span class="track"></span>
-        <span class="plat-name">${p.label}${mark ? ` <span class="plat-warn">${mark}</span>` : ""}</span>
-      </label>`;
-  }).join("");
-  return `<div class="plat-list">${rows}</div>${platformNoteHtml(d)}`;
-}
-
-// --- Platforms failing on a phone (paused by the server) ---
 
 // The phone's platforms paused for errors (server: models.PlatformIssue
 // with level > 0), leaving out those turned off on the dashboard.
@@ -327,473 +332,197 @@ function waitsForApp(issue) {
   return issue.reason === "not_installed";
 }
 
-// Paused for albums that did not play (most likely a logged-out account)
-// until "Đã sửa tài khoản": blocked_until is the year 9999 (models.NoRetry).
-function waitsForFix(issue) {
-  return issue.reason === "silent" && issue.level > 0 && new Date(issue.blocked_until).getUTCFullYear() >= 9999;
-}
-
-function platformLabel(id) {
-  const p = PLATFORMS.find(x => x.id === id);
-  return p ? p.label : id;
-}
-
-// Seconds until ts (negative once passed), or null when unset.
-function secondsUntil(ts) {
-  const ago = secondsAgo(ts);
-  if (ago === null) return null;
-  return Math.round((new Date(ts).getTime() - Date.now()) / 1000);
-}
-
-// What ends the pause: the app installed, "Đã sửa tài khoản", or (pauses
-// saved before 06/12/2026) a time; then "Đang thử lại" until an album of
-// the platform plays (cleared) or fails (paused again).
-function retryText(issue) {
-  if (waitsForApp(issue)) return "Tự gỡ khi iPhone báo đã cài app";
-  if (waitsForFix(issue)) return "Chờ bấm Đã sửa tài khoản";
+// A pause whose retry already started: waiting for the next album of it.
+function retrying(issue) {
+  if (waitsForApp(issue)) return false;
   const left = secondsUntil(issue.blocked_until);
-  if (left === null || left <= 0) return "Đang thử lại: chờ album kế tiếp của nền tảng này";
-  const at = new Date(issue.blocked_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const mins = Math.ceil(left / 60), h = Math.floor(mins / 60), m = mins % 60;
-  const inText = h === 0 ? `${m} phút` : (m === 0 ? `${h} giờ` : `${h} giờ ${m} phút`);
-  return `Tự thử lại lúc ${at} (còn ${inText})`;
+  return left !== null && left <= 0;
 }
 
-// The card "iPhone cần kiểm tra tài khoản" at the top of tab 1: one row
-// per phone with a platform paused for errors, one cell per platform
-// showing its switch (Bật/Tắt) next to its error, so the two can be
-// compared. Always shown, so it can be found while nothing is wrong.
-function renderPlatformIssues() {
-  const devs = cachedDevices.filter(d => pausedIssues(d).length > 0);
-  devs.sort((a, b) => deviceLabel(a).localeCompare(deviceLabel(b), "vi", { numeric: true, sensitivity: "base" }));
-  const title = document.getElementById("platformIssuesTitle");
-  const card = document.getElementById("platformIssuesCard");
-  card.classList.toggle("issue-card", devs.length > 0);
-  title.innerText = devs.length > 0 ? `⚠️ iPhone cần kiểm tra tài khoản (${devs.length})` : "✅ iPhone cần kiểm tra tài khoản (0)";
-  const body = document.getElementById("platformIssuesBody");
+const KINDS = {
+  playing: { label: "Đang phát", cls: "b-ok", dot: "var(--ok-dot)" },
+  running: { label: "Đang chạy", cls: "b-info", dot: "var(--primary)" },
+  waiting: { label: "Đang chờ", cls: "b-info", dot: "var(--primary)" },
+  paused: { label: "Nhạc dừng", cls: "b-warn", dot: "var(--warn-dot)" },
+  shortcut: { label: "Shortcuts dừng", cls: "b-warn", dot: "var(--warn-dot)" },
+  lost: { label: "Mất kết nối", cls: "b-bad", dot: "var(--bad-dot)" },
+  off: { label: "Đang tắt", cls: "b-off", dot: "var(--off-dot)" },
+};
+
+function deviceKind(d) {
+  if (!deviceOn(d)) return "off";
+  if (!d.online) return "lost";
+  if (shortcutStale(d)) return "shortcut";
+  if (d.supports_playback && d.playback_state === "playing") return "playing";
+  if (!d.worker_running || (d.current_state || "").startsWith("Chờ")) return "waiting";
+  if (d.supports_playback && d.playback_state === "paused") return "paused";
+  return "running";
+}
+
+// What needs someone for this phone, most urgent first.
+function deviceIssues(d) {
+  const out = [];
+  if (!deviceOn(d)) return out;
+  if (!d.online) {
+    const sec = secondsAgo(d.offline_since);
+    out.push({ text: sec === null ? "Mất kết nối" : `Mất kết nối ${fmtDur(sec)}`, sev: "bad" });
+    return out;
+  }
+  if (shortcutStale(d)) {
+    out.push({ text: secondsAgo(d.last_shortcut_poll_at) === null ? "Shortcuts chưa chạy" : `Shortcuts dừng từ ${hhmm(d.last_shortcut_poll_at)}`, sev: "warn" });
+  }
+  for (const i of pausedIssues(d)) {
+    if (retrying(i)) continue;
+    const p = platformLabel(i.platform);
+    if (waitsForApp(i)) out.push({ text: `Chưa cài app ${p}`, sev: "warn" });
+    else out.push({ text: `${p}: mở album mà không phát (có thể tài khoản bị thoát)${i.level > 1 ? `, lần ${i.level}` : ""}`, sev: "warn", retry: i.platform });
+  }
+  const dup = secondsAgo(d.duplicate_suspected_at);
+  if (dup !== null && dup <= 600) out.push({ text: "Nghi 2 iPhone dùng chung Device ID", sev: "warn" });
+  return out;
+}
+
+// The album a phone is on (or about to open) and its group's name.
+function deviceAlbum(d) {
+  const it = cachedCatalog[d.current_album_idx];
+  if (!it) return null;
+  const g = cachedGroups.find(x => x.id === it.group_id);
+  return { item: it, group: g ? g.name : "" };
+}
+
+// ---------- Devices: rendering ----------
+
+function renderDevices() {
+  const devs = cachedDevices;
+  const kinds = new Map(devs.map(d => [d.id, deviceKind(d)]));
+  const issues = devs.map(d => ({ d, list: deviceIssues(d) })).filter(x => x.list.length);
+  const issueCount = issues.reduce((n, x) => n + x.list.length, 0);
+
+  document.getElementById("tOnline").innerText = devs.filter(d => d.online).length;
+  document.getElementById("tTotal").innerText = devs.length;
+  document.getElementById("tPlaying").innerText = devs.filter(d => kinds.get(d.id) === "playing").length;
+  document.getElementById("tIssues").innerText = issueCount;
+  document.getElementById("tIssuesTile").classList.toggle("warn", issueCount > 0);
+  document.getElementById("devCount").innerText = `(${devs.length})`;
+
+  // Cần xử lý
+  document.getElementById("issuesTitle").innerText = `Cần xử lý (${issueCount})`;
+  setHtml("issuesList", issueCount === 0
+    ? `<div class="empty ok-text">Không có việc gì cần xử lý</div>`
+    : issues.flatMap(({ d, list }) => list.map(x => `
+    <div class="issue" data-id="${escapeHtml(d.id)}">
+      <span class="dot" style="background:${x.sev === "bad" ? "var(--bad-dot)" : "var(--warn-dot)"}"></span>
+      <strong>${escapeHtml(deviceLabel(d) || d.id)}</strong>
+      <button class="btn sm b-blue" onclick="identifyDevice(this.closest('[data-id]').dataset.id, this)" ${d.online && d.supports_identify ? "" : "disabled"} title="${!d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? "Cần app 4.5 trở lên" : "Hiện tên máy này trên chính iPhone đó")}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping</button>
+      <span class="txt">${escapeHtml(x.text)}</span>
+      ${x.retry ? `<button class="btn sm primary" data-platform="${escapeHtml(x.retry)}" onclick="retryPlatform(this.closest('[data-id]').dataset.id, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone: máy mở lại album của nền tảng này"><i class="fas fa-check" aria-hidden="true"></i>Đã sửa tài khoản</button>` : ""}
+      <button class="btn sm b-gray" onclick="openDrawer(this.closest('[data-id]').dataset.id)"><i class="fas fa-eye" aria-hidden="true"></i>Xem máy</button>
+    </div>`)).join(""));
+
+  // Chips
+  const match = {
+    all: () => true,
+    playing: d => kinds.get(d.id) === "playing",
+    issue: d => deviceIssues(d).length > 0,
+    lost: d => kinds.get(d.id) === "lost",
+    off: d => kinds.get(d.id) === "off",
+  };
+  const chips = [["all", "Tất cả"], ["playing", "Đang phát"], ["issue", "Cần xử lý"], ["lost", "Mất kết nối"], ["off", "Đang tắt"]];
+  setHtml("devChips", chips.map(([k, label]) => `<button class="chip${devFilter === k ? " on" : ""}" style="height:32px" aria-pressed="${devFilter === k}" onclick="setDevFilter('${k}')">${label}<span class="n">${devs.filter(match[k]).length}</span></button>`).join(""));
+
+  // Rows: one phone a row, every action on it.
+  const kw = (document.getElementById("devSearch").value || "").trim().toLowerCase();
+  const shown = devs.filter(match[devFilter] || match.all).filter(d => !kw ||
+    deviceLabel(d).toLowerCase().includes(kw) || (d.name || "").toLowerCase().includes(kw) || d.id.toLowerCase().includes(kw));
   if (devs.length === 0) {
-    body.innerHTML = `<tr><td colspan="${PLATFORMS.length + 1}" style="color:var(--muted)">Không có iPhone nào cần kiểm tra: không nền tảng đang bật nào bị ngừng vì lỗi.</td></tr>`;
+    setHtml("devList", `<div class="empty">Chưa có iPhone nào kết nối. Mở app MusicBridge trên iPhone và bấm Kết nối.</div>`);
     return;
   }
-  body.innerHTML = devs.map(d => `<tr>
-      <td><strong>${escapeHtml(deviceLabel(d) || d.id)}</strong><small class="sub" style="color:var(--muted)">ID: ${escapeHtml(d.id)}${d.online ? "" : " • OFFLINE"}</small></td>
-      ${PLATFORMS.map(p => `<td class="acct-cell">${accountCellHtml(d, p.id)}</td>`).join("")}
-    </tr>`).join("");
-}
-
-// One platform of one phone in the card: its switch, then its error.
-function accountCellHtml(d, platform) {
-  const on = !(d.disabled_platforms || []).includes(platform);
-  const sw = on ? `<span class="badge on">Bật</span>` : `<span class="badge off">Tắt</span>`;
-  const issue = (d.platform_issues || []).find(i => i.platform === platform && i.level > 0);
-  if (!issue) {
-    return `${sw}<small class="sub" style="color:var(--muted)">${on ? "Không lỗi" : "Không mở album (đã tắt)"}</small>`;
+  if (shown.length === 0) {
+    setHtml("devList", `<div class="empty">Không có máy nào khớp.</div>`);
+    return;
   }
-  const attrs = `data-id="${escapeHtml(d.id)}" data-platform="${escapeHtml(platform)}"`;
-  const since = secondsAgo(issue.since);
-  const sinceText = since === null ? "" : `từ ${fmtAgo(since)}`;
-  const why = escapeHtml(issue.message || "");
-  const offNote = on ? "" : `<small class="sub" style="color:var(--muted)">Công tắc đang tắt: bật lại ở cột Nền tảng thì máy mới mở album.</small>`;
-  if (waitsForApp(issue)) {
-    return `${sw} <strong class="warn-text" title="${why}">⚠️ Chưa cài app</strong>
-      <small class="sub" style="color:var(--muted)">${sinceText}. Tự gỡ khi iPhone báo đã cài app.</small>${offNote}`;
-  }
-  const left = secondsUntil(issue.blocked_until);
-  if (left !== null && left <= 0) {
-    return `${sw} <strong title="${why}">⏳ Đang thử lại</strong>
-      <small class="sub" style="color:var(--muted)">Chờ album kế tiếp của nền tảng này; phát được thì hết lỗi.</small>${offNote}`;
-  }
-  const level = issue.level > 1 ? `, lần ${issue.level}` : "";
-  const timed = waitsForFix(issue) ? "" : `<small class="sub" style="color:var(--muted)">${escapeHtml(retryText(issue))}</small>`;
-  return `${sw} <strong class="warn-text" title="${why}">⚠️ Lỗi tài khoản</strong>
-    <small class="sub" style="color:var(--muted)" title="${why}">${sinceText}${level}. Mở album mà không phát.</small>${timed}${offNote}
-    <div class="actions">
-      <button class="btn success sm" ${attrs} onclick="retryPlatform(this)" title="Đã đăng nhập lại (hoặc sửa xong) trên iPhone: server mở lại album của nền tảng này cho máy; album thử phát được thì hết lỗi, không phát thì ngừng lại.">✓ Đã sửa tài khoản</button>
-      ${on ? `<button class="btn danger sm" ${attrs} onclick="turnPlatformOff(this)" title="Tắt hẳn nền tảng này cho máy (như công tắc ở cột Nền tảng)">Tắt hẳn</button>` : ""}
-    </div>`;
-}
-
-async function retryPlatform(btn) {
-  const { id, platform } = btn.dataset;
-  btn.disabled = true;
-  try {
-    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}/platforms/${encodeURIComponent(platform)}/retry`, { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không ghi được"));
-    showToast(`Đã ghi ${platformLabel(platform)} của ${deviceNameOf(id)} là đã sửa: máy mở lại album ${platformLabel(platform)} từ album kế tiếp`, 4000);
-    await loadDevices();
-    loadTelemetry();
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function turnPlatformOff(btn) {
-  const { id, platform } = btn.dataset;
-  const d = cachedDevices.find(x => x.id === id);
-  if (!d) return;
-  const off = new Set(d.disabled_platforms || []);
-  off.add(platform);
-  if (off.size >= PLATFORMS.length) return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
-  if (!confirm(`Tắt hẳn ${platformLabel(platform)} cho ${deviceNameOf(id)}? Máy không mở album ${platformLabel(platform)} nữa cho tới khi bật lại ở cột Nền tảng.`)) return;
-  btn.disabled = true;
-  try {
-    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify({ platforms: { [platform]: false } })
-    });
-    const data = await res.json();
-    if (!res.ok) return showToast("Lỗi: " + (data.error || "Không tắt được nền tảng"));
-    showToast(`Đã tắt ${platformLabel(platform)} cho ${deviceNameOf(id)}`);
-    await loadDevices();
-    loadTelemetry();
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-// Warns when the album list has nothing this phone may play.
-function platformNoteHtml(d) {
-  const off = d.disabled_platforms || [];
-  if (off.length === 0 || cachedCatalog.length === 0) return "";
-  if (cachedCatalog.some(it => !off.includes(it.platform))) return "";
-  return `<span class="sub warn-text">Danh mục không có album nào của nền tảng đang bật: máy này sẽ chờ.</span>`;
-}
-
-async function setDevicePlatform(input) {
-  const id = input.dataset.id;
-  const p = PLATFORMS.find(x => x.id === input.dataset.platform);
-  const d = cachedDevices.find(x => x.id === id);
-  if (!p || !d) return;
-  const on = input.checked;
-  const off = new Set(d.disabled_platforms || []);
-  if (on) off.delete(p.id); else off.add(p.id);
-  if (off.size >= PLATFORMS.length) {
-    input.checked = true;
-    return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
-  }
-  // Seen at once by the other switches of this row; the server applies
-  // each switch on its own, so two quick clicks both count.
-  d.disabled_platforms = [...off];
-  input.disabled = true;
-  try {
-    const res = await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify({ platforms: { [p.id]: on } })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast("Lỗi: " + (data.error || "Không lưu được nền tảng"));
-    } else if (on) {
-      showToast(`Đã bật ${p.label} cho ${deviceNameOf(id)}`);
-    } else if (d.worker_running && d.last_platform === p.id) {
-      showToast(`Đã tắt ${p.label} cho ${deviceNameOf(id)}: dừng album đang phát và chuyển sang nền tảng khác`, 4500);
+  setHtml("devList", shown.map(d => {
+    const kind = kinds.get(d.id);
+    const k = KINDS[kind];
+    const on = deviceOn(d);
+    const a = deviceAlbum(d);
+    const label = deviceLabel(d) || d.id;
+    const playingNow = on && d.online && a && d.current_tracks > 0;
+    const problem = deviceIssues(d)[0];
+    let now;
+    if (problem && (kind === "lost" || kind === "shortcut")) {
+      now = `<span class="ellip ${problem.sev === "bad" ? "bad-text" : "warn-text"}" style="font-weight:600">${escapeHtml(problem.text)}</span>`;
+    } else if (playingNow) {
+      now = `<i class="sq" style="background:${platformOf(a.item.platform).color}"></i><span class="ellip" title="${escapeHtml(a.item.title)}${a.group ? " · " + escapeHtml(a.group) : ""}">${escapeHtml(a.item.title)}</span><small>Bài ${d.current_track_num}/${d.current_tracks}</small>`;
     } else {
-      showToast(`Đã tắt ${p.label} cho ${deviceNameOf(id)}: không mở album ${p.label} trên máy này`, 4000);
+      now = `<span class="badge ${k.cls}">${k.label}</span><span class="ellip muted">${escapeHtml(on ? (d.current_state || "") : "")}</span>`;
+    }
+    const off = d.disabled_platforms || [];
+    const pills = PLATFORMS.map(p => {
+      const pOn = !off.includes(p.id);
+      const issue = (d.platform_issues || []).find(i => i.platform === p.id && i.level > 0);
+      let state = "Đang hoạt động";
+      if (!pOn) state = "Đang tắt";
+      else if (issue && waitsForApp(issue)) state = "Chưa cài app";
+      else if (issue && retrying(issue)) state = "Đang thử lại";
+      else if (issue) state = "Lỗi tài khoản";
+      const active = pOn && !issue;
+      const title = `${p.label}: ${state.toLowerCase()}. Bấm để ${pOn ? "tắt" : "bật"}`;
+      return `<button class="pill ${active ? "on" : "no"}" style="--pc:${p.color}" title="${escapeHtml(title)}" aria-pressed="${pOn}" data-p="${p.id}" onclick="setDevicePlatform(this.closest('[data-id]').dataset.id, this.dataset.p, this.getAttribute('aria-pressed') !== 'true', this)"><span class="pn"><span class="pi">${PLATFORM_ICON[p.id]}</span>${p.short}</span><span class="ps">${state}</span></button>`;
+    }).join("");
+    let conn;
+    if (!d.online) conn = `<span class="bad-text">Mất kết nối</span>`;
+    else if (shortcutStale(d)) conn = `<span class="warn-text">Online · Shortcuts dừng</span>`;
+    else {
+      const poll = secondsAgo(d.last_shortcut_poll_at);
+      conn = `<span class="ok-text">Online</span><span class="muted">${poll === null ? "" : " · " + fmtAgo(poll)}</span>`;
+    }
+    const pingOk = d.online && d.supports_identify;
+    const pingTitle = !d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? "Cần app 4.5 trở lên" : "Hiện tên máy này trên chính iPhone đó");
+    return `<div class="dev-row dev-cols" data-id="${escapeHtml(d.id)}">
+      <span class="dot" style="background:${k.dot}" title="${k.label}"></span>
+      <button class="dev-name" onclick="openDrawer(this.closest('[data-id]').dataset.id)" title="Chi tiết ${escapeHtml(label)}"><strong>${escapeHtml(label)}</strong><small>${escapeHtml(d.name && d.name !== label ? d.name : (d.os_version || ""))}</small></button>
+      ${switchHtml(on, (on ? "Tắt phát nhạc " : "Bật phát nhạc ") + label, "setDeviceEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)", true)}
+      <span class="dev-now">${now}</span>
+      <span class="plats">${pills}</span>
+      <span class="conn">${conn}</span>
+      <span class="acts">
+        <button class="btn sm b-blue" onclick="identifyDevice(this.closest('[data-id]').dataset.id, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping</button>
+        <button class="btn sm b-amber" onclick="openRenameDialog(this.closest('[data-id]').dataset.id)"><i class="fas fa-pen" aria-hidden="true"></i>Đổi tên</button>
+        <button class="btn sm danger" onclick="deleteDevice(this.closest('[data-id]').dataset.id)"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá</button>
+      </span>
+    </div>`;
+  }).join(""));
+}
+
+function setDevFilter(k) {
+  devFilter = k;
+  renderDevices();
+}
+
+function showIssues() {
+  document.getElementById("issuesBox").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+// ---------- Devices: actions ----------
+
+async function setDeviceEnabled(id, on, el) {
+  if (!on && !(await askConfirm({ title: `Tắt ${shortName(id)}?`, message: "Máy dừng nhạc ngay và không tự phát lại cho tới khi bật.", ok: "Tắt máy", danger: true }))) return;
+  if (on && !(await askConfirm({ title: `Bật ${shortName(id)}?`, message: "Máy bắt đầu phát album của các nhóm đang bật.", ok: "Bật máy" }))) return;
+  if (el) el.disabled = true;
+  try {
+    const [ok, data] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}/${on ? "start" : "stop"}`, "POST", undefined, "Không đổi được trạng thái");
+    if (ok) {
+      showToast(on
+        ? (data.waiting ? `Đã bật ${shortName(id)}: sẽ tự phát khi iPhone kết nối` : `Đã bật ${shortName(id)}`)
+        : `Đã tắt ${shortName(id)}: dừng phát nhạc`);
     }
   } finally {
     await loadDevices();
     refreshDevicesSoon();
     loadTelemetry();
   }
-}
-
-let cachedCatalog = [];
-
-async function loadCatalog() {
-  const res = await apiFetch("/api/v1/admin/catalog");
-  if (!res.ok) return;
-  const items = await res.json();
-  cachedCatalog = items;
-  document.getElementById("statCatalogCount").innerText = items.length;
-
-  const tbody = document.getElementById("catalogTableBody");
-  tbody.innerHTML = items.map((it, idx) => `
-    <tr>
-      <td>${idx + 1}</td>
-      <td><span class="badge platform">${escapeHtml(it.platform)}</span></td>
-      <td>
-        <strong>${escapeHtml(it.title)}</strong><br>
-        <small style="color:var(--muted); word-break:break-all;">${escapeHtml(it.album_url)}</small>
-      </td>
-      <td>${ruleSummaryHtml(it.rule, it.total_tracks)}</td>
-      <td><div class="actions">
-        <button class="btn secondary sm" onclick="openRuleDialog('${it.id}')">Sửa</button>
-        <button class="btn danger sm" onclick="deleteCatalogItem('${it.id}')">Xóa</button>
-      </div></td>
-    </tr>
-  `).join("");
-}
-
-// --- Edit one album's rule ---
-
-let editingItemId = null;
-
-// Same rounding as PlaybackRule.TrackRange on the server.
-function pctOf(total, pct) {
-  return Math.max(1, Math.floor((total * pct + 50) / 100));
-}
-
-function setVal(id, v) { document.getElementById(id).value = v; }
-function numVal(id) { return parseInt(document.getElementById(id).value, 10); }
-
-function openRuleDialog(id) {
-  const it = cachedCatalog.find(x => x.id === id);
-  if (!it) return showToast("Album này không còn trong danh sách");
-  editingItemId = id;
-  const r = it.rule;
-  const pct = r.tracks_pct_max > 0;
-  document.getElementById("ruleAlbumTitle").innerText = `${it.title} • ${it.album_url}`;
-  setVal("eMinListen", r.min_listen_sec); setVal("eMaxListen", r.max_listen_sec);
-  setVal("eTracksUnit", pct ? "pct" : "count");
-  setVal("eMinTracks", pct ? r.tracks_pct_min : r.min_tracks);
-  setVal("eMaxTracks", pct ? r.tracks_pct_max : r.max_tracks);
-  setVal("eTotalTracks", it.total_tracks || 0);
-  setVal("eMinSwitch", r.switch_delay_min_sec); setVal("eMaxSwitch", r.switch_delay_max_sec);
-  setVal("eFullProb", Math.round((r.full_listen_prob ?? 0) * 100));
-  setVal("eMinFull", r.full_listen_min_sec); setVal("eMaxFull", r.full_listen_max_sec);
-  setVal("ePauseProb", Math.round((r.pause_probability ?? 0) * 100));
-  setVal("eMinPause", r.pause_min_sec); setVal("eMaxPause", r.pause_max_sec);
-  document.getElementById("eApplyAll").checked = false;
-  document.getElementById("eApplyAllLabel").firstChild.textContent = `Áp dụng quy tắc này cho tất cả ${cachedCatalog.length} album`;
-  document.getElementById("eTotalHint").innerText = it.platform === "apple_music"
-    ? "Album Apple Music: server tự lấy từ Apple. Để 0 để lấy lại."
-    : "Nền tảng này không tự lấy được: nhập tay nếu dùng số bài theo %.";
-  updateTracksPreview();
-  document.getElementById("ruleDialog").showModal();
-}
-
-function closeRuleDialog() {
-  document.getElementById("ruleDialog").close();
-  editingItemId = null;
-}
-
-// Shows what the track setting means for this album.
-function updateTracksPreview() {
-  const el = document.getElementById("eTracksPreview");
-  const lo = numVal("eMinTracks"), hi = numVal("eMaxTracks"), total = numVal("eTotalTracks") || 0;
-  if (isNaN(lo) || isNaN(hi)) { el.innerText = ""; return; }
-  if (document.getElementById("eTracksUnit").value === "pct") {
-    el.className = total > 0 ? "hint" : "hint warn-text";
-    el.innerText = total > 0
-      ? `= ${pctOf(total, lo)}–${pctOf(total, hi)} trên ${total} bài của album`
-      : "Chưa biết tổng số bài: album sẽ phát 4–6 bài cho tới khi có tổng.";
-  } else {
-    el.className = "hint";
-    el.innerText = total > 0 && hi > total ? `Album chỉ có ${total} bài: phát tối đa ${total} bài.` : "";
-  }
-}
-
-["eMinTracks", "eMaxTracks", "eTotalTracks", "eTracksUnit"].forEach(id => {
-  document.getElementById(id).addEventListener("input", updateTracksPreview);
-});
-
-// Switching between "bài" and "%" puts sensible numbers in the two boxes
-// (4–6 tracks would otherwise turn into 4–6 %).
-document.getElementById("eTracksUnit").addEventListener("change", () => {
-  const it = cachedCatalog.find(x => x.id === editingItemId);
-  const r = it ? it.rule : {};
-  if (document.getElementById("eTracksUnit").value === "pct") {
-    setVal("eMinTracks", r.tracks_pct_max > 0 ? r.tracks_pct_min : 100);
-    setVal("eMaxTracks", r.tracks_pct_max > 0 ? r.tracks_pct_max : 100);
-  } else {
-    setVal("eMinTracks", r.min_tracks || 4);
-    setVal("eMaxTracks", r.max_tracks || 6);
-  }
-  updateTracksPreview();
-});
-
-document.getElementById("pTracksUnit").addEventListener("change", () => {
-  const pct = document.getElementById("pTracksUnit").value === "pct";
-  setVal("pMinTracks", pct ? 100 : PRESET_DEFAULTS.pMinTracks);
-  setVal("pMaxTracks", pct ? 100 : PRESET_DEFAULTS.pMaxTracks);
-  savePreset();
-});
-
-// Reads the dialog as the API's rule, or returns null (after a toast) when
-// a value is invalid. The server checks again.
-function readRuleDialog() {
-  const it = cachedCatalog.find(x => x.id === editingItemId);
-  const pct = document.getElementById("eTracksUnit").value === "pct";
-  const ranges = [
-    ["Thời gian nghe ngắn", "eMinListen", "eMaxListen", 0],
-    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "eMinTracks", "eMaxTracks", pct ? 100 : 1000],
-    ["Nghỉ chuyển album", "eMinSwitch", "eMaxSwitch", 0],
-    ["Thời gian nghe trọn", "eMinFull", "eMaxFull", 0],
-    ["Thời gian tạm dừng", "eMinPause", "eMaxPause", 0],
-  ];
-  for (const [label, lo, hi, maxAllowed] of ranges) {
-    const a = numVal(lo), b = numVal(hi);
-    if (isNaN(a) || isNaN(b) || a < 1 || b < 1) { showToast(`${label}: phải là số từ 1 trở lên`); return null; }
-    if (a > b) { showToast(`${label}: giá trị đầu lớn hơn giá trị sau`); return null; }
-    if (maxAllowed && b > maxAllowed) { showToast(`${label}: không được quá ${maxAllowed}`); return null; }
-  }
-  for (const [label, id] of [["Xác suất nghe trọn", "eFullProb"], ["Xác suất tạm dừng", "ePauseProb"]]) {
-    const v = numVal(id);
-    if (isNaN(v) || v < 0 || v > 100) { showToast(`${label}: từ 0 đến 100%`); return null; }
-  }
-  const total = numVal("eTotalTracks");
-  if (isNaN(total) || total < 0 || total > 1000) { showToast("Tổng số bài của album: từ 0 đến 1000"); return null; }
-
-  // Start from the stored rule so fields not on the form are kept.
-  const rule = { ...(it ? it.rule : {}) };
-  rule.min_listen_sec = numVal("eMinListen"); rule.max_listen_sec = numVal("eMaxListen");
-  if (pct) {
-    rule.tracks_pct_min = numVal("eMinTracks"); rule.tracks_pct_max = numVal("eMaxTracks");
-  } else {
-    rule.tracks_pct_min = 0; rule.tracks_pct_max = 0;
-    rule.min_tracks = numVal("eMinTracks"); rule.max_tracks = numVal("eMaxTracks");
-  }
-  rule.switch_delay_min_sec = numVal("eMinSwitch"); rule.switch_delay_max_sec = numVal("eMaxSwitch");
-  rule.full_listen_prob = numVal("eFullProb") / 100;
-  rule.full_listen_min_sec = numVal("eMinFull"); rule.full_listen_max_sec = numVal("eMaxFull");
-  rule.pause_probability = numVal("ePauseProb") / 100;
-  rule.pause_min_sec = numVal("eMinPause"); rule.pause_max_sec = numVal("eMaxPause");
-  return { rule, total_tracks: total, apply_all: document.getElementById("eApplyAll").checked };
-}
-
-document.getElementById("ruleForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const body = readRuleDialog();
-  if (!body) return;
-  if (body.apply_all && !confirm(`Ghi đè quy tắc phát của tất cả ${cachedCatalog.length} album bằng quy tắc này?`)) return;
-  const res = await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(editingItemId)}`, {
-    method: "PUT",
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không lưu được"));
-  closeRuleDialog();
-  showToast(data.updated > 1 ? `Đã lưu quy tắc cho ${data.updated} album` : "Đã lưu quy tắc phát của album");
-  loadCatalog();
-});
-
-// --- Shared random preset (tab 2) ---
-
-const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pTracksUnit", "pMinSwitch", "pMaxSwitch", "pFullProb"];
-const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pTracksUnit: "count", pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15 };
-const PRESET_STORAGE_KEY = "mo_rule_preset";
-
-function restorePreset() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(PRESET_STORAGE_KEY) || "{}"); } catch (e) { saved = {}; }
-  PRESET_FIELDS.forEach(id => {
-    document.getElementById(id).value = saved[id] !== undefined ? saved[id] : PRESET_DEFAULTS[id];
-  });
-}
-
-function savePreset() {
-  const values = {};
-  PRESET_FIELDS.forEach(id => { values[id] = document.getElementById(id).value; });
-  localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(values));
-}
-
-function resetPreset() {
-  localStorage.removeItem(PRESET_STORAGE_KEY);
-  restorePreset();
-  showToast("Đã đưa Preset về mặc định");
-}
-
-// Reads the preset panel as the API's RulePreset, or returns null (after a
-// toast) when a range is invalid.
-function readPreset() {
-  const num = id => parseInt(document.getElementById(id).value, 10);
-  const pct = document.getElementById("pTracksUnit").value === "pct";
-  const ranges = [
-    ["Thời gian nghe ngắn", "pMinListen", "pMaxListen"],
-    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "pMinTracks", "pMaxTracks"],
-    ["Nghỉ chuyển album", "pMinSwitch", "pMaxSwitch"],
-  ];
-  for (const [label, lo, hi] of ranges) {
-    if (isNaN(num(lo)) || isNaN(num(hi)) || num(lo) < 1 || num(hi) < 1) {
-      showToast(`Preset: ${label} phải là số từ 1 trở lên`);
-      return null;
-    }
-    if (num(lo) > num(hi)) {
-      showToast(`Preset: ${label}, giá trị đầu lớn hơn giá trị sau`);
-      return null;
-    }
-  }
-  if (pct && num("pMaxTracks") > 100) {
-    showToast("Preset: Số bài mỗi album (%) không được quá 100");
-    return null;
-  }
-  const prob = num("pFullProb");
-  if (isNaN(prob) || prob < 0 || prob > 100) {
-    showToast("Preset: Xác suất nghe trọn phải từ 0 đến 100%");
-    return null;
-  }
-  const preset = {
-    min_listen_sec: num("pMinListen"), max_listen_sec: num("pMaxListen"),
-    switch_delay_min_sec: num("pMinSwitch"), switch_delay_max_sec: num("pMaxSwitch"),
-    full_listen_prob: prob / 100,
-  };
-  if (pct) {
-    preset.tracks_pct_min = num("pMinTracks");
-    preset.tracks_pct_max = num("pMaxTracks");
-  } else {
-    preset.min_tracks = num("pMinTracks");
-    preset.max_tracks = num("pMaxTracks");
-  }
-  return preset;
-}
-
-function importResultText(data, verb) {
-  const notes = [];
-  if (data.duplicates) notes.push(`bỏ qua ${data.duplicates} album đã có`);
-  if (data.skipped) notes.push(`bỏ qua ${data.skipped} dòng không hợp lệ`);
-  const extra = notes.length ? ` (${notes.join(", ")})` : "";
-  if (!data.imported) return `Không có album mới${extra}. Tổng: ${data.total}.`;
-  return `${verb} ${data.imported} album${extra}. Tổng: ${data.total}.`;
-}
-
-async function importCatalog() {
-  const preset = readPreset();
-  if (!preset) return;
-  const raw = document.getElementById("catalogTextarea").value;
-  if (!raw.trim()) return showToast("Hãy dán danh sách link trước");
-  const res = await apiFetch("/api/v1/admin/catalog/import", {
-    method: "POST",
-    body: JSON.stringify({
-      format: document.getElementById("importFormat").value,
-      mode: document.getElementById("importMode").value,
-      raw,
-      preset
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast(importResultText(data, "Đã nhập"));
-    loadCatalog();
-  } else {
-    showToast("Lỗi: " + (data.error || "Không thể nhập danh sách"));
-  }
-}
-
-async function deleteCatalogItem(id) {
-  await apiFetch(`/api/v1/admin/catalog/${id}`, { method: "DELETE" });
-  showToast("Đã xóa album khỏi hàng đợi");
-  loadCatalog();
-}
-
-// "Máy 01 (ID abc…)" for toasts and confirms; the ID alone when unnamed.
-function deviceNameOf(id) {
-  const d = cachedDevices.find(x => x.id === id);
-  const label = d ? deviceLabel(d) : "";
-  return label ? `${label} (${id})` : id;
-}
-
-// The iPhone reports the new playback state a moment after it gets the
-// command; look again then instead of waiting for the 5s refresh.
-function refreshDevicesSoon() {
-  setTimeout(loadDevices, 1500);
-  setTimeout(loadDevices, 4000);
-}
-
-async function deleteDevice(id) {
-  if (!confirm(`Xóa thiết bị ${deviceNameOf(id)} khỏi danh sách? Tên hiển thị đã đặt cũng bị xoá.`)) return;
-  await apiFetch(`/api/v1/admin/devices/${id}`, { method: "DELETE" });
-  loadDevices();
 }
 
 // The batch actions: turn every phone On, every phone Off, or ping every
@@ -803,193 +532,1040 @@ async function batchAction(action) {
   if (n === 0) return showToast("Chưa có thiết bị nào");
   const online = cachedDevices.filter(d => d.online).length;
   if (action === "identify_all" && online === 0) return showToast("Không có máy nào online để ping");
-  const question = {
-    enable_all: `Bật phát nhạc cho tất cả ${n} máy? Máy đang phát giữ nguyên album, máy offline sẽ tự phát khi kết nối.`,
-    stop_all: `Dừng phát nhạc trên tất cả ${n} máy? Các máy giữ trạng thái tắt cho tới khi bật lại.`,
-    identify_all: `Ping ${online} máy đang online? Mỗi iPhone hiện tên của chính nó trong ${IDENTIFY_SEC} giây. Nhạc vẫn phát bình thường.`
+  const q = {
+    enable_all: { title: `Bật tất cả ${n} máy?`, message: "Máy đang phát giữ nguyên album. Máy offline tự phát khi kết nối.", ok: "Bật tất cả" },
+    stop_all: { title: `Tắt tất cả ${n} máy?`, message: "Dừng nhạc trên mọi máy. Máy giữ trạng thái tắt cho tới khi bật lại.", ok: "Tắt tất cả", danger: true },
+    identify_all: { title: `Ping ${online} máy?`, message: `Mỗi iPhone hiện tên của nó trong ${IDENTIFY_SEC} giây. Nhạc vẫn phát.`, ok: "Ping" },
   }[action];
-  if (!confirm(question)) return;
-  const res = await apiFetch("/api/v1/admin/devices/batch-action", {
-    method: "POST",
-    body: JSON.stringify({ action })
-  });
-  const data = await res.json();
-  if (!res.ok) return showToast("Lỗi: " + (data.error || "Không thực hiện được"));
+  if (!(await askConfirm(q))) return;
+  const [ok, data] = await api("/api/v1/admin/devices/batch-action", "POST", { action });
+  if (!ok) return;
   let msg;
   if (action === "identify_all") {
-    msg = data.sent
-      ? `Đã ping ${data.sent} máy: mỗi iPhone hiện tên của nó trong ${IDENTIFY_SEC} giây`
-      : "Không ping được máy nào";
-    if (data.old_app) msg += ` (${data.old_app} máy dùng app cũ, cần cài bản 4.5 trở lên)`;
+    msg = data.sent ? `Đã ping ${data.sent} máy` : "Không ping được máy nào";
+    if (data.old_app) msg += ` (${data.old_app} máy dùng app cũ, cần bản 4.5)`;
   } else if (action === "enable_all") {
     msg = `Đã bật: ${data.started} máy bắt đầu phát`;
     if (data.running) msg += `, ${data.running} máy đang phát giữ nguyên`;
     if (data.waiting) msg += `, ${data.waiting} máy offline sẽ tự phát khi kết nối`;
   } else {
     msg = `Đã tắt ${data.stopped} máy`;
-    if (data.offline) msg += ` (${data.offline} máy offline sẽ dừng nhạc khi kết nối lại)`;
+    if (data.offline) msg += ` (${data.offline} máy offline sẽ dừng khi kết nối lại)`;
   }
-  showToast(msg);
+  showToast(msg, 4500);
   loadDevices();
   refreshDevicesSoon();
   loadTelemetry();
 }
 
-async function loadTelemetry() {
-  const res = await apiFetch("/api/v1/admin/telemetry");
-  if (!res.ok) return;
-  cachedTelemetry = await res.json();
+async function retryPlatform(id, platform, el) {
+  if (!(await askConfirm({ title: `${shortName(id)}: đã sửa ${platformLabel(platform)}?`, message: `Chỉ bấm khi đã đăng nhập lại ${platformLabel(platform)} trên iPhone. Máy mở lại album ${platformLabel(platform)} từ album kế tiếp.`, ok: "Đã sửa, phát lại" }))) return;
+  if (el) el.disabled = true;
+  const [ok] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}/platforms/${encodeURIComponent(platform)}/retry`, "POST", undefined, "Không ghi được");
+  if (ok) showToast(`${shortName(id)}: mở lại album ${platformLabel(platform)} từ album kế tiếp`, 4000);
+  await loadDevices();
+  loadTelemetry();
+}
+
+async function setDevicePlatform(id, platform, on, el) {
+  const d = cachedDevices.find(x => x.id === id);
+  if (!d) return;
+  const off = new Set(d.disabled_platforms || []);
+  if (on) off.delete(platform); else off.add(platform);
+  if (off.size >= PLATFORMS.length) return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
+  const q = on
+    ? { title: `Bật ${platformLabel(platform)} cho ${shortName(id)}?`, message: "Máy có thể phát album của nền tảng này từ album kế tiếp.", ok: "Bật" }
+    : { title: `Tắt ${platformLabel(platform)} cho ${shortName(id)}?`, message: "Nếu máy đang phát nền tảng này, máy dừng và chuyển sang nền tảng khác.", ok: "Tắt", danger: true };
+  if (!(await askConfirm(q))) return;
+  if (el) el.disabled = true;
+  const [ok] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}`, "PUT", { platforms: { [platform]: on } }, "Không lưu được nền tảng");
+  if (ok) showToast(`${on ? "Đã bật" : "Đã tắt"} ${platformLabel(platform)} cho ${shortName(id)}`);
+  await loadDevices();
+  refreshDevicesSoon();
+  loadTelemetry();
+}
+
+async function identifyDevice(id, el) {
+  if (el) el.disabled = true;
+  const [ok, data] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}/identify`, "POST", undefined, "Không ping được");
+  if (ok) showToast(`Đã ping: iPhone hiện "${data.label}" trong ${data.duration_sec} giây`);
+  await loadDevices();
+  refreshDevicesSoon();
+  loadTelemetry();
+}
+
+async function deleteDevice(id) {
+  if (!(await askConfirm({ title: `Xoá ${shortName(id)}?`, message: "Máy biến mất khỏi danh sách, tên hiển thị đã đặt cũng bị xoá. Máy hiện lại khi app kết nối.", ok: "Xoá máy", danger: true }))) return;
+  await apiFetch(`/api/v1/admin/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+  closeDrawer();
+  showToast("Đã xoá máy");
+  loadDevices();
+}
+
+// ---------- Device drawer ----------
+
+function openDrawer(id) {
+  drawerId = id;
+  document.getElementById("drawer").hidden = false;
+  document.getElementById("drawerBackdrop").hidden = false;
+  document.getElementById("drawerBody")._html = null;
+  renderDrawer();
+  const close = document.querySelector("#drawer .d-close");
+  if (close) close.focus();
+}
+
+function closeDrawer() {
+  drawerId = null;
+  document.getElementById("drawer").hidden = true;
+  document.getElementById("drawerBackdrop").hidden = true;
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && drawerId && !document.querySelector("dialog[open]")) closeDrawer();
+});
+
+function identifyNote(d) {
+  const sec = secondsAgo(d.identify_at);
+  if (sec === null || sec > 600 || !d.identify_state) return "";
+  const at = hhmm(d.identify_at);
+  switch (d.identify_state) {
+    case "sent": return sec <= 20 ? "Đã gửi ping, chờ iPhone hiện…" : `Ping lúc ${at}: iPhone không báo đã hiện`;
+    case "shown": return sec <= IDENTIFY_SEC ? `iPhone đang hiện tên (còn ${IDENTIFY_SEC - sec}s)` : `Đã hiện lúc ${at}, chưa ai bấm Đã thấy`;
+    case "seen": return `Đã có người bấm Đã thấy lúc ${at}`;
+    case "expired": return `Hết ${IDENTIFY_SEC} giây lúc ${at}, chưa ai bấm Đã thấy`;
+  }
+  return "";
+}
+
+function renderDrawer() {
+  if (!drawerId) return;
+  const d = cachedDevices.find(x => x.id === drawerId);
+  const body = document.getElementById("drawerBody");
+  if (!d) { closeDrawer(); return; }
+  const label = deviceLabel(d) || d.id;
+  const on = deviceOn(d);
+  const a = deviceAlbum(d);
+  const off = d.disabled_platforms || [];
+
+  let note = on ? "Tự phát, tự thử lại khi lỗi" : "Đang tắt: không phát nhạc";
+  if (d.stopped_by_user) note = "Đã tắt: không tự phát lại cho tới khi bật" + (d.stop_undelivered ? ". Lệnh dừng gửi khi iPhone kết nối lại" : "");
+  else if (d.enabled && !d.online) note = "Đang bật: sẽ tự phát khi iPhone kết nối";
+
+  let now;
+  if (on && a && d.current_tracks > 0) {
+    const p = platformOf(a.item.platform);
+    const pct = Math.round(100 * Math.min(d.current_track_num, d.current_tracks) / d.current_tracks);
+    now = `<div class="row" style="flex-wrap:nowrap; gap:12px">
+      <span style="width:44px; height:44px; border-radius:10px; background:var(--off-soft); color:${p.color}; display:flex; align-items:center; justify-content:center">${ICON.disc}</span>
+      <div style="flex:1; min-width:0"><div style="font-weight:600" class="ellip">${escapeHtml(a.item.title)}</div>
+      <div class="muted small">${escapeHtml(p.label)}${a.group ? " · " + escapeHtml(a.group) : ""} · Bài ${d.current_track_num}/${d.current_tracks}</div>
+      <div class="bar thin" style="margin-top:8px"><span style="width:${pct}%; background:${p.color}"></span></div></div></div>`;
+  } else {
+    now = `<div class="muted">${escapeHtml(on ? (d.current_state || "Chưa phát") : "Không phát")}</div>`;
+  }
+
+  const plats = PLATFORMS.map(p => {
+    const pOn = !off.includes(p.id);
+    const issue = (d.platform_issues || []).find(i => i.platform === p.id && i.level > 0);
+    let st = "";
+    if (pOn && issue) {
+      if (waitsForApp(issue)) st = `<span class="badge b-warn" title="${escapeHtml(issue.message || "")}">Chưa cài app</span>`;
+      else if (retrying(issue)) st = `<span class="badge b-info" title="Chờ album kế tiếp của nền tảng này">Đang thử lại</span>`;
+      else st = `<span class="badge b-warn" title="${escapeHtml(issue.message || "")}">Lỗi tài khoản</span><button class="btn sm primary" data-platform="${p.id}" onclick="retryPlatform(drawerId, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone"><i class="fas fa-check" aria-hidden="true"></i>Đã sửa</button>`;
+    }
+    return `<div class="plat-row"><i class="sq" style="background:${p.color}"></i><span class="grow" style="font-weight:500">${p.label}</span>${st}
+      ${switchHtml(pOn, (pOn ? "Tắt " : "Bật ") + p.label, `setDevicePlatform(drawerId, '${p.id}', this.getAttribute('aria-checked') !== 'true', this)`, true)}</div>`;
+  }).join("");
+
+  const offSec = secondsAgo(d.offline_since);
+  const server = d.online ? `<b class="ok-text">Online</b>` : `<b class="bad-text">Mất kết nối${offSec === null ? "" : " · " + fmtDur(offSec)}</b>`;
+  let sc;
+  const poll = secondsAgo(d.last_shortcut_poll_at);
+  if (!d.supports_ack) sc = `<b class="warn-text">App cũ</b>`;
+  else if (poll === null) sc = `<b class="bad-text">Chưa chạy</b>`;
+  else if (poll > shortcutStaleSec()) sc = `<b class="bad-text">Dừng · ${fmtAgo(poll)}</b>`;
+  else sc = `<b class="ok-text">Chạy · ${fmtAgo(poll)}</b>`;
+  let music = "<b>—</b>";
+  if (d.online) {
+    if (!d.supports_playback) music = `<b class="muted">Không rõ (app cũ)</b>`;
+    else if (d.playback_state === "playing") music = `<b class="ok-text">Đang phát</b>`;
+    else if (d.playback_state === "paused") music = `<b class="warn-text">Đang dừng</b>`;
+    else music = `<b class="muted">Chờ báo</b>`;
+  }
+  const ack = secondsAgo(d.last_ack_at);
+  const lastCmd = ack === null ? "<b>—</b>" : `<b>${escapeHtml((d.last_ack_action || "").replace(/^ACK_/, "").toLowerCase())} · ${hhmm(d.last_ack_at)}</b>`;
+  const notes = [];
+  const idn = identifyNote(d);
+  if (idn) notes.push(idn);
+  const dup = secondsAgo(d.duplicate_suspected_at);
+  if (dup !== null && dup <= 600) notes.push("Nghi 2 iPhone dùng chung Device ID này: đổi ID trên một máy");
+
+  const pingOk = d.online && d.supports_identify;
+  const pingTitle = !d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? `Cần app 4.5 trở lên (máy đang dùng ${d.client_version || "bản cũ"})` : "Hiện tên máy này trên chính iPhone đó");
+
+  setHtml(body, `
+    <div class="d-head">
+      <div style="flex:1; min-width:0">
+        <div class="row" style="flex-wrap:nowrap"><h2 style="font-size:20px" class="ellip">${escapeHtml(label)}</h2>
+        <button class="icon-btn sm b-amber" onclick="openRenameDialog(drawerId)" aria-label="Đổi tên" title="Đổi tên"><i class="fas fa-pen" aria-hidden="true"></i></button></div>
+        <div class="muted" style="margin-top:2px">${escapeHtml(d.name || "chưa báo tên")} · ${escapeHtml(d.os_version || "iOS")} · app ${escapeHtml(d.client_version || "cũ")}</div>
+        <div class="muted small">ID ${escapeHtml(d.id)}</div>
+      </div>
+      <button class="icon-btn ghost d-close" onclick="closeDrawer()" aria-label="Đóng">${ICON.close}</button>
+    </div>
+    <div class="d-body">
+      <div class="d-box row" style="flex-wrap:nowrap">
+        <div class="grow"><div style="font-weight:600; font-size:15px">Phát nhạc</div><div class="muted small">${escapeHtml(note)}</div></div>
+        ${switchHtml(on, on ? "Tắt phát nhạc" : "Bật phát nhạc", "setDeviceEnabled(drawerId, this.getAttribute('aria-checked') !== 'true', this)")}
+      </div>
+      <div><div class="d-label">Đang phát</div>${now}</div>
+      <div><div class="d-label">Nền tảng</div><div class="card">${plats}</div></div>
+      <div><div class="d-label">Kết nối</div><div class="kv">
+        <div><small>Máy chủ</small>${server}</div>
+        <div><small>Shortcuts</small>${sc}</div>
+        <div><small>Nhạc</small>${music}</div>
+        <div><small>Lệnh gần nhất</small>${lastCmd}</div>
+      </div></div>
+      ${notes.length ? `<div class="d-box warn-text small">${notes.map(escapeHtml).join("<br>")}</div>` : ""}
+      <div class="row">
+        <button class="btn b-blue" onclick="identifyDevice(drawerId, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping máy này</button>
+        <button class="btn b-gray" onclick="showDeviceLog(drawerId)"><i class="fas fa-list" aria-hidden="true"></i>Xem nhật ký</button>
+        <span class="grow"></span>
+        <button class="btn danger" onclick="deleteDevice(drawerId)"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá máy</button>
+      </div>
+    </div>`);
+}
+
+function showDeviceLog(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  closeDrawer();
+  document.getElementById("logSec").scrollIntoView({ behavior: "smooth", block: "start" });
+  document.getElementById("logSearch").value = d ? (deviceLabel(d) || d.id) : id;
+  logKindFilter = "all";
+  logPage = 1;
   renderTelemetry();
 }
 
-// A log line's phone: its shown name with the ID under it, or the ID alone
-// (server lines, and phones deleted since).
-function logDeviceHtml(id, names) {
-  if (!id) return `<span style="color:var(--muted)">-</span>`;
-  const label = names.get(id);
-  if (!label) return `<strong>${escapeHtml(id)}</strong>`;
-  return `<strong>${escapeHtml(label)}</strong><small class="sub" style="color:var(--muted)">${escapeHtml(id)}</small>`;
+// ---------- Rename a phone ----------
+
+let renamingDeviceId = null;
+
+function openRenameDialog(id) {
+  const d = cachedDevices.find(x => x.id === id);
+  if (!d) return showToast("Máy này không còn trong danh sách");
+  renamingDeviceId = id;
+  document.getElementById("renameIphoneName").innerText = d.name || "chưa báo tên";
+  document.getElementById("renameDeviceId").innerText = d.id;
+  const input = document.getElementById("renameInput");
+  input.value = d.display_name || "";
+  input.placeholder = d.name || "VD: Máy 01";
+  document.getElementById("renameDialog").showModal();
+  input.focus();
+  input.select();
 }
 
-const LOG_PAGE_SIZE = 20;
-let logPage = 1;
+function closeRenameDialog() {
+  closeDialog("renameDialog");
+  renamingDeviceId = null;
+}
+
+// Drops the typed name and saves: the phone shows its iPhone name again.
+function useIphoneName() {
+  document.getElementById("renameInput").value = "";
+  document.getElementById("renameForm").requestSubmit();
+}
+
+document.getElementById("renameForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = renamingDeviceId;
+  const displayName = document.getElementById("renameInput").value.trim();
+  const [ok, data] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}`, "PUT", { display_name: displayName }, "Không lưu được tên");
+  if (!ok) return;
+  closeRenameDialog();
+  showToast(data.display_name ? `Đã đổi tên thành "${data.display_name}"` : "Dùng lại tên iPhone");
+  await loadDevices();
+  renderTelemetry();
+});
+
+// ---------- Allocation (tab 1) ----------
+
+// Phones may sit one off their target while they rotate.
+function offTarget(playing, target) {
+  return Math.abs(playing - target) > 1;
+}
+
+function renderAllocation() {
+  const a = cachedAlloc;
+  if (!a) return;
+  const groups = a.groups || [];
+  if (groups.length === 0) {
+    setHtml("allocBars", `<div class="empty" style="padding:4px 16px">Chưa có nhóm nào bật có album: máy chờ. Bật nhóm ở khối Nhóm album.</div>`);
+    setHtml("allocBody", "");
+    return;
+  }
+  let bars = groups.map(g => {
+    const segs = (g.platforms || []).filter(p => p.target > 0)
+      .map(p => `<span style="width:${(100 * p.target / Math.max(1, g.target)).toFixed(1)}%; background:${platformOf(p.platform).color}" title="${escapeHtml(platformLabel(p.platform))}: ${p.playing}/${p.target}"></span>`).join("");
+    return `<div class="alloc-row"><span class="ellip" style="font-weight:600" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</span>
+      <div class="bar">${segs}</div>
+      <span class="nums${offTarget(g.playing, g.target) ? " warn-text" : ""}"><strong>${g.playing}</strong> / ${g.target} máy</span></div>`;
+  }).join("");
+  const extra = [];
+  extra.push(`${a.phones} máy đang phát`);
+  extra.push(a.shortage_mode === "wait" ? "thiếu máy: giữ đúng %" : "thiếu máy: chia sang chỗ khác");
+  if (a.waiting) extra.push(`${a.waiting} máy chưa có chỗ`);
+  bars += `<div class="muted small" style="padding:0 12px">${escapeHtml(extra.join(" · "))}</div>`;
+  setHtml("allocBars", bars);
+
+  const rows = [];
+  groups.forEach(g => {
+    rows.push(`<tr><td><strong>${escapeHtml(g.name)}</strong></td><td>${g.phone_share}% máy · ${g.albums} album</td><td><strong>${g.target}</strong></td>
+      <td class="${offTarget(g.playing, g.target) ? "warn-text" : ""}"><strong>${g.playing}</strong></td><td></td></tr>`);
+    (g.platforms || []).forEach(r => {
+      const note = (g.shares_on && r.share > 0 && r.albums === 0) ? `<span class="warn-text">Nhóm chưa có album ${escapeHtml(platformLabel(r.platform))}</span>` : "";
+      rows.push(`<tr><td style="padding-left:28px"><span class="row"><i class="sq" style="background:${platformOf(r.platform).color}"></i>${escapeHtml(platformLabel(r.platform))}</span></td>
+        <td>${g.shares_on ? r.share + "%" : "theo album"} · ${r.albums} album</td><td>${r.target}</td>
+        <td class="${offTarget(r.playing, r.target) ? "warn-text" : ""}">${r.playing}</td><td>${note}</td></tr>`);
+    });
+  });
+  (a.platforms || []).forEach(r => {
+    const why = [];
+    if (r.account_issue) why.push(`${r.account_issue} lỗi tài khoản`);
+    if (r.not_installed) why.push(`${r.not_installed} chưa cài app`);
+    if (r.off) why.push(`${r.off} đã tắt`);
+    rows.push(`<tr><td><span class="row"><i class="sq" style="background:${platformOf(r.platform).color}"></i><strong>Tổng ${escapeHtml(platformLabel(r.platform))}</strong></span></td>
+      <td>${r.able}/${a.phones} máy phát được</td><td>${r.target}</td><td class="${offTarget(r.playing, r.target) ? "warn-text" : ""}">${r.playing}</td>
+      <td>${why.length ? `<span class="warn-text">${escapeHtml(why.join(", "))}</span>` : ""}</td></tr>`);
+  });
+  setHtml("allocBody", rows.join(""));
+}
+
+// ---------- Album groups ----------
+
+function selectedGroup() {
+  return cachedGroups.find(g => g.id === selectedGroupId) || null;
+}
+
+// The albums of the groups switched on: the albums phones play.
+function activeCatalog() {
+  const on = new Set(cachedGroups.filter(g => g.enabled).map(g => g.id));
+  return cachedCatalog.filter(it => on.has(it.group_id));
+}
+
+function savedShares(g) {
+  const out = {};
+  PLATFORMS.forEach(p => { out[p.id] = (g.shares || {})[p.id] || 0; });
+  return out;
+}
+
+function sharesSet(v) {
+  return PLATFORMS.some(p => v[p.id] > 0);
+}
+
+// The % shown in a group's boxes: what is being typed, else what is saved,
+// else the default for a group with none saved.
+function shownShares(g) {
+  if (shareDraft[g.id]) return shareDraft[g.id];
+  const v = savedShares(g);
+  return sharesSet(v) ? v : { ...DEFAULT_SHARES };
+}
+
+function sameShares(a, b) {
+  return PLATFORMS.every(p => (a[p.id] || 0) === (b[p.id] || 0));
+}
+
+function sharesTotal(v) {
+  return PLATFORMS.reduce((n, p) => n + (v[p.id] || 0), 0);
+}
+
+function segsHtml(src) {
+  const total = PLATFORMS.reduce((n, p) => n + (src[p.id] || 0), 0);
+  if (!total) return "";
+  return PLATFORMS.filter(p => src[p.id] > 0).map(p => `<span style="width:${(100 * src[p.id] / total).toFixed(1)}%; background:${p.color}" title="${p.label} ${Math.round(100 * src[p.id] / total)}%"></span>`).join("");
+}
+
+// What a group's % boxes say under them, and whether Lưu % can save.
+function shareStatus(g, v) {
+  const total = sharesTotal(v);
+  const saved = savedShares(g);
+  const dirty = !sameShares(v, saved);
+  const warn = [];
+  PLATFORMS.forEach(p => {
+    if (v[p.id] > 0 && !((g.platform_counts || {})[p.id])) warn.push(`chưa có album ${p.short}`);
+  });
+  let text, cls;
+  if (total !== 0 && total !== 100) { text = `Tổng ${total}%: cần đúng 100% mới lưu được`; cls = "bad-text"; }
+  else if (total === 0) { text = "Tổng 0%: chia theo số album từng nền tảng"; cls = "ok-text"; }
+  else { text = "Tổng 100% ✓"; cls = "ok-text"; }
+  if (dirty) text += sharesSet(saved) ? " · chưa lưu" : " · chưa lưu (đang chia theo số album)";
+  if (warn.length) text += " · " + warn.join(", ");
+  return { text, cls, canSave: dirty && (total === 0 || total === 100), dirty };
+}
+
+function renderGroups() {
+  const list = document.getElementById("groupList");
+  // Don't redraw while someone is typing a % or pasting links.
+  if (list.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
+  setHtml(list, cachedGroups.length === 0
+    ? `<div class="empty">Chưa có nhóm. Bấm Nhóm mới.</div>`
+    : cachedGroups.map(g => {
+      const v = shownShares(g);
+      const st = shareStatus(g, v);
+      const sub = g.enabled
+        ? (g.album_count ? `${g.album_count} album · ${g.phone_share}% máy` : "Chưa có album")
+        : `${g.album_count} album · đang tắt`;
+      const boxes = PLATFORMS.map(p => {
+        const n = (g.platform_counts || {})[p.id] || 0;
+        return `<label class="share"><span class="lbl"><i class="sq" style="background:${p.color}"></i>${p.short}</span>
+          <span class="box"><input type="number" min="0" max="100" step="1" value="${v[p.id] || 0}" data-p="${p.id}" aria-label="% ${p.label} của ${escapeHtml(g.name)}" oninput="shareTyped(this)"><span class="muted">%</span></span>
+          <small class="${n ? "" : "warn-text"}">${n} album</small></label>`;
+      }).join("");
+      return `<div class="g-card${g.enabled ? " on" : ""}" data-id="${escapeHtml(g.id)}">
+        <div class="row" style="flex-wrap:nowrap">
+          <span class="g-title"><strong class="ellip">${escapeHtml(g.name)}</strong><small>${escapeHtml(sub)}</small></span>
+          <button class="btn sm b-amber" onclick="renameGroup(this.closest('[data-id]').dataset.id)" title="Đổi tên nhóm ${escapeHtml(g.name)}"><i class="fas fa-pen" aria-hidden="true"></i>Đổi tên</button>
+          <button class="btn sm danger" onclick="deleteGroup(this.closest('[data-id]').dataset.id)" title="Xoá nhóm ${escapeHtml(g.name)} và album của nhóm"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá</button>
+          ${switchHtml(g.enabled, (g.enabled ? "Tắt nhóm " : "Bật nhóm ") + g.name, "setGroupEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)")}
+        </div>
+        <div class="bar" data-bar>${segsHtml(sharesSet(v) ? v : (g.platform_counts || {}))}</div>
+        <div class="share-row">${boxes}</div>
+        <div class="row"><span class="small grow ${st.cls}" data-status>${escapeHtml(st.text)}</span>
+          <button class="btn sm primary" data-save onclick="saveShares(this.closest('[data-id]').dataset.id)" ${st.canSave ? "" : "disabled"}><i class="fas fa-save" aria-hidden="true"></i>Lưu %</button></div>
+        <textarea class="g-links" rows="${linkRows(g.id)}" placeholder="Dán link album, mỗi dòng 1 link. Xoá dòng để bỏ album." aria-label="Link album của ${escapeHtml(g.name)}" oninput="linksTyped(this)" spellcheck="false" wrap="off">${escapeHtml(shownLinks(g.id))}</textarea>
+        <div class="row"><span class="small grow" data-detect>${linksStatusHtml(g.id, shownLinks(g.id))}</span>
+          <button class="btn sm b-gray" onclick="resetLinks(this.closest('[data-id]').dataset.id)" data-reset ${linkDraft[g.id] !== undefined ? "" : "hidden"}><i class="fas fa-undo" aria-hidden="true"></i>Bỏ sửa</button>
+          <button class="btn sm b-purple" onclick="openRhythm(this.closest('[data-id]').dataset.id)" title="Nhịp phát của cả nhóm, hoặc theo từng nền tảng"><i class="fas fa-sliders-h" aria-hidden="true"></i>Nhịp phát</button>
+          <button class="btn sm primary" data-savelinks onclick="saveLinks(this.closest('[data-id]').dataset.id, this)" ${linksDiff(g.id, shownLinks(g.id)).changed ? "" : "disabled"}><i class="fas fa-save" aria-hidden="true"></i>Lưu album</button></div>
+      </div>`;
+    }).join(""));
+}
+
+// The group list was changed by hand: the next render must redraw it.
+function list_html_reset() { document.getElementById("groupList")._html = null; }
+
+// Typing a %: keep it as a draft and update that card's bar and status.
+function shareTyped(input) {
+  const card = input.closest("[data-id]");
+  const g = cachedGroups.find(x => x.id === card.dataset.id);
+  if (!g) return;
+  const v = {};
+  card.querySelectorAll("input[data-p]").forEach(el => { v[el.dataset.p] = Math.max(0, Math.min(100, parseInt(el.value, 10) || 0)); });
+  shareDraft[g.id] = v;
+  const st = shareStatus(g, v);
+  const status = card.querySelector("[data-status]");
+  status.innerText = st.text;
+  status.className = "small grow " + st.cls;
+  card.querySelector("[data-save]").disabled = !st.canSave;
+  card.querySelector("[data-bar]").innerHTML = segsHtml(sharesSet(v) ? v : (g.platform_counts || {}));
+  list_html_reset();
+}
+
+// The group's albums as the box shows them: one link a line.
+function groupLinks(id) {
+  return cachedCatalog.filter(it => it.group_id === id).map(it => it.album_url).join("\n");
+}
+
+function shownLinks(id) {
+  return linkDraft[id] !== undefined ? linkDraft[id] : groupLinks(id);
+}
+
+function linkRows(id) {
+  const n = shownLinks(id).split("\n").length;
+  return Math.max(3, Math.min(12, n + 1));
+}
+
+// What saving the box would do: links new to the group, and the group's
+// albums whose link is no longer in the box.
+function linksDiff(id, text) {
+  const items = cachedCatalog.filter(it => it.group_id === id);
+  const have = new Map(items.map(it => [albumKey(it.album_url), it]));
+  const keep = new Set();
+  const add = [];
+  const counts = {};
+  let skipped = 0, dup = 0;
+  text.split(/\r?\n/).forEach(line => {
+    line = line.trim();
+    if (!line || line.startsWith("#")) return;
+    let link = line, plat = "";
+    if (line.includes("|")) {
+      const cols = line.split("|").map(x => x.trim());
+      link = cols[1] || "";
+      plat = cols[0] || "";
+    }
+    const key = albumKey(link);
+    if (have.has(key)) { keep.add(key); return; }
+    const p = PLATFORMS.some(x => x.id === plat) ? plat : detectPlatform(link);
+    if (!p) { skipped++; return; }
+    if (add.some(a => a.key === key)) { dup++; return; }
+    add.push({ key, line });
+    counts[p] = (counts[p] || 0) + 1;
+  });
+  const remove = items.filter(it => !keep.has(albumKey(it.album_url)));
+  return { add, remove, counts, skipped, dup, changed: add.length > 0 || remove.length > 0 };
+}
+
+function linksStatusHtml(id, text) {
+  const d = linksDiff(id, text);
+  const total = cachedCatalog.filter(it => it.group_id === id).length;
+  if (!d.changed) {
+    const extra = d.skipped ? ` · <span class="warn-text">${d.skipped} dòng không phải link album</span>` : "";
+    return `<span class="muted">${total} album${extra}</span>`;
+  }
+  const parts = [];
+  if (d.add.length) parts.push(`<span class="ok-text">+${d.add.length} album (${PLATFORMS.filter(p => d.counts[p.id]).map(p => `${d.counts[p.id]} ${p.short}`).join(", ")})</span>`);
+  if (d.remove.length) parts.push(`<span class="bad-text">−${d.remove.length} album</span>`);
+  if (d.skipped) parts.push(`<span class="warn-text">${d.skipped} dòng bỏ qua</span>`);
+  if (d.dup) parts.push(`<span class="muted">${d.dup} dòng trùng</span>`);
+  return `<b>Chưa lưu:</b> ${parts.join(" · ")}`;
+}
+
+function linksTyped(area) {
+  const card = area.closest("[data-id]");
+  const id = card.dataset.id;
+  linkDraft[id] = area.value;
+  card.querySelector("[data-detect]").innerHTML = linksStatusHtml(id, area.value);
+  card.querySelector("[data-savelinks]").disabled = !linksDiff(id, area.value).changed;
+  card.querySelector("[data-reset]").hidden = false;
+  list_html_reset();
+}
+
+function resetLinks(id) {
+  delete linkDraft[id];
+  list_html_reset();
+  renderGroups();
+}
+
+// How many running phones are on an album of group id now.
+function phonesOnGroup(id) {
+  return cachedDevices.filter(d => {
+    if (!d.worker_running) return false;
+    const it = cachedCatalog[d.current_album_idx];
+    return it && it.group_id === id;
+  }).length;
+}
+
+async function setGroupEnabled(id, on, el) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  if (!on) {
+    const n = phonesOnGroup(id);
+    const others = cachedGroups.some(x => x.enabled && x.id !== id);
+    let msg = n ? `${n} máy đang phát album của nhóm này sẽ dừng ngay` + (others ? " và chuyển sang nhóm khác." : ".") : "Không máy nào phát album của nhóm này nữa.";
+    if (!others) msg += " Không còn nhóm nào bật: mọi máy sẽ dừng nhạc và chờ.";
+    if (!(await askConfirm({ title: `Tắt nhóm "${g.name}"?`, message: msg, ok: "Tắt nhóm", danger: true }))) return;
+  } else if (!(await askConfirm({ title: `Bật nhóm "${g.name}"?`, message: `Nhóm nhận phần máy theo số album (${g.album_count} album). Máy chuyển sang dần sau mỗi album.`, ok: "Bật nhóm" }))) return;
+  if (el) el.disabled = true;
+  const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(id)}`, "PUT", { enabled: on }, "Không bật/tắt được nhóm");
+  if (ok) showToast(on ? `Đã bật "${g.name}": nhóm nhận khoảng ${data.phone_share}% số máy` : `Đã tắt "${g.name}"`, 4000);
+  list_html_reset();
+  await loadGroups();
+  loadAllocation();
+  loadTelemetry();
+  refreshDevicesSoon();
+}
+
+async function saveShares(id) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  const v = shownShares(g);
+  const total = sharesTotal(v);
+  if (total !== 0 && total !== 100) return showToast(`Tổng % phải bằng 100 (đang là ${total})`);
+  const parts = PLATFORMS.filter(p => v[p.id] > 0).map(p => `${p.short} ${v[p.id]}%`);
+  if (!(await askConfirm({
+    title: `Lưu % cho "${g.name}"?`,
+    message: (total === 0 ? "Chia theo số album từng nền tảng." : parts.join(" · ") + ".") + " Máy áp dụng từ album kế tiếp.",
+    ok: "Lưu %",
+  }))) return;
+  const shares = {};
+  PLATFORMS.forEach(p => { if (v[p.id] > 0) shares[p.id] = v[p.id]; });
+  const [ok] = await api(`/api/v1/admin/groups/${encodeURIComponent(g.id)}`, "PUT", { shares }, "Không lưu được");
+  if (!ok) return;
+  delete shareDraft[g.id];
+  showToast(total === 0 ? `"${g.name}": chia theo số album` : `Đã lưu % cho "${g.name}"`);
+  list_html_reset();
+  await loadGroups();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// Saves a group's link box, after asking: adds the new links and removes
+// the albums whose line was deleted.
+async function saveLinks(id, btn) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  const d = linksDiff(id, shownLinks(id));
+  if (!d.changed) return showToast(d.skipped ? "Không nhận ra link album nào mới" : "Không có thay đổi");
+  const lines = [];
+  if (d.add.length) lines.push(`Thêm ${d.add.length} album: ${PLATFORMS.filter(p => d.counts[p.id]).map(p => `${d.counts[p.id]} ${p.short}`).join(", ")}. Album mới dùng nhịp phát của nhóm cho nền tảng đó.`);
+  if (d.remove.length) lines.push(`Xoá ${d.remove.length} album: ${d.remove.slice(0, 5).map(it => it.title).join(", ")}${d.remove.length > 5 ? "…" : ""}. Máy đang phát album bị xoá chuyển sang album khác. Không khôi phục được.`);
+  if (d.skipped) lines.push(`${d.skipped} dòng không phải link album bị bỏ qua.`);
+  const title = [d.add.length ? `thêm ${d.add.length}` : "", d.remove.length ? `xoá ${d.remove.length}` : ""].filter(Boolean).join(", ");
+  if (!(await askConfirm({ title: `Lưu album "${g.name}": ${title}?`, message: lines.join("\n"), ok: "Lưu album", danger: d.remove.length > 0 }))) return;
+  if (btn) btn.disabled = true;
+  let added = 0, removed = 0, failed = 0;
+  if (d.add.length) {
+    const [ok, data] = await api("/api/v1/admin/catalog/import", "POST", { format: "txt", mode: "append", group_id: id, raw: d.add.map(a => a.line).join("\n") }, "Không thêm được album");
+    if (ok) added = data.imported || 0; else failed += d.add.length;
+  }
+  for (const it of d.remove) {
+    const res = await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+    if (res.ok) removed++; else failed++;
+  }
+  if (btn) btn.disabled = false;
+  if (!failed) delete linkDraft[id];
+  const msg = [added ? `thêm ${added}` : "", removed ? `xoá ${removed}` : ""].filter(Boolean).join(", ");
+  showToast(failed ? `"${g.name}": ${msg || "không đổi"}; ${failed} album không lưu được` : `Đã lưu "${g.name}": ${msg} album`, 4500);
+  list_html_reset();
+  await loadGroups();
+  await loadCatalog();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// The group being renamed in the name dialog; "" while making a new one.
+let namingGroupId = "";
+
+function openGroupDialog(group) {
+  namingGroupId = group ? group.id : "";
+  document.getElementById("groupDialogTitle").innerText = group ? "Đổi tên nhóm" : "Nhóm mới";
+  const input = document.getElementById("groupNameInput");
+  input.value = group ? group.name : "";
+  document.getElementById("groupDialog").showModal();
+  input.focus();
+  input.select();
+}
+
+function createGroup() { openGroupDialog(null); }
+
+function renameGroup(id) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (g) openGroupDialog(g);
+}
+
+document.getElementById("groupForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = document.getElementById("groupNameInput").value;
+  const id = namingGroupId;
+  const [ok, data] = id
+    ? await api(`/api/v1/admin/groups/${encodeURIComponent(id)}`, "PUT", { name }, "Không lưu được tên nhóm")
+    : await api("/api/v1/admin/groups", "POST", { name }, "Không tạo được nhóm");
+  if (!ok) return;
+  closeDialog("groupDialog");
+  // A new group starts with the default split.
+  if (!id) await api(`/api/v1/admin/groups/${encodeURIComponent(data.id)}`, "PUT", { shares: DEFAULT_SHARES }, "Không lưu được % mặc định");
+  showToast(id ? `Đã đổi tên thành "${data.name}"` : `Đã tạo nhóm "${data.name}" (đang bật). Dán link album vào ô của nhóm rồi bấm Lưu album.`, 5000);
+  list_html_reset();
+  await loadGroups();
+  loadAllocation();
+});
+
+async function deleteGroup(id) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  const n = phonesOnGroup(id);
+  const msg = `Xoá luôn ${g.album_count} album của nhóm. Không khôi phục được.` + (n ? ` ${n} máy đang phát album của nhóm sẽ chuyển sang nhóm khác.` : "");
+  if (!(await askConfirm({ title: `Xoá nhóm "${g.name}"?`, message: msg, ok: "Xoá nhóm", danger: true }))) return;
+  const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(id)}`, "DELETE", undefined, "Không xoá được nhóm");
+  if (!ok) return;
+  showToast(`Đã xoá nhóm "${g.name}" và ${data.albums_removed} album`);
+  delete shareDraft[id];
+  delete linkDraft[id];
+  if (selectedGroupId === id) selectedGroupId = "";
+  list_html_reset();
+  await loadGroups();
+  await loadCatalog();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// ---------- Nhịp phát of a group ----------
+
+// The rhythm is set for a whole group, or for one platform of it. Albums
+// added later take the rhythm their group already uses for their platform
+// (the server does it), so there is nothing to set per album.
+
+let rhythmGroupId = "";
+let rhythmMode = "group"; // "group" | "platform"
+let rhythmPlatform = "";
+
+// The rule most of these albums use, and how many different rules they use.
+function commonRule(items) {
+  const counts = new Map();
+  let best = null, bestN = 0;
+  items.forEach(it => {
+    const k = JSON.stringify(it.rule);
+    const n = (counts.get(k) || 0) + 1;
+    counts.set(k, n);
+    if (n > bestN) { best = it.rule; bestN = n; }
+  });
+  return { rule: best, kinds: counts.size };
+}
+
+function rhythmItems() {
+  const all = cachedCatalog.filter(it => it.group_id === rhythmGroupId);
+  return rhythmMode === "group" ? all : all.filter(it => it.platform === rhythmPlatform);
+}
+
+function openRhythm(id) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  rhythmGroupId = id;
+  const all = cachedCatalog.filter(it => it.group_id === id);
+  const plats = PLATFORMS.filter(p => all.some(it => it.platform === p.id));
+  // Start on "Theo nền tảng" when the platforms already differ.
+  const perPlatform = plats.length > 1 && new Set(plats.map(p => JSON.stringify(commonRule(all.filter(it => it.platform === p.id)).rule))).size > 1;
+  rhythmMode = perPlatform ? "platform" : "group";
+  rhythmPlatform = plats.length ? plats[0].id : "";
+  renderRhythm();
+  document.getElementById("rhythmDialog").showModal();
+}
+
+function setRhythmMode(mode) {
+  rhythmMode = mode;
+  renderRhythm();
+}
+
+function setRhythmPlatform(p) {
+  rhythmPlatform = p;
+  renderRhythm();
+}
+
+function rhythmText(r) {
+  if (!r) return "mặc định";
+  const tracks = r.tracks_pct_max > 0 ? `${rangeText(r.tracks_pct_min, r.tracks_pct_max)}% bài` : `${rangeText(r.min_tracks, r.max_tracks)} bài`;
+  return `${tracks} · ${rangeText(r.min_listen_sec, r.max_listen_sec)} giây/bài · nghỉ ${rangeText(r.switch_delay_min_sec, r.switch_delay_max_sec)} giây`;
+}
+
+// refill: put the stored rhythm back in the boxes. The 5-second refresh
+// passes false so it never overwrites what is being typed.
+function renderRhythm(refill = true) {
+  const g = cachedGroups.find(x => x.id === rhythmGroupId);
+  if (!g) return;
+  const all = cachedCatalog.filter(it => it.group_id === g.id);
+  const plats = PLATFORMS.filter(p => all.some(it => it.platform === p.id));
+  if (rhythmMode === "platform" && !plats.some(p => p.id === rhythmPlatform)) rhythmPlatform = plats.length ? plats[0].id : "";
+  document.getElementById("rhythmTitle").innerText = `Nhịp phát: "${g.name}"`;
+  document.querySelectorAll("#rhythmModeSeg button").forEach(b => {
+    const on = b.dataset.mode === rhythmMode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  const tabs = document.getElementById("rhythmPlats");
+  tabs.hidden = rhythmMode !== "platform";
+  tabs.innerHTML = plats.map(p => `<button type="button" class="chip${p.id === rhythmPlatform ? " on" : ""}" style="height:34px" aria-pressed="${p.id === rhythmPlatform}" onclick="setRhythmPlatform('${p.id}')"><i class="sq" style="background:${p.color}; margin-right:6px"></i>${p.short}<span class="n">${all.filter(it => it.platform === p.id).length}</span></button>`).join("");
+
+  // What each platform uses now, so the choice is easy to compare.
+  document.getElementById("rhythmNow").innerHTML = plats.length
+    ? plats.map(p => `<div class="row" style="gap:6px"><i class="sq" style="background:${p.color}"></i><strong style="min-width:64px">${p.short}</strong><span class="muted">${escapeHtml(rhythmText(commonRule(all.filter(it => it.platform === p.id)).rule))}</span></div>`).join("")
+    : `<span class="muted">Nhóm chưa có album.</span>`;
+
+  const items = rhythmItems();
+  const { rule, kinds } = commonRule(items);
+  const where = rhythmMode === "group" ? "cả nhóm" : platformLabel(rhythmPlatform);
+  let note;
+  if (!items.length) note = `<span class="warn-text">Chưa có album ${rhythmMode === "group" ? "trong nhóm" : platformLabel(rhythmPlatform)}: thêm album trước rồi đặt nhịp phát.</span>`;
+  else if (kinds > 1) note = `<span class="warn-text">${items.length} album (${escapeHtml(where)}) đang dùng ${kinds} nhịp khác nhau; ô dưới là nhịp nhiều album dùng nhất. Lưu sẽ đặt chung một nhịp.</span>`;
+  else note = `Áp dụng cho <b>${items.length} album</b> (${escapeHtml(where)}). Album thêm sau vào ${rhythmMode === "group" ? "nhóm" : "nền tảng này"} cũng dùng nhịp này.`;
+  document.getElementById("rhythmNote").innerHTML = note;
+  document.getElementById("rhythmSave").disabled = !items.length;
+  if (refill) fillRuleForm(rule);
+}
+
+const RULE_DEFAULTS = {
+  min_listen_sec: 45, max_listen_sec: 80, min_tracks: 4, max_tracks: 6, tracks_pct_min: 0, tracks_pct_max: 0,
+  switch_delay_min_sec: 8, switch_delay_max_sec: 25, full_listen_prob: 0.15, full_listen_min_sec: 120, full_listen_max_sec: 240,
+  pause_probability: 0.25, pause_min_sec: 3, pause_max_sec: 10,
+};
+
+function setVal(id, v) { document.getElementById(id).value = v; }
+function numVal(id) { return parseInt(document.getElementById(id).value, 10); }
+
+function fillRuleForm(r) {
+  r = { ...RULE_DEFAULTS, ...(r || {}) };
+  const pct = r.tracks_pct_max > 0;
+  setVal("rMinListen", r.min_listen_sec); setVal("rMaxListen", r.max_listen_sec);
+  setVal("rTracksUnit", pct ? "pct" : "count");
+  setVal("rMinTracks", pct ? r.tracks_pct_min : r.min_tracks);
+  setVal("rMaxTracks", pct ? r.tracks_pct_max : r.max_tracks);
+  setVal("rMinSwitch", r.switch_delay_min_sec); setVal("rMaxSwitch", r.switch_delay_max_sec);
+  setVal("rFullProb", Math.round((r.full_listen_prob ?? 0) * 100));
+  setVal("rMinFull", r.full_listen_min_sec); setVal("rMaxFull", r.full_listen_max_sec);
+  setVal("rPauseProb", Math.round((r.pause_probability ?? 0) * 100));
+  setVal("rMinPause", r.pause_min_sec); setVal("rMaxPause", r.pause_max_sec);
+}
+
+// Switching between "bài" and "%" puts sensible numbers in the two boxes.
+document.getElementById("rTracksUnit").addEventListener("change", () => {
+  const pct = document.getElementById("rTracksUnit").value === "pct";
+  setVal("rMinTracks", pct ? 100 : 4);
+  setVal("rMaxTracks", pct ? 100 : 6);
+});
+
+// Reads the form as the API's rule, or returns null (after a toast) when a
+// value is invalid. The server checks again.
+function readRuleForm() {
+  const pct = document.getElementById("rTracksUnit").value === "pct";
+  const ranges = [
+    ["Nghe mỗi bài", "rMinListen", "rMaxListen", 0],
+    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "rMinTracks", "rMaxTracks", pct ? 100 : 1000],
+    ["Nghỉ giữa album", "rMinSwitch", "rMaxSwitch", 0],
+    ["Thời gian nghe trọn", "rMinFull", "rMaxFull", 0],
+    ["Thời gian tạm dừng", "rMinPause", "rMaxPause", 0],
+  ];
+  for (const [label, lo, hi, maxAllowed] of ranges) {
+    const a = numVal(lo), b = numVal(hi);
+    if (isNaN(a) || isNaN(b) || a < 1 || b < 1) { showToast(`${label}: phải là số từ 1 trở lên`); return null; }
+    if (a > b) { showToast(`${label}: số đầu lớn hơn số sau`); return null; }
+    if (maxAllowed && b > maxAllowed) { showToast(`${label}: không quá ${maxAllowed}`); return null; }
+  }
+  for (const [label, id] of [["Nghe trọn bài", "rFullProb"], ["Tạm dừng giữa bài", "rPauseProb"]]) {
+    const v = numVal(id);
+    if (isNaN(v) || v < 0 || v > 100) { showToast(`${label}: từ 0 đến 100%`); return null; }
+  }
+  const base = commonRule(rhythmItems()).rule || {};
+  const rule = { ...base };
+  rule.min_listen_sec = numVal("rMinListen"); rule.max_listen_sec = numVal("rMaxListen");
+  if (pct) {
+    rule.tracks_pct_min = numVal("rMinTracks"); rule.tracks_pct_max = numVal("rMaxTracks");
+    rule.min_tracks = rule.min_tracks || 4; rule.max_tracks = rule.max_tracks || 6;
+  } else {
+    rule.tracks_pct_min = 0; rule.tracks_pct_max = 0;
+    rule.min_tracks = numVal("rMinTracks"); rule.max_tracks = numVal("rMaxTracks");
+  }
+  rule.switch_delay_min_sec = numVal("rMinSwitch"); rule.switch_delay_max_sec = numVal("rMaxSwitch");
+  rule.full_listen_prob = numVal("rFullProb") / 100;
+  rule.full_listen_min_sec = numVal("rMinFull"); rule.full_listen_max_sec = numVal("rMaxFull");
+  rule.pause_probability = numVal("rPauseProb") / 100;
+  rule.pause_min_sec = numVal("rMinPause"); rule.pause_max_sec = numVal("rMaxPause");
+  return rule;
+}
+
+async function saveRhythm() {
+  const g = cachedGroups.find(x => x.id === rhythmGroupId);
+  if (!g) return;
+  const rule = readRuleForm();
+  if (!rule) return;
+  const items = rhythmItems();
+  const platform = rhythmMode === "group" ? "" : rhythmPlatform;
+  const where = platform ? platformLabel(platform) : "cả nhóm";
+  if (!(await askConfirm({
+    title: `Lưu nhịp phát cho ${items.length} album (${where})?`,
+    message: `${rhythmText(rule)}. Mỗi máy áp dụng từ album kế tiếp.` + (platform ? "" : " Nhịp riêng của từng nền tảng trong nhóm bị thay bằng nhịp này."),
+    ok: "Lưu nhịp phát",
+  }))) return;
+  const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(g.id)}/rules`, "PUT", { rule, platform }, "Không lưu được nhịp phát");
+  if (!ok) return;
+  showToast(`Đã lưu nhịp phát cho ${data.updated} album (${where})`);
+  await loadCatalog();
+  renderRhythm();
+  loadTelemetry();
+}
+
+// ---------- Album links ----------
+
+// The platform of an album link, as the server tells it
+// (models.DetectPlatformFromURL); "" when the server would skip it.
+function detectPlatform(link) {
+  let u;
+  try { u = new URL(link.trim()); } catch (e) { return ""; }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+  const host = u.hostname.toLowerCase();
+  if (host === "music.apple.com" || host === "itunes.apple.com") return "apple_music";
+  if (host.split(".").includes("amazon")) return "amazon_music";
+  if (host === "spotify.com" || host.endsWith(".spotify.com")) return "spotify";
+  if (host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com")) return "youtube";
+  return "";
+}
+
+// A link as the server compares it (models.AlbumKey, near enough).
+function albumKey(link) {
+  try {
+    const u = new URL(link.trim());
+    u.hash = "";
+    ["si", "uo", "ls", "app", "context", "nd", "dlsi"].forEach(k => u.searchParams.delete(k));
+    [...u.searchParams.keys()].filter(k => k.startsWith("utm_")).forEach(k => u.searchParams.delete(k));
+    return (u.hostname.replace(/^www\./, "") + u.pathname.replace(/\/+$/, "") + (u.search || "")).toLowerCase();
+  } catch (e) { return link.trim().toLowerCase(); }
+}
+
+function importResultText(data) {
+  const notes = [];
+  if (data.duplicates) notes.push(`${data.duplicates} đã có`);
+  if (data.skipped) notes.push(`${data.skipped} dòng bỏ qua`);
+  const extra = notes.length ? ` (${notes.join(", ")})` : "";
+  const total = data.group_total !== undefined ? ` Nhóm có ${data.group_total} album.` : "";
+  if (!data.imported) return `Không có album mới${extra}.${total}`;
+  return `Đã thêm ${data.imported} album${extra}.${total}`;
+}
+
+// ---------- Log ----------
+
+const LOG_KINDS = {
+  warn: { label: "Cảnh báo", mark: "!", fg: "var(--warn)", bg: "var(--warn-soft)" },
+  play: { label: "Phát nhạc", mark: "♪", fg: "var(--ok)", bg: "var(--ok-soft)" },
+  net: { label: "Kết nối", mark: "↔", fg: "var(--primary)", bg: "var(--primary-soft)" },
+  cfg: { label: "Thay đổi", mark: "✎", fg: "var(--off)", bg: "var(--off-soft)" },
+};
+const NET_ACTIONS = new Set(["WS_CONNECTED", "WS_DISCONNECTED", "WORKER_STOPPED_OFFLINE", "RESUMED_ON_CONNECT", "STOP_DELIVERED", "AUTO_STARTED", "SHORTCUT_RESUMED"]);
+const CFG_PREFIXES = ["GROUP_", "SHARES_", "RULES_", "SHORTAGE_", "PLATFORMS_CHANGED", "PLATFORM_RETRY_MANUAL", "IDENTIFY", "STOP_ALL", "TRACK_TOTALS", "ALERT_"];
+
+function logKind(l) {
+  const st = (l.status || "").toUpperCase();
+  if (st === "WARN" || st === "ERROR" || st === "FAIL") return "warn";
+  if (NET_ACTIONS.has(l.action)) return "net";
+  if (CFG_PREFIXES.some(p => (l.action || "").startsWith(p))) return "cfg";
+  return "play";
+}
+
+function setLogKind(k) {
+  logKindFilter = k;
+  logPage = 1;
+  renderTelemetry();
+}
 
 function setLogPage(p) {
   logPage = p;
   renderTelemetry();
 }
 
+function logTime(ts) {
+  const d = new Date(ts);
+  const today = new Date();
+  const time = d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  if (d.toDateString() === today.toDateString()) return time;
+  return d.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit" }) + " " + time.slice(0, 5);
+}
+
 function renderTelemetry() {
-  const kw = (document.getElementById("logFilterInput").value || "").toLowerCase();
+  const kw = (document.getElementById("logSearch").value || "").trim().toLowerCase();
   const names = new Map(cachedDevices.map(d => [d.id, deviceLabel(d)]));
-  const filtered = cachedTelemetry.filter(l =>
+  const byKind = cachedTelemetry.map(l => ({ l, k: logKind(l) }));
+  const chips = [["all", "Tất cả"], ...Object.entries(LOG_KINDS).map(([k, v]) => [k, v.label])];
+  setHtml("logChips", chips.map(([k, label]) => `<button style="height:32px" class="chip${logKindFilter === k ? " on" : ""}" aria-pressed="${logKindFilter === k}" onclick="setLogKind('${k}')">${label}</button>`).join(""));
+  const filtered = byKind.filter(({ l, k }) => (logKindFilter === "all" || k === logKindFilter) && (!kw ||
     (l.device_id || "").toLowerCase().includes(kw) ||
     (names.get(l.device_id) || "").toLowerCase().includes(kw) ||
     (l.platform || "").toLowerCase().includes(kw) ||
-    (l.message || "").toLowerCase().includes(kw)
-  );
+    (l.action || "").toLowerCase().includes(kw) ||
+    (l.message || "").toLowerCase().includes(kw)));
   const pages = Math.max(1, Math.ceil(filtered.length / LOG_PAGE_SIZE));
   logPage = Math.min(Math.max(1, logPage), pages);
   const start = (logPage - 1) * LOG_PAGE_SIZE;
   const rows = filtered.slice(start, start + LOG_PAGE_SIZE);
-
-  document.getElementById("telemetryTableBody").innerHTML = rows.length ? rows.map(l => `
-    <tr>
-      <td><small>${new Date(l.created_at).toLocaleString()}</small></td>
-      <td>${logDeviceHtml(l.device_id, names)}</td>
-      <td>${escapeHtml(l.platform || "-")}</td>
-      <td>${escapeHtml(l.action)}</td>
-      <td>${escapeHtml(l.message)}</td>
-    </tr>
-  `).join("") : `<tr><td colspan="5" style="text-align:center; color:var(--muted);">${kw ? "Không có dòng nào khớp bộ lọc." : "Chưa có nhật ký."}</td></tr>`;
-
-  let pager = `<button class="btn secondary sm" ${logPage <= 1 ? "disabled" : ""} onclick="setLogPage(${logPage - 1})">‹ Trước</button>`;
-  for (let p = 1; p <= pages; p++) {
-    pager += `<button class="btn sm ${p === logPage ? "" : "secondary"}" onclick="setLogPage(${p})">${p}</button>`;
-  }
-  pager += `<button class="btn secondary sm" ${logPage >= pages ? "disabled" : ""} onclick="setLogPage(${logPage + 1})">Sau ›</button>`;
-  const shown = rows.length ? `${start + 1}–${start + rows.length}` : "0";
-  pager += `<span class="count">${shown} / ${filtered.length} dòng</span>`;
-  document.getElementById("telemetryPager").innerHTML = pager;
+  setHtml("logList", rows.length ? rows.map(({ l, k }) => {
+    const kind = LOG_KINDS[k];
+    const dev = l.device_id ? (names.get(l.device_id) || l.device_id) : "—";
+    return `<div class="log-row" style="border-left-color:${kind.fg}${k === "warn" ? "; background:var(--warn-soft)" : ""}">
+      <span class="log-time">${escapeHtml(logTime(l.created_at))}</span>
+      <span class="log-dev ellip" title="${escapeHtml(l.device_id || "")}">${escapeHtml(dev)}</span>
+      <span class="log-kind" style="color:${kind.fg}" title="${escapeHtml(l.action || "")}">${kind.label}</span>
+      <span class="log-msg">${escapeHtml(l.message || l.action)}</span>
+    </div>`;
+  }).join("") : `<div class="empty">${kw || logKindFilter !== "all" ? "Không có dòng nào khớp." : "Chưa có nhật ký."}</div>`);
+  setHtml("logPager", `
+    <button class="icon-btn b-gray" aria-label="Trang trước" ${logPage <= 1 ? "disabled" : ""} onclick="setLogPage(${logPage - 1})"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
+    <span style="color:var(--text2)">Trang ${logPage} / ${pages}</span>
+    <button class="icon-btn b-gray" aria-label="Trang sau" ${logPage >= pages ? "disabled" : ""} onclick="setLogPage(${logPage + 1})"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+    <span class="grow"></span><span class="muted small">${filtered.length} dòng · giữ 200 dòng mới nhất</span>`);
 }
 
-document.getElementById("changePassForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const oldPassword = document.getElementById("oldPass").value;
-  const newPassword = document.getElementById("newPass").value;
-  const confirmPassword = document.getElementById("confirmPass").value;
-  if (newPassword !== confirmPassword) {
-    return showToast("Mật khẩu xác nhận không khớp!");
-  }
-  const res = await apiFetch("/api/v1/auth/change-password", {
-    method: "POST",
-    body: JSON.stringify({ old_password: oldPassword, new_password: newPassword })
+// ---------- Settings ----------
+
+const POLL_CHOICES = [3, 6, 10, 20];
+
+function fillSettings(s) {
+  defaultPollSec = s.default_poll_sec || 6;
+  shortageMode = s.shortage_mode === "wait" ? "wait" : "share";
+  document.querySelectorAll(".choice[data-mode]").forEach(b => {
+    b.classList.toggle("on", b.dataset.mode === shortageMode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === shortageMode));
   });
-  const data = await res.json();
-  if (res.ok) {
-    showToast("Đổi mật khẩu thành công!");
-    document.getElementById("changePassForm").reset();
-    loadSettings();
-  } else {
-    showToast("Lỗi: " + data.error);
+  const choices = POLL_CHOICES.includes(defaultPollSec) ? POLL_CHOICES : [...POLL_CHOICES, defaultPollSec].sort((a, b) => a - b);
+  setHtml("pollSeg", choices.map(v => `<button type="button" class="${v === defaultPollSec ? "on" : ""}" aria-pressed="${v === defaultPollSec}" onclick="savePoll(${v})">${v}s</button>`).join(""));
+  alertEnabled = !!s.alert_enabled;
+  document.getElementById("alertSwitch").setAttribute("aria-checked", String(alertEnabled));
+  // Don't overwrite the Telegram fields while someone is typing in them.
+  if (!document.getElementById("tgCard").contains(document.activeElement)) {
+    document.getElementById("alertOfflineAfter").value = s.alert_offline_after_sec || 90;
+    document.getElementById("alertOnRecovery").checked = !!s.alert_on_recovery;
+    document.getElementById("telegramChatId").value = s.telegram_chat_id || "";
+    // The saved bot token is never sent back: the box stays empty and an
+    // empty box keeps it.
+    const token = document.getElementById("telegramBotToken");
+    token.value = "";
+    token.placeholder = s.telegram_bot_token_set ? "•••••••• đã lưu (để trống: giữ nguyên)" : "123456789:AAH...";
   }
-});
-
-document.getElementById("settingsForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const res = await apiFetch("/api/v1/admin/settings", {
-    method: "PUT",
-    body: JSON.stringify({
-      default_poll_sec: parseInt(document.getElementById("defaultPoll").value, 10),
-      alert_enabled: document.getElementById("alertEnabled").checked,
-      alert_offline_after_sec: parseInt(document.getElementById("alertOfflineAfter").value, 10) || 90,
-      alert_on_recovery: document.getElementById("alertOnRecovery").checked,
-      telegram_bot_token: document.getElementById("telegramBotToken").value.trim(),
-      telegram_chat_id: document.getElementById("telegramChatId").value.trim()
-    })
-  });
-  const data = await res.json();
-  if (res.ok) {
-    showToast("Đã lưu cấu hình hệ thống!");
-    // Leave the form so loadSettings refreshes it with the saved values.
-    document.activeElement.blur();
-    loadSettings();
-  } else {
-    showToast("Lỗi: " + (data.error || "Không lưu được cấu hình"));
-  }
-});
-
-// Two phones sharing one device ID keep replacing each other's connection;
-// the server flags the ID (shown for 10 minutes after the last sign).
-function duplicateIdHtml(d) {
-  const sec = secondsAgo(d.duplicate_suspected_at);
-  if (sec === null || sec > 600) return "";
-  return `<span class="sub warn-text">Nghi 2 iPhone dùng chung Device ID này: đổi ID trên một máy</span>`;
 }
 
-// How long an offline device has been disconnected (from offline_since).
-function offlineForHtml(d) {
-  if (d.online) return "";
-  const sec = secondsAgo(d.offline_since);
-  return sec === null ? "" : `<span class="sub bad-text">Mất kết nối ${fmtAgo(sec)}</span>`;
+async function saveShortageMode(mode) {
+  if (mode === shortageMode) return;
+  const q = mode === "wait"
+    ? { title: "Khi thiếu máy: giữ đúng %?", message: "Chỗ thiếu để thiếu, máy dư dừng chờ tới khi có chỗ.", ok: "Giữ đúng %" }
+    : { title: "Khi thiếu máy: chia sang chỗ khác?", message: "Máy dư phát nhóm và nền tảng còn chỗ.", ok: "Chia sang chỗ khác" };
+  if (!(await askConfirm(q))) return;
+  const [ok, data] = await api("/api/v1/admin/settings", "PUT", { shortage_mode: mode }, "Không lưu được");
+  if (!ok) return;
+  fillSettings(data);
+  showToast(mode === "wait" ? "Khi thiếu máy: giữ đúng %, máy dư chờ" : "Khi thiếu máy: chia sang chỗ khác");
+  loadAllocation();
+  loadTelemetry();
 }
 
-// Sends a test message through the Telegram bot, so the setup can be
-// checked before relying on it. Test and chat lookup use what is typed in
-// the form, saved or not; an empty box falls back to the saved value.
+async function savePoll(sec) {
+  if (sec === defaultPollSec) return;
+  if (!(await askConfirm({ title: `Phím tắt hỏi lệnh mỗi ${sec} giây?`, message: "Áp dụng cho mọi iPhone ở lần hỏi lệnh kế tiếp.", ok: "Đổi" }))) return;
+  const [ok, data] = await api("/api/v1/admin/settings", "PUT", { default_poll_sec: sec }, "Không lưu được");
+  if (!ok) return;
+  fillSettings(data);
+  showToast(`Phím tắt hỏi lệnh mỗi ${sec} giây`);
+}
+
+function alertFields() {
+  return {
+    alert_offline_after_sec: parseInt(document.getElementById("alertOfflineAfter").value, 10) || 90,
+    alert_on_recovery: document.getElementById("alertOnRecovery").checked,
+    telegram_bot_token: document.getElementById("telegramBotToken").value.trim(),
+    telegram_chat_id: document.getElementById("telegramChatId").value.trim(),
+  };
+}
+
+async function toggleAlert() {
+  const on = !alertEnabled;
+  const [ok, data] = await api("/api/v1/admin/settings", "PUT", { ...alertFields(), alert_enabled: on }, "Không lưu được");
+  if (!ok) return;
+  document.activeElement.blur();
+  fillSettings(data);
+  showToast(on ? "Đã bật cảnh báo Telegram" : "Đã tắt cảnh báo Telegram");
+}
+
+async function saveAlerts() {
+  const [ok, data] = await api("/api/v1/admin/settings", "PUT", { ...alertFields(), alert_enabled: alertEnabled }, "Không lưu được");
+  if (!ok) return;
+  document.activeElement.blur();
+  fillSettings(data);
+  showToast("Đã lưu cảnh báo Telegram");
+}
+
+// Sends a test message through the Telegram bot. Test and chat lookup use
+// what is typed, saved or not; an empty box falls back to the saved value.
 async function testAlert() {
-  const res = await apiFetch("/api/v1/admin/alert/test", {
-    method: "POST",
-    body: JSON.stringify({
-      telegram_bot_token: document.getElementById("telegramBotToken").value.trim(),
-      telegram_chat_id: document.getElementById("telegramChatId").value.trim()
-    })
-  });
-  const data = await res.json();
-  if (res.ok) showToast("Đã gửi tin nhắn thử. Kiểm tra nhóm Telegram.");
-  else showToast("Lỗi: " + (data.error || "Không gửi được"), 8000);
+  const f = alertFields();
+  const [ok] = await api("/api/v1/admin/alert/test", "POST", { telegram_bot_token: f.telegram_bot_token, telegram_chat_id: f.telegram_chat_id }, "Không gửi được");
+  if (ok) showToast("Đã gửi tin thử. Kiểm tra nhóm Telegram.");
 }
 
 async function findTelegramChats() {
-  const res = await apiFetch("/api/v1/admin/alert/telegram-chats", {
-    method: "POST",
-    body: JSON.stringify({ telegram_bot_token: document.getElementById("telegramBotToken").value.trim() })
-  });
-  const data = await res.json();
   const list = document.getElementById("telegramChatList");
-  if (!res.ok) {
-    list.style.display = "none";
-    return showToast("Lỗi: " + (data.error || "Không tìm được chat"), 8000);
-  }
+  const [ok, data] = await api("/api/v1/admin/alert/telegram-chats", "POST", { telegram_bot_token: document.getElementById("telegramBotToken").value.trim() }, "Không tìm được nhóm");
+  if (!ok) { list.hidden = true; return; }
   if (!data.chats.length) {
-    list.style.display = "none";
-    return showToast("Bot chưa thấy chat nào. Thêm bot vào nhóm, gửi một tin trong nhóm rồi bấm Tìm chat lại.", 8000);
+    list.hidden = true;
+    return showToast("Bot chưa thấy nhóm nào. Thêm bot vào nhóm, gửi một tin trong nhóm rồi bấm Tìm lại.", 7000);
   }
   const kinds = { group: "nhóm", supergroup: "nhóm", channel: "kênh", private: "chat riêng" };
-  list.innerHTML = `<option value="">Chọn chat (${data.chats.length})…</option>` + data.chats.map(c =>
-    `<option value="${escapeHtml(c.id)}">${escapeHtml(c.title || "(không tên)")} — ${kinds[c.type] || c.type} — ${escapeHtml(c.id)}</option>`
-  ).join("");
-  list.style.display = "block";
+  list.innerHTML = `<option value="">Chọn nhóm (${data.chats.length})…</option>` + data.chats.map(c =>
+    `<option value="${escapeHtml(c.id)}">${escapeHtml(c.title || "(không tên)")} — ${kinds[c.type] || c.type} — ${escapeHtml(c.id)}</option>`).join("");
+  list.hidden = false;
   if (data.chats.length === 1) {
     list.value = data.chats[0].id;
     pickTelegramChat(list);
@@ -999,91 +1575,27 @@ async function findTelegramChats() {
 function pickTelegramChat(select) {
   if (!select.value) return;
   document.getElementById("telegramChatId").value = select.value;
-  showToast("Đã chọn chat " + select.value + ". Bấm Lưu Cấu Hình Hệ Thống để lưu.");
+  showToast("Đã chọn nhóm " + select.value + ". Bấm Lưu.");
 }
+
+document.getElementById("changePassForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const oldPassword = document.getElementById("oldPass").value;
+  const newPassword = document.getElementById("newPass").value;
+  if (newPassword !== document.getElementById("confirmPass").value) return showToast("Hai mật khẩu mới không khớp");
+  const [ok] = await api("/api/v1/auth/change-password", "POST", { old_password: oldPassword, new_password: newPassword }, "Không đổi được mật khẩu");
+  if (!ok) return;
+  showToast("Đã đổi mật khẩu");
+  document.getElementById("changePassForm").reset();
+  loadSettings();
+});
 
 async function logout() {
   await fetch("/api/v1/auth/logout", { method: "POST" });
   window.location.href = "/admin/login";
 }
 
-// Go encodes an unset time.Time as year 1.
-function secondsAgo(ts) {
-  if (!ts || ts.startsWith("0001-")) return null;
-  const t = new Date(ts).getTime();
-  if (isNaN(t)) return null;
-  return Math.max(0, Math.round((Date.now() - t) / 1000));
-}
-
-function fmtAgo(sec) {
-  if (sec < 60) return `${sec}s trước`;
-  if (sec < 3600) return `${Math.floor(sec / 60)} phút trước`;
-  return `${Math.floor(sec / 3600)} giờ trước`;
-}
-
-// What the iPhone itself reports, as opposed to the server's own timers.
-// A phone stopped from the dashboard stays stopped (auto-start skips it)
-// until Start is pressed.
-// What the switch means for this phone right now, when it is not obvious
-// from the state line.
-function switchNoteHtml(d) {
-  if (d.stopped_by_user) {
-    const pending = d.stop_undelivered ? " Lệnh dừng nhạc sẽ gửi khi iPhone kết nối lại." : "";
-    return `<span class="sub warn-text">Đã tắt: không tự phát lại cho tới khi bật.${pending}</span>`;
-  }
-  if (d.enabled && !d.online) {
-    return `<span class="sub" style="color:var(--muted)">Đang bật: sẽ tự phát khi iPhone kết nối</span>`;
-  }
-  return "";
-}
-
-function shortcutStatusHtml(d) {
-  if (!d.supports_ack) {
-    return `<span class="sub warn-text">App iOS bản cũ: chưa có xác nhận từ Shortcuts</span>`;
-  }
-  const poll = secondsAgo(d.last_shortcut_poll_at);
-  let pollHtml;
-  if (poll === null) pollHtml = `<span class="bad-text">Shortcuts: chưa chạy</span>`;
-  else if (poll <= shortcutStaleSec()) pollHtml = `<span class="ok-text">Shortcuts: đang chạy (poll ${fmtAgo(poll)})</span>`;
-  else pollHtml = `<span class="bad-text">Shortcuts: đã dừng? (poll cuối ${fmtAgo(poll)})</span>`;
-  const ack = secondsAgo(d.last_ack_at);
-  const ackHtml = ack === null ? "" : ` • ACK ${escapeHtml(d.last_ack_action || "")} ${fmtAgo(ack)}`;
-  return `<span class="sub">${pollHtml}<span style="color:var(--muted)">${ackHtml}</span></span>`;
-}
-
-function rangeText(lo, hi) {
-  return lo === hi ? `${lo}` : `${lo}–${hi}`;
-}
-
-function ruleSummaryHtml(r, total) {
-  total = total || 0;
-  let tracks;
-  let warn = "";
-  if (r.tracks_pct_max > 0) {
-    tracks = `${rangeText(r.tracks_pct_min, r.tracks_pct_max)}% bài`;
-    if (total > 0) {
-      tracks += ` (${rangeText(pctOf(total, r.tracks_pct_min), pctOf(total, r.tracks_pct_max))}/${total})`;
-    } else {
-      warn = `<span class="sub warn-text">Chưa biết tổng số bài: đang phát ${rangeText(r.min_tracks, r.max_tracks)} bài. Bấm Sửa để nhập tổng.</span>`;
-    }
-  } else {
-    tracks = `${rangeText(r.min_tracks, r.max_tracks)} bài`;
-    if (total > 0) tracks += ` / ${total}`;
-  }
-  const full = Math.round((r.full_listen_prob ?? 0) * 100);
-  const pause = Math.round((r.pause_probability ?? 0) * 100);
-  return `${tracks} • ${r.min_listen_sec}–${r.max_listen_sec}s/bài${warn}
-    <span class="sub" style="color:var(--muted)">Nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) • Tạm dừng ${pause}% (${r.pause_min_sec}–${r.pause_max_sec}s) • Nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s</span>`;
-}
-
-function escapeHtml(str) {
-  return String(str || "").replace(/[&<>"']/g, m => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-  }[m]));
-}
-
-restorePreset();
-PRESET_FIELDS.forEach(id => document.getElementById(id).addEventListener("change", savePreset));
+// ---------- Start ----------
 
 setInterval(refreshAll, 5000);
 refreshAll();

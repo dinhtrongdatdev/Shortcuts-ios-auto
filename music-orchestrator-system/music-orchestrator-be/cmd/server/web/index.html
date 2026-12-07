@@ -3,487 +3,438 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Music Orchestrator — Admin Control Center</title>
+  <title>Music Orchestrator</title>
+  <!-- Font Awesome 5 Free (icons, CC BY 4.0 / SIL OFL). Without the network the buttons keep their text. -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css" referrerpolicy="no-referrer">
   <style>
     :root {
-      --bg: #0b1120; --surface: #1e293b; --surface-2: #0f172a; --border: #334155;
-      --text: #f8fafc; --muted: #94a3b8; --primary: #38bdf8; --success: #22c55e;
-      --warning: #f59e0b; --danger: #ef4444;
+      --bg: #F6F7F9; --surface: #FFFFFF; --line: #E3E6EB; --line2: #F1F2F4; --field: #D1D5DB;
+      --text: #14171F; --text2: #374151; --muted: #5B6372;
+      --primary: #1D4ED8; --primary-soft: #EEF2FF; --primary-dark: #1E3A8A;
+      --ok: #15803D; --ok-soft: #ECFDF3; --ok-dot: #16A34A;
+      --warn: #B45309; --warn-soft: #FFFBEB; --warn-line: #F5D58A; --warn-dot: #F59E0B; --warn-dark: #92400E;
+      --bad: #B91C1C; --bad-soft: #FEF2F2; --bad-dot: #DC2626;
+      --off: #4B5563; --off-soft: #F3F4F6; --off-dot: #9CA3AF;
+      --apple: #E11D48; --spotify: #16A34A; --amazon: #0284C7; --youtube: #F59E0B;
     }
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
-    .topbar {
-      background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px;
-      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
-    }
-    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; }
-    .brand span.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--success); }
-    .nav-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
-    .tab-btn {
-      background: transparent; color: var(--muted); border: 1px solid transparent;
-      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 0.9rem;
-    }
-    .tab-btn.active { background: var(--surface-2); color: var(--primary); border-color: var(--border); }
-    .container { max-width: 1240px; margin: 24px auto; padding: 0 20px; }
-    .alert-banner {
-      background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.4); color: #fcd34d;
-      padding: 12px 16px; border-radius: 8px; margin-bottom: 20px; display: none;
-      justify-content: space-between; align-items: center; gap: 12px;
-    }
-    .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
-    @media (max-width: 820px) { .stats-grid { grid-template-columns: repeat(2, 1fr); } }
-    .stat-card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-    .stat-card .label { font-size: 0.82rem; color: var(--muted); }
-    .stat-card .val { font-size: 1.7rem; font-weight: 700; margin-top: 6px; color: var(--primary); }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px; margin-bottom: 20px; }
-    .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px; }
-    .card-header h2 { margin: 0; font-size: 1.08rem; }
-    .btn {
-      background: var(--primary); color: #0f172a; border: none; padding: 8px 14px;
-      border-radius: 7px; font-weight: 600; font-size: 0.86rem; cursor: pointer;
-    }
-    .btn.success { background: var(--success); }
-    .btn.danger { background: var(--danger); color: #fff; }
-    .btn.secondary { background: #334155; color: var(--text); }
-    .btn.sm { padding: 5px 10px; font-size: 0.8rem; }
-    .btn:disabled { opacity: 0.4; cursor: default; }
-    .pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
-    .pager .count { margin-left: auto; font-size: 0.8rem; color: var(--muted); }
-    .tab-pane { display: none; }
-    .tab-pane.active { display: block; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
-    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 700; }
-    .badge.online { background: rgba(34,197,94,0.2); color: #4ade80; }
-    .badge.offline { background: rgba(239,68,68,0.2); color: #f87171; }
-    .badge.platform { background: rgba(56,189,248,0.15); color: #7dd3fc; }
-    input, select, textarea {
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
-      padding: 9px 12px; border-radius: 7px; font-size: 0.9rem;
-    }
-    textarea { width: 100%; min-height: 130px; font-family: monospace; }
-    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-    @media (max-width: 820px) { .form-grid { grid-template-columns: 1fr; } }
-    .field { margin-bottom: 14px; }
-    .field label { display: block; font-size: 0.84rem; color: var(--muted); margin-bottom: 6px; }
-    .field input { width: 100%; }
-    .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-    .hint { font-size: 0.8rem; color: var(--muted); line-height: 1.5; margin-top: 8px; }
-    .hint code { color: #7dd3fc; }
-    .sub { display: block; font-size: 0.78rem; margin-top: 3px; }
-    .ok-text { color: var(--success); }
-    .warn-text { color: var(--warning); }
-    .bad-text { color: var(--danger); }
-    .check { display: flex; gap: 8px; align-items: flex-start; font-size: 0.86rem; color: var(--text); }
-    .check input { width: auto; margin-top: 3px; }
-    .preset-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; align-items: end; }
-    @media (max-width: 1100px) { .preset-grid { grid-template-columns: repeat(2, 1fr); } }
-    @media (max-width: 560px) { .preset-grid { grid-template-columns: 1fr; } }
-    .range { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+    html, body { margin: 0; }
+    /* The whole page at 90%, like the browser zoomed to 90%. */
+    html { zoom: 0.9; }
+    /* Content 80% of the window wide, centred; full width on small screens. */
+    /* 80% of the window, but never narrower than the device table needs. */
+    .topbar-in, .banner-in, .settings-panel > .settings-grid, .wrap { width: max(80%, min(1340px, 100%)); margin-left: auto; margin-right: auto; }
+    @media (max-width: 1000px) { .topbar-in, .banner-in, .settings-panel > .settings-grid, .wrap { width: auto; } }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif; background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.4; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .45; }
+    a { color: var(--primary); text-decoration: none; }
+    h1, h2, h3 { margin: 0; }
+    h2 { font-size: 16px; }
+    h3 { font-size: 15px; }
+    [hidden] { display: none !important; }
+    svg { flex-shrink: 0; }
+
+    /* Top bar */
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20; }
+    .topbar-in { padding: 8px 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; white-space: nowrap; }
+    .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--primary); color: #fff; display: flex; align-items: center; justify-content: center; }
+    .stats { display: flex; gap: 6px; flex-wrap: wrap; margin-left: 8px; }
+    .stat { padding: 6px 10px; border-radius: 8px; background: var(--off-soft); color: var(--text2); white-space: nowrap; border: 0; }
+    .stat b { font-size: 15px; }
+    .stat.ok { background: var(--ok-soft); color: var(--ok); }
+    .stat.warn { background: var(--warn-soft); color: var(--warn); }
+    .stat.blue { background: var(--primary-soft); color: var(--primary-dark); }
+    .banner { background: var(--warn-soft); border-bottom: 1px solid var(--warn-line); color: var(--warn-dark); }
+    .banner-in { padding: 8px 14px; display: flex; align-items: center; gap: 12px; font-weight: 500; }
+    .settings-panel { background: var(--surface); border-bottom: 1px solid var(--line); padding: 12px 14px; }
+
+    .wrap { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: stretch; }
+    .col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .sec-head { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .sec-head h2 { font-size: 15px; }
+    .sec-head h2 small { color: var(--muted); font-weight: 500; font-size: 14px; }
+
+    /* Building blocks */
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+    .pad { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+    .card-head { padding: 12px 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .grow { flex: 1; }
+    .muted { color: var(--muted); }
+    .small { font-size: 12px; }
+    .ok-text { color: var(--ok); } .warn-text { color: var(--warn); } .bad-text { color: var(--bad); }
+    .info { width: 18px; height: 18px; border-radius: 50%; border: 1px solid #9CA3AF; color: var(--muted); font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; cursor: help; flex-shrink: 0; }
+    .btn { height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid transparent; background: #E5E9F0; color: #1F2937; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; }
+    .btn:hover:not(:disabled) { filter: brightness(.95); }
+    .btn i.fas, .icon-btn i.fas { font-size: .92em; }
+    .btn.sm { height: 34px; padding: 0 12px; }
+    .btn.primary { background: var(--primary); color: #fff; }
+    .btn.go { background: var(--ok); color: #fff; }
+    .btn.stop { background: #DC2626; color: #fff; }
+    .btn.danger { background: #FEE2E2; color: #B91C1C; }
+    .btn.danger-solid { background: var(--bad); color: #fff; }
+    /* Soft colours by what the button does. */
+    .b-blue { background: #DBEAFE !important; color: #1D4ED8 !important; }
+    .b-amber { background: #FEF3C7 !important; color: #92400E !important; }
+    .b-purple { background: #EDE9FE !important; color: #6D28D9 !important; }
+    .b-teal { background: #CCFBF1 !important; color: #0F766E !important; }
+    .b-green { background: #DCFCE7 !important; color: #15803D !important; }
+    .b-gray { background: #E5E7EB !important; color: #374151 !important; }
+    .b-red { background: #FEE2E2 !important; color: #B91C1C !important; }
+    .icon-btn { width: 40px; height: 40px; border-radius: 8px; border: 1px solid transparent; background: #E5E9F0; color: var(--text2); display: inline-flex; align-items: center; justify-content: center; }
+    .icon-btn.ghost { border-color: transparent; background: transparent; }
+    .icon-btn.ghost:hover:not(:disabled) { background: var(--off-soft); }
+    .icon-btn.sm { width: 32px; height: 32px; }
+    .search { display: flex; align-items: center; gap: 8px; border: 1px solid var(--field); border-radius: 8px; padding: 0 10px; height: 40px; color: var(--muted); background: var(--surface); }
+    .search input { border: 0; outline: none; background: transparent; width: 180px; color: var(--text); height: 38px; padding: 0; }
+    .search:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+    .chips { display: flex; gap: 8px; flex-wrap: wrap; }
+    .chip { height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid var(--field); background: var(--surface); color: var(--text2); font-weight: 600; }
+    .chip.on { background: var(--text); border-color: var(--text); color: #fff; }
+    .chip .n { opacity: .7; margin-left: 2px; }
+    .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
+    .b-ok { color: var(--ok); background: var(--ok-soft); }
+    .b-warn { color: var(--warn); background: var(--warn-soft); }
+    .b-bad { color: var(--bad); background: var(--bad-soft); }
+    .b-off { color: var(--off); background: var(--off-soft); }
+    .b-info { color: var(--primary-dark); background: var(--primary-soft); }
+    .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+    .sq { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; display: inline-block; }
+    .sw { width: 48px; height: 28px; border-radius: 14px; border: 0; background: #C7CCD4; position: relative; padding: 0; flex-shrink: 0; }
+    .sw .knob { position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+    .sw[aria-checked="true"] { background: var(--ok); }
+    .sw[aria-checked="true"] .knob { transform: translateX(20px); }
+    .sw.sm { width: 40px; height: 24px; } .sw.sm .knob { width: 18px; height: 18px; }
+    .sw.sm[aria-checked="true"] .knob { transform: translateX(16px); }
+    .sw:focus-visible, .btn:focus-visible, .chip:focus-visible, .icon-btn:focus-visible, .tab:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .bar { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: #EEF0F3; }
+    .bar.big { height: 16px; border-radius: 8px; }
+    .bar.thin { height: 8px; border-radius: 4px; }
+    .bar > span { height: 100%; }
+    .legend { display: flex; gap: 12px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+    .legend span { display: flex; align-items: center; gap: 5px; }
+    .empty { padding: 24px 16px; color: var(--muted); text-align: center; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line2); }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea { border: 1px solid var(--field); border-radius: 8px; background: var(--surface); }
+    input[type="text"], input[type="number"], input[type="password"], select { height: 40px; padding: 0 10px; }
+    textarea { padding: 10px 12px; width: 100%; resize: vertical; }
+    .field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 13px; }
+    .field input, .field select { color: var(--text); font-size: 14px; }
+    .range { display: flex; align-items: center; gap: 6px; color: var(--muted); }
     .range input { width: 100%; min-width: 0; }
-    .field select { width: 100%; }
-    .btn.warning { background: var(--warning); }
-    .range select { width: auto; padding: 9px 6px; }
-    dialog.modal {
-      background: var(--surface); color: var(--text); border: 1px solid var(--border);
-      border-radius: 12px; padding: 0; width: min(720px, 94vw); max-height: 92vh;
+    .check { display: flex; align-items: center; gap: 8px; color: var(--text2); }
+    .check input { width: 18px; height: 18px; }
+
+    /* Devices */
+    .issues { border-color: var(--warn-line); overflow: hidden; display: flex; flex-direction: column; flex: 1; min-height: 220px; }
+    .issues .sec-head { background: var(--warn-soft); color: var(--warn-dark); border-bottom-color: var(--warn-line); }
+    .issues-list { flex: 1; overflow-y: auto; max-height: 520px; }
+    .issue { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-top: 1px solid var(--line2); flex-wrap: wrap; }
+    .issue:first-child { border-top: 0; }
+    .issue .txt { color: var(--text2); flex: 1 1 200px; }
+    .alloc-row { display: grid; grid-template-columns: 140px minmax(0, 1fr) 92px; gap: 12px; align-items: center; padding: 0 12px; }
+    .alloc-row .nums { text-align: right; color: var(--text2); }
+    .dev-cols { display: grid; grid-template-columns: 12px minmax(100px, 150px) 48px minmax(120px, 1fr) minmax(330px, 420px) minmax(100px, 150px) max-content; gap: 12px; align-items: center; padding: 6px 12px; }
+    .dev-head { background: #F7F8FA; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+    .dev-row { border-bottom: 1px solid var(--line2); }
+    .dev-row:last-child { border-bottom: 0; }
+    .dev-row:hover { background: #FAFBFC; }
+    .dev-name { border: 0; background: transparent; padding: 0; text-align: left; display: flex; flex-direction: column; min-width: 0; }
+    .dev-name strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dev-name small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dev-name:hover strong { color: var(--primary); text-decoration: underline; }
+    .dev-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .dev-now small { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    /* Platform buttons: name on top, state 2px below. Active: green, white text,
+       the platform icon in a white box. Not active (off, account error, app
+       missing, retrying): soft red without a border, dark red text. */
+    .plats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+    .pill { height: 28px; padding: 0 4px; border-radius: 6px; border: 1.5px solid; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; line-height: 1; min-width: 0; }
+    .pill .pn { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .pill .ps { font-size: 9.5px; font-weight: 600; white-space: nowrap; }
+    .pill .pi { width: 12px; height: 12px; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .pill.on { border-color: #16A34A; background: #16A34A; color: #fff; }
+    .pill.on .pi { background: #fff; color: var(--pc); }
+    .pill.no { border-color: transparent; background: #FEE2E2; color: #B91C1C; }
+    .pill.no .pi { background: #fff; color: var(--pc); }
+    .pill:hover:not(:disabled) { filter: brightness(.96); }
+    .conn { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .acts { display: flex; gap: 4px; white-space: nowrap; }
+    #devSec { overflow-x: auto; }
+    .ellip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+    /* Album groups */
+    .g-list { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+    .g-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+    .g-card.on { border-color: #BFD0F5; }
+    .g-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .g-title strong { font-size: 15px; }
+    .g-title small { color: var(--muted); font-size: 12px; }
+    .share-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .share { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+    .share .lbl { display: flex; align-items: center; gap: 5px; font-weight: 600; color: var(--text2); }
+    .share .box { display: flex; align-items: center; border: 1px solid var(--field); border-radius: 8px; padding: 0 8px; height: 36px; background: var(--surface); }
+    .share .box:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+    .share input { width: 100%; min-width: 0; border: 0 !important; outline: 0; height: 34px !important; padding: 0 !important; font-weight: 700; font-size: 15px; background: transparent; }
+    .share small { color: var(--muted); }
+    .g-links { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
+
+    /* Drawer */
+    .backdrop { position: fixed; inset: 0; background: rgba(17,24,39,.32); z-index: 30; }
+    .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); background: var(--surface); box-shadow: -8px 0 24px rgba(0,0,0,.14); z-index: 31; overflow-y: auto; }
+    .d-head { padding: 18px 20px; display: flex; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); z-index: 1; }
+    .d-body { padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 20px; }
+    .d-label { color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; }
+    .d-box { background: #F9FAFB; border-radius: 12px; padding: 12px 14px; }
+    .plat-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line2); flex-wrap: wrap; }
+    .plat-row:last-child { border-bottom: 0; }
+    .kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .kv div { background: #F9FAFB; border-radius: 10px; padding: 10px 12px; }
+    .kv small { display: block; color: var(--muted); font-size: 12px; }
+    .kv b { font-weight: 600; }
+
+    /* Log */
+    .log-sec { height: 520px; display: flex; flex-direction: column; }
+    .log-list { flex: 1; overflow-y: auto; }
+    .log-row { display: grid; grid-template-columns: 84px 140px 100px minmax(0, 1fr); gap: 12px; align-items: start; padding: 8px 12px; border-bottom: 1px solid var(--line2); border-left: 4px solid transparent; }
+    .log-time { font-weight: 700; font-variant-numeric: tabular-nums; }
+    .log-dev { font-weight: 600; }
+    .log-kind { font-size: 11px; font-weight: 700; text-transform: uppercase; padding-top: 2px; }
+    .log-msg { color: var(--text); overflow-wrap: anywhere; }
+    .live { color: var(--ok); font-size: 12px; font-weight: 600; }
+    .pager { padding: 8px 12px; display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); }
+
+    /* Settings */
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+    .choice { width: 100%; text-align: left; border: 1px solid var(--field); background: var(--surface); border-radius: 10px; padding: 12px 14px; display: flex; gap: 12px; align-items: center; }
+    .choice.on { border: 2px solid var(--primary); background: #EFF6FF; padding: 11px 13px; }
+    .choice .radio { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #9CA3AF; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .choice.on .radio { border-color: var(--primary); }
+    .choice.on .radio::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); }
+    .choice small { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .seg { display: inline-flex; gap: 4px; background: var(--off-soft); border-radius: 10px; padding: 4px; }
+    .seg button { height: 34px; min-width: 54px; padding: 0 12px; border-radius: 8px; border: 0; background: transparent; font-weight: 600; color: var(--text2); }
+    .seg button.on { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+    /* Dialogs and toast */
+    dialog.modal { border: 0; border-radius: 16px; padding: 0; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 48px); box-shadow: 0 20px 50px rgba(0,0,0,.25); color: var(--text); }
+    dialog.modal.narrow { width: min(440px, calc(100vw - 32px)); }
+    dialog.modal::backdrop { background: rgba(17,24,39,.4); }
+    .m-head { padding: 16px 20px; display: flex; align-items: center; gap: 12px; border-bottom: 1px solid var(--line); }
+    .m-head h2 { flex: 1; font-size: 18px; }
+    .m-body { padding: 18px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .m-foot { padding: 14px 20px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+    .m-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+    .detect { display: flex; gap: 8px; flex-wrap: wrap; }
+    .detect span { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 16px; background: var(--off-soft); color: var(--text2); font-weight: 600; font-size: 13px; }
+    .fold { border: 1px solid var(--line); border-radius: 12px; }
+    .fold > button { width: 100%; border: 0; background: transparent; padding: 12px 14px; display: flex; align-items: center; gap: 10px; text-align: left; border-radius: 12px; }
+    .fold-body { padding: 0 14px 14px; display: flex; flex-direction: column; gap: 12px; }
+    .warn-box { color: var(--bad); background: var(--bad-soft); border-radius: 10px; padding: 10px 12px; font-size: 13px; }
+    .toast { position: fixed; bottom: 20px; right: 20px; max-width: min(480px, calc(100vw - 40px)); background: #111827; color: #fff; padding: 12px 16px; border-radius: 10px; box-shadow: 0 10px 25px rgba(0,0,0,.3); display: none; z-index: 60; font-size: 14px; }
+
+    @media (max-width: 1280px) {
+      .dev-cols { grid-template-columns: 12px minmax(90px, 140px) 48px minmax(100px, 1fr) minmax(320px, 400px) max-content; }
+      .dev-cols .conn { display: none; }
     }
-    dialog.modal::backdrop { background: rgba(2,6,23,0.7); }
-    dialog.modal form { padding: 20px; }
-    dialog.modal h2 { margin: 0 0 4px; font-size: 1.08rem; }
-    .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 18px; margin-top: 16px; }
-    @media (max-width: 620px) { .modal-grid { grid-template-columns: 1fr; } }
-    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
-    .dev-name { display: flex; align-items: center; gap: 6px; }
-    .icon-btn {
-      background: none; border: 1px solid transparent; border-radius: 6px; cursor: pointer;
-      padding: 1px 5px; font-size: 0.85rem; line-height: 1.4; opacity: 0.55;
-    }
-    .icon-btn:hover, .icon-btn:focus-visible { opacity: 1; border-color: var(--border); }
-    dialog.modal.narrow { width: min(460px, 94vw); }
-    .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
-    .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
-    .switch .track {
-      position: relative; flex-shrink: 0; width: 46px; height: 26px; border-radius: 999px;
-      background: #475569; transition: background .15s;
-    }
-    .switch .track::after {
-      content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px;
-      border-radius: 50%; background: #f8fafc; transition: transform .15s;
-    }
-    .switch input:checked + .track { background: var(--success); }
-    .switch input:checked + .track::after { transform: translateX(20px); }
-    .switch input:focus-visible + .track { outline: 2px solid var(--primary); outline-offset: 2px; }
-    .switch input:disabled + .track { opacity: .5; }
-    .switch-label { font-weight: 700; font-size: 0.85rem; min-width: 26px; color: var(--muted); }
-    .switch input:checked ~ .switch-label { color: var(--success); }
-    /* Per-phone platform switches: smaller, one per line. */
-    .plat-list { display: flex; flex-direction: column; gap: 5px; }
-    .switch.mini { gap: 7px; }
-    .issue-card { border-color: rgba(245,158,11,0.55); }
-    .plat-warn { color: var(--warning); }
-    .badge.on { background: rgba(34,197,94,0.15); color: #4ade80; }
-    .badge.off { background: rgba(148,163,184,0.18); color: var(--muted); }
-    .acct-cell { min-width: 150px; vertical-align: top; }
-    .acct-cell .actions { margin-top: 6px; }
-    .switch.mini .track { width: 32px; height: 18px; }
-    .switch.mini .track::after { top: 2px; left: 2px; width: 14px; height: 14px; }
-    .switch.mini input:checked + .track::after { transform: translateX(14px); }
-    .plat-name { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
-    .switch.mini input:checked ~ .plat-name { color: var(--text); }
-    .toast {
-      position: fixed; bottom: 20px; right: 20px; background: #1e293b; border: 1px solid var(--primary);
-      color: #f8fafc; padding: 12px 18px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
-      display: none; z-index: 999; font-size: 0.9rem;
+    @media (max-width: 1000px) {
+      .row2 { grid-template-columns: minmax(0, 1fr); }
+      .dev-head { display: none; }
+      .dev-cols { grid-template-columns: 12px minmax(0, 1fr) 48px; row-gap: 6px; }
+      .dev-cols .dev-now, .dev-cols .plats, .dev-cols .acts { grid-column: 2 / -1; }
+      .log-row { grid-template-columns: 70px minmax(0, 1fr); }
+      .log-row .log-kind { display: none; }
+      .log-row .log-msg { grid-column: 1 / -1; }
+      .share-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
   </style>
 </head>
 <body>
-  <div class="topbar">
-    <div class="brand"><span class="dot"></span> Music Orchestrator Control Center</div>
-    <div class="nav-tabs">
-      <button class="tab-btn active" onclick="switchTab('devices', this)">1. Thiết bị & Điều phối</button>
-      <button class="tab-btn" onclick="switchTab('catalog', this)">2. Danh mục Album</button>
-      <button class="tab-btn" onclick="switchTab('telemetry', this)">3. Nhật ký Hoạt động</button>
-      <button class="tab-btn" onclick="switchTab('settings', this)">4. Tài khoản & Cài đặt</button>
-      <button class="btn danger sm" onclick="logout()">Đăng xuất</button>
+  <header class="topbar">
+    <div class="topbar-in">
+      <div class="brand"><span class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></span>Music Orchestrator</div>
+      <div class="stats">
+        <span class="stat"><b id="tOnline">0</b>/<span id="tTotal">0</span> online</span>
+        <span class="stat ok"><b id="tPlaying">0</b> đang phát</span>
+        <button class="stat" id="tIssuesTile" onclick="showIssues()"><b id="tIssues">0</b> cần xử lý</button>
+        <span class="stat blue" id="tListensTile" title="Bài đã nghe hết thời gian nghe, tính từ 0 giờ (giờ server)"><b id="tListens">0</b> lượt nghe hôm nay</span>
+      </div>
+      <span class="grow"></span>
+      <button class="btn sm b-purple" id="settingsToggle" onclick="toggleSettings()" aria-expanded="false" aria-controls="settingsPanel"><i class="fas fa-cog" aria-hidden="true"></i>Cài đặt</button>
+      <button class="icon-btn sm b-gray" onclick="logout()" aria-label="Đăng xuất" title="Đăng xuất"><i class="fas fa-sign-out-alt" aria-hidden="true"></i></button>
+    </div>
+  </header>
+  <div id="passBanner" class="banner" hidden>
+    <div class="banner-in">Đang dùng mật khẩu mặc định.<button class="btn sm b-amber" onclick="openSettings(); document.getElementById('oldPass').focus()"><i class="fas fa-key" aria-hidden="true"></i>Đổi ngay</button></div>
+  </div>
+
+  <!-- CÀI ĐẶT (gập) -->
+  <div id="settingsPanel" class="settings-panel" hidden>
+    <div class="settings-grid">
+      <section class="card pad">
+        <h2>Khi thiếu máy</h2>
+        <button class="choice" data-mode="share" onclick="saveShortageMode('share')"><span class="radio"></span><span><strong>Chia sang chỗ khác</strong><small>Máy dư phát nhóm và nền tảng còn chỗ.</small></span></button>
+        <button class="choice" data-mode="wait" onclick="saveShortageMode('wait')"><span class="radio"></span><span><strong>Giữ đúng %</strong><small>Chỗ thiếu để thiếu, máy dư chờ.</small></span></button>
+        <div class="row" style="color:var(--text2)">Phím tắt hỏi lệnh mỗi <span class="seg" id="pollSeg"></span><span class="info" title="Ngắn hơn: lệnh tới iPhone nhanh hơn, hao pin hơn">i</span></div>
+      </section>
+
+      <section class="card pad" id="tgCard">
+        <div class="row"><h2 class="grow">Cảnh báo Telegram</h2><button class="sw" role="switch" id="alertSwitch" aria-checked="false" aria-label="Bật cảnh báo Telegram" onclick="toggleAlert()"><span class="knob"></span></button></div>
+        <label class="field">Bot token (từ @BotFather)<input id="telegramBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH..."></label>
+        <label class="field">Nhóm nhận tin
+          <span class="row" style="flex-wrap:nowrap"><input id="telegramChatId" type="text" autocomplete="off" spellcheck="false" placeholder="-1001234567890 hoặc @tenkenh" style="flex:1; min-width:0"><button class="btn b-blue" type="button" onclick="findTelegramChats()"><i class="fas fa-search" aria-hidden="true"></i>Tìm</button></span>
+        </label>
+        <select id="telegramChatList" aria-label="Chọn nhóm nhận tin" onchange="pickTelegramChat(this)" hidden></select>
+        <label class="row" style="color:var(--text2)">Báo khi mất kết nối quá <input id="alertOfflineAfter" type="number" min="30" max="3600" aria-label="Số giây" style="width:84px; text-align:center"> giây</label>
+        <label class="check"><input type="checkbox" id="alertOnRecovery">Báo cả khi máy kết nối lại, hoặc nền tảng phát lại được</label>
+        <div class="row"><button class="btn b-teal" type="button" onclick="testAlert()"><i class="fas fa-paper-plane" aria-hidden="true"></i>Gửi thử</button><button class="btn primary" type="button" onclick="saveAlerts()"><i class="fas fa-save" aria-hidden="true"></i>Lưu</button></div>
+      </section>
+
+      <section class="card pad">
+        <h2>Đổi mật khẩu</h2>
+        <form id="changePassForm" style="display:flex; flex-direction:column; gap:10px">
+          <input type="password" id="oldPass" required placeholder="Mật khẩu hiện tại" aria-label="Mật khẩu hiện tại" autocomplete="current-password">
+          <input type="password" id="newPass" required minlength="8" placeholder="Mật khẩu mới (ít nhất 8 ký tự)" aria-label="Mật khẩu mới" autocomplete="new-password">
+          <input type="password" id="confirmPass" required minlength="8" placeholder="Nhập lại mật khẩu mới" aria-label="Nhập lại mật khẩu mới" autocomplete="new-password">
+          <button class="btn primary" type="submit" style="align-self:flex-start"><i class="fas fa-key" aria-hidden="true"></i>Đổi mật khẩu</button>
+        </form>
+      </section>
     </div>
   </div>
 
-  <div class="container">
-    <div id="defaultPassAlert" class="alert-banner">
-      <span>⚠️ Bạn đang sử dụng mật khẩu quản trị mặc định. Vui lòng đổi mật khẩu mới để bảo vệ máy chủ.</span>
-      <button class="btn sm" onclick="switchTab('settings', document.querySelectorAll('.tab-btn')[3])">Đổi mật khẩu ngay</button>
+  <main class="wrap">
+    <!-- 1. THIẾT BỊ -->
+    <section class="card" id="devSec" aria-label="Thiết bị">
+      <div class="sec-head">
+        <h2>Thiết bị <small id="devCount"></small></h2>
+        <div class="chips" id="devChips"></div>
+        <span class="grow"></span>
+        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="devSearch" type="search" placeholder="Tìm máy" aria-label="Tìm máy" oninput="renderDevices()"></label>
+        <button class="btn go" onclick="batchAction('enable_all')"><i class="fas fa-play" aria-hidden="true"></i>Bật tất cả</button>
+        <button class="btn stop" onclick="batchAction('stop_all')"><i class="fas fa-stop" aria-hidden="true"></i>Tắt tất cả</button>
+        <button class="btn b-blue" onclick="batchAction('identify_all')" title="Mỗi iPhone hiện tên của nó trên màn hình"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping tất cả</button>
+      </div>
+      <div class="dev-cols dev-head"><span></span><span>Máy</span><span>Phát</span><span>Đang làm</span><span>Nền tảng (bấm để bật/tắt)</span><span class="conn">Kết nối</span><span>Thao tác</span></div>
+      <div id="devList"></div>
+    </section>
+
+    <div class="row2">
+      <div class="col">
+        <!-- 2. PHÂN BỔ -->
+        <section class="card" aria-label="Phân bổ máy">
+          <div class="sec-head">
+            <h2>Phân bổ máy</h2>
+            <span class="info" title="Máy đang phát chia cho các nhóm đang bật theo số album, rồi theo % nền tảng của nhóm. Hết mỗi album máy có thể đổi nhóm hoặc nền tảng.">i</span>
+            <span class="grow"></span>
+          </div>
+          <div id="allocBars" style="display:flex; flex-direction:column; gap:10px; padding:12px 0"></div>
+          <div class="legend" style="padding:0 12px 12px"><span><i class="sq" style="background:var(--apple)"></i>Apple Music</span><span><i class="sq" style="background:var(--spotify)"></i>Spotify</span><span><i class="sq" style="background:var(--amazon)"></i>Amazon</span><span><i class="sq" style="background:var(--youtube)"></i>YouTube</span></div>
+          <div id="allocDetail" style="border-top:1px solid var(--line)">
+            <div class="table-wrap"><table>
+              <thead><tr><th>Nhóm / Nền tảng</th><th>Tỉ lệ</th><th>Mục tiêu</th><th>Đang phát</th><th>Ghi chú</th></tr></thead>
+              <tbody id="allocBody"></tbody>
+            </table></div>
+          </div>
+        </section>
+
+        <!-- 3. CẦN XỬ LÝ -->
+        <section id="issuesBox" class="card issues" aria-label="Cần xử lý">
+          <div class="sec-head"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 18h.01"/></svg><h2 id="issuesTitle">Cần xử lý</h2></div>
+          <div id="issuesList" class="issues-list"></div>
+        </section>
+      </div>
+
+      <!-- 4. NHÓM ALBUM -->
+      <section class="card" aria-label="Nhóm album">
+        <div class="sec-head">
+          <h2>Nhóm album</h2>
+          <span class="info" title="Mỗi nhóm bật nhận phần máy theo số album. Trong nhóm, máy chia theo % nền tảng (tổng 100, hoặc 0 hết để chia theo số album).">i</span>
+          <span class="grow"></span>
+          <button class="btn sm b-green" onclick="createGroup()"><i class="fas fa-plus" aria-hidden="true"></i>Nhóm mới</button>
+        </div>
+        <div id="groupList" class="g-list"></div>
+      </section>
     </div>
 
-    <div class="stats-grid">
-      <div class="stat-card"><div class="label">Tổng Thiết Bị</div><div class="val" id="statTotalDev">0</div></div>
-      <div class="stat-card"><div class="label">Đang Online (WS)</div><div class="val" style="color:var(--success)" id="statOnlineDev">0</div></div>
-      <div class="stat-card"><div class="label">Đang Chạy Scheduler</div><div class="val" id="statRunningDev">0</div></div>
-      <div class="stat-card"><div class="label">Album Trong Hàng Đợi</div><div class="val" id="statCatalogCount">0</div></div>
+    <!-- 5. NHẬT KÝ -->
+    <section class="card log-sec" id="logSec" aria-label="Nhật ký">
+      <div class="sec-head">
+        <h2>Nhật ký</h2><span class="live">● trực tiếp</span>
+        <div class="chips" id="logChips"></div>
+        <span class="grow"></span>
+        <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="logSearch" type="search" placeholder="Tìm máy, nội dung" aria-label="Tìm trong nhật ký" oninput="logPage = 1; renderTelemetry()"></label>
+        <a class="btn sm b-teal" href="/api/v1/admin/telemetry/export.csv" title="Tải CSV"><i class="fas fa-file-csv" aria-hidden="true"></i>CSV</a>
+      </div>
+      <div id="logList" class="log-list"></div>
+      <div class="pager" id="logPager"></div>
+    </section>
+  </main>
+
+  <!-- Bảng chi tiết một máy -->
+  <div id="drawerBackdrop" class="backdrop" hidden onclick="closeDrawer()"></div>
+  <aside id="drawer" class="drawer" aria-label="Chi tiết máy" hidden><div id="drawerBody"></div></aside>
+
+  <!-- Nhịp phát của một nhóm -->
+  <dialog id="rhythmDialog" class="modal" aria-labelledby="rhythmTitle">
+    <div class="m-head"><h2 id="rhythmTitle">Nhịp phát</h2><button class="icon-btn ghost" type="button" onclick="closeDialog('rhythmDialog')" aria-label="Đóng"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="m-body">
+      <div class="seg" id="rhythmModeSeg" style="align-self:flex-start">
+        <button type="button" data-mode="group" onclick="setRhythmMode('group')">Cả nhóm</button>
+        <button type="button" data-mode="platform" onclick="setRhythmMode('platform')">Theo nền tảng</button>
+      </div>
+      <div class="chips" id="rhythmPlats" hidden></div>
+      <div class="d-box small" id="rhythmNow" style="display:flex; flex-direction:column; gap:4px"></div>
+      <div class="small" id="rhythmNote" style="color:var(--text2)"></div>
+      <div class="m-grid">
+        <label class="field">Nghe mỗi bài (giây)<span class="range"><input id="rMinListen" type="number" min="1"> – <input id="rMaxListen" type="number" min="1"></span></label>
+        <label class="field">Số bài mỗi album<span class="range"><input id="rMinTracks" type="number" min="1"> – <input id="rMaxTracks" type="number" min="1"><select id="rTracksUnit" style="width:auto"><option value="count">bài</option><option value="pct">%</option></select></span></label>
+        <label class="field">Nghỉ giữa album (giây)<span class="range"><input id="rMinSwitch" type="number" min="1"> – <input id="rMaxSwitch" type="number" min="1"></span></label>
+        <label class="field">Nghe trọn bài (%)<input id="rFullProb" type="number" min="0" max="100"></label>
+        <label class="field">Thời gian nghe trọn (giây)<span class="range"><input id="rMinFull" type="number" min="1"> – <input id="rMaxFull" type="number" min="1"></span></label>
+        <label class="field">Tạm dừng giữa bài (%)<input id="rPauseProb" type="number" min="0" max="100"></label>
+        <label class="field">Thời gian tạm dừng (giây)<span class="range"><input id="rMinPause" type="number" min="1"> – <input id="rMaxPause" type="number" min="1"></span></label>
+      </div>
+      <div class="muted small">Số bài theo %: tính trên tổng số bài của từng album (Apple Music server tự lấy tổng; album chưa biết tổng thì phát 4–6 bài).</div>
     </div>
-
-    <!-- TAB 1: DEVICES -->
-    <div id="tab-devices" class="tab-pane active">
-      <div class="card" id="platformIssuesCard">
-        <div class="card-header">
-          <h2 id="platformIssuesTitle">iPhone cần kiểm tra tài khoản</h2>
-          <small style="color:var(--muted)">Một nền tảng có 2 album khác nhau liền mở mà không phát trên một máy (thường do tài khoản bị thoát) thì server ngừng mở album của nền tảng đó trên máy đó và <strong>không tự thử lại</strong>; máy phát các nền tảng khác. Đăng nhập lại trên iPhone rồi bấm <strong>Đã sửa tài khoản</strong>: server mở lại album của nền tảng đó, album thử phát được thì hết lỗi. Mỗi ô ghi công tắc Bật/Tắt của nền tảng (như cột Nền tảng ở bảng thiết bị) cạnh tình trạng lỗi. Chưa cài app (app 4.6) thì tự gỡ khi iPhone báo đã cài.</small>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>Thiết bị</th>
-                <th>Apple Music</th>
-                <th>Spotify</th>
-                <th>Amazon Music</th>
-                <th>YouTube Music</th>
-              </tr>
-            </thead>
-            <tbody id="platformIssuesBody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-header">
-          <h2>Danh sách Thiết bị iOS Kết nối</h2>
-          <div class="actions">
-            <button class="btn success sm" onclick="batchAction('enable_all')" title="Bật tất cả máy: máy online phát ngay, máy offline tự phát khi kết nối. Máy đang phát giữ nguyên album.">▶ Bật phát hàng loạt</button>
-            <button class="btn danger sm" onclick="batchAction('stop_all')" title="Tắt tất cả máy và dừng nhạc. Máy offline dừng nhạc khi kết nối lại.">■ Dừng hàng loạt</button>
-            <button class="btn secondary sm" onclick="batchAction('identify_all')" title="Mỗi iPhone đang online hiện tên của chính nó toàn màn hình trong 60 giây: tiện dán nhãn cả dàn máy. Cần app 4.5 trở lên.">📍 Ping tất cả</button>
-          </div>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>Thiết bị</th>
-                <th>Trạng thái</th>
-                <th>Tiến trình hiện tại</th>
-                <th title="Tắt nền tảng mà iPhone không cài app: máy đó không mở album của nền tảng này">Nền tảng</th>
-                <th>Phát nhạc (Bật/Tắt)</th>
-              </tr>
-            </thead>
-            <tbody id="deviceTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 2: CATALOG -->
-    <div id="tab-catalog" class="tab-pane">
-      <div class="card">
-        <div class="card-header">
-          <h2>Bộ thông số Random chung (Preset)</h2>
-          <button class="btn secondary sm" type="button" onclick="resetPreset()">Về mặc định</button>
-        </div>
-        <div class="preset-grid">
-          <div class="field">
-            <label>Thời gian nghe ngắn (giây)</label>
-            <div class="range"><input id="pMinListen" type="number" min="1" value="45" /> – <input id="pMaxListen" type="number" min="1" value="80" /></div>
-          </div>
-          <div class="field">
-            <label>Số bài mỗi album</label>
-            <div class="range">
-              <input id="pMinTracks" type="number" min="1" value="4" /> – <input id="pMaxTracks" type="number" min="1" value="6" />
-              <select id="pTracksUnit" title="bài = số bài cố định; % = phần trăm tổng số bài của album">
-                <option value="count">bài</option>
-                <option value="pct">%</option>
-              </select>
-            </div>
-          </div>
-          <div class="field">
-            <label>Nghỉ chuyển album (giây)</label>
-            <div class="range"><input id="pMinSwitch" type="number" min="1" value="8" /> – <input id="pMaxSwitch" type="number" min="1" value="25" /></div>
-          </div>
-          <div class="field">
-            <label>Xác suất nghe trọn (150–240s)</label>
-            <div class="range"><input id="pFullProb" type="number" min="0" max="100" value="15" /> %</div>
-          </div>
-        </div>
-        <div class="hint">Áp dụng cho mọi album trong lô <strong>Nhập thủ công</strong>. Preset được nhớ trên trình duyệt này. Album đã có trong hàng đợi: bấm <strong>Sửa</strong> ở bảng bên dưới.</div>
-        <div class="hint"><strong>Số bài theo %</strong> tính trên tổng số bài của từng album, ví dụ <code>100</code>–<code>100</code> % là phát hết album, <code>50</code>–<code>80</code> % là phát ngẫu nhiên 50–80% số bài. Album Apple Music được server tự lấy tổng số bài từ Apple. Nền tảng khác thì nhập tổng ở nút Sửa; khi chưa biết tổng, album phát 4–6 bài.</div>
-      </div>
-
-      <div class="card">
-          <div class="card-header"><h2>Nhập Danh Sách Thủ Công</h2></div>
-          <div class="actions" style="margin-bottom:10px;">
-            <select id="importFormat">
-              <option value="txt" selected>TXT (mỗi dòng 1 link)</option>
-            </select>
-            <select id="importMode">
-              <option value="append" selected>Nối thêm vào cuối</option>
-              <option value="replace">Ghi đè danh sách cũ</option>
-            </select>
-            <button class="btn" onclick="importCatalog()">Lưu Danh Sách</button>
-          </div>
-          <textarea id="catalogTextarea" placeholder="Dán mỗi dòng 1 link album/playlist:
-https://music.apple.com/us/album/midnight-memories-deluxe/710688867
-https://music.amazon.com/albums/B08XYZ123
-https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI
-https://music.youtube.com/playlist?list=PL...
-
-Nền tảng (Apple Music, Amazon Music, Spotify, YouTube) và tên album được nhận diện tự động từ link. Dòng không phải link hợp lệ sẽ bị bỏ qua."></textarea>
-          <div class="hint">
-            Mỗi dòng 1 link, thông số lấy theo Preset phía trên. Link đã có trong hàng đợi (hoặc lặp lại trong ô này) được bỏ qua, không thêm lần nữa.
-          </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header"><h2>Hàng Đợi Album Hiện Tại</h2></div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Nền tảng</th>
-                <th>Tên Album & URL</th>
-                <th>Quy tắc phát</th>
-                <th>Thao tác</th>
-              </tr>
-            </thead>
-            <tbody id="catalogTableBody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 3: TELEMETRY -->
-    <div id="tab-telemetry" class="tab-pane">
-      <div class="card">
-        <div class="card-header">
-          <h2>Nhật Ký Vận Hành Hệ Thống</h2>
-          <div class="actions">
-            <input id="logFilterInput" type="text" placeholder="Lọc theo tên máy, Device ID, nền tảng hoặc nội dung..." oninput="setLogPage(1)" />
-            <a class="btn secondary sm" href="/api/v1/admin/telemetry/export.csv" style="text-decoration:none;">Xuất CSV</a>
-          </div>
-        </div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead>
-              <tr>
-                <th>Thời gian</th>
-                <th>Thiết bị</th>
-                <th>Nền tảng</th>
-                <th>Sự kiện</th>
-                <th>Chi tiết</th>
-              </tr>
-            </thead>
-            <tbody id="telemetryTableBody"></tbody>
-          </table>
-        </div>
-        <div class="pager" id="telemetryPager"></div>
-        <div class="hint">Chỉ giữ 200 dòng mới nhất, dòng cũ hơn tự xoá.</div>
-      </div>
-    </div>
-
-    <!-- TAB 4: SETTINGS & SECURITY -->
-    <div id="tab-settings" class="tab-pane">
-      <div class="form-grid">
-        <div class="card">
-          <div class="card-header"><h2>Đổi Mật Khẩu Quản Trị</h2></div>
-          <form id="changePassForm">
-            <div class="field">
-              <label>Mật khẩu hiện tại</label>
-              <input id="oldPass" type="password" required />
-            </div>
-            <div class="field">
-              <label>Mật khẩu mới (tối thiểu 8 ký tự)</label>
-              <input id="newPass" type="password" minlength="8" required />
-            </div>
-            <div class="field">
-              <label>Xác nhận mật khẩu mới</label>
-              <input id="confirmPass" type="password" minlength="8" required />
-            </div>
-            <button type="submit" class="btn">Cập Nhật Mật Khẩu</button>
-          </form>
-        </div>
-
-        <div class="card">
-          <div class="card-header"><h2>Cấu hình hệ thống</h2></div>
-          <form id="settingsForm">
-            <div class="field">
-              <label>Chu kỳ Polling mặc định (giây)</label>
-              <input id="defaultPoll" type="number" min="2" max="60" required />
-            </div>
-            <div class="hint" style="margin:-4px 0 4px;">
-              <strong>Luôn bật:</strong>
-              <br>• Phát ngẫu nhiên thứ tự album/nền tảng trên từng máy: mỗi iPhone chọn ngẫu nhiên album xuất phát và album kế tiếp (không lặp lại album vừa nghe), ưu tiên album chưa có máy nào khác đang phát.
-              <br>• Tự động bật phát cho iPhone mới kết nối, khi danh sách album không trống. Máy đã tắt trên dashboard thì giữ trạng thái tắt cho tới khi bật lại.
-            </div>
-
-            <hr style="border:0; border-top:1px solid var(--border); margin:18px 0;" />
-            <h3 style="font-size:0.95rem; margin:4px 0 12px;">Cảnh báo iPhone qua Telegram</h3>
-            <div class="field">
-              <label class="check">
-                <input id="alertEnabled" type="checkbox" />
-                <span>Gửi cảnh báo khi một iPhone mất kết nối hoặc một nền tảng bị tạm ngưng vì lỗi<br>
-                  <small style="color:var(--muted)">Bot Telegram gửi tin vào nhóm/chat bên dưới khi một iPhone đã từng online mất kết nối quá thời gian bên dưới. Tin gọi máy bằng <strong>Tên hiển thị trên dashboard</strong> (nút ✏️ ở bảng thiết bị). Nhiều máy mất kết nối cùng lúc được gộp vào một tin. Server nhận ra máy mất mạng sau tối đa khoảng 60 giây (thời gian chờ ping), rồi mới tính thời gian này. Bot cũng báo khi một nền tảng bị ngừng trên một máy (2 album khác nhau liền không phát, thường do tài khoản bị thoát), kèm lý do, và báo lại nếu sau khi bấm Đã sửa tài khoản vẫn không phát.</small></span>
-              </label>
-            </div>
-            <div class="field">
-              <label for="telegramBotToken">Bot token (lấy ở @BotFather)</label>
-              <input id="telegramBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456789:AAH..." />
-              <div id="telegramTokenHint" class="hint" style="margin-top:4px;"></div>
-            </div>
-            <div class="field">
-              <label for="telegramChatId">Chat ID nhận cảnh báo</label>
-              <div class="actions">
-                <input id="telegramChatId" type="text" autocomplete="off" spellcheck="false" placeholder="-1001234567890 hoặc @tenkenh" style="flex:1; min-width:180px;" />
-                <button class="btn secondary sm" type="button" onclick="findTelegramChats()">Tìm chat</button>
-              </div>
-              <select id="telegramChatList" style="display:none; width:100%; margin-top:8px;" onchange="pickTelegramChat(this)"></select>
-              <div class="hint" style="margin-top:4px;">
-                Cách lấy: 1) Trong Telegram mở <strong>@BotFather</strong>, gõ <code>/newbot</code>, chép token vào ô trên.
-                2) Thêm bot vào nhóm nhận cảnh báo và gửi một tin bất kỳ trong nhóm.
-                3) Bấm <strong>Tìm chat</strong> rồi chọn nhóm. Chat ID của nhóm bắt đầu bằng <code>-100</code>.
-              </div>
-            </div>
-            <div class="form-grid">
-              <div class="field">
-                <label for="alertOfflineAfter">Báo khi mất kết nối quá (giây, 30–3600)</label>
-                <input id="alertOfflineAfter" type="number" min="30" max="3600" value="90" />
-              </div>
-              <div class="field">
-                <label class="check" style="margin-top:22px;">
-                  <input id="alertOnRecovery" type="checkbox" />
-                  <span>Báo thêm khi máy kết nối lại, hoặc nền tảng phát lại được</span>
-                </label>
-              </div>
-            </div>
-            <div class="actions" style="margin-bottom:16px;">
-              <button class="btn secondary sm" type="button" onclick="testAlert()">Gửi thử tin nhắn Telegram</button>
-            </div>
-
-            <button type="submit" class="btn success">Lưu Cấu Hình Hệ Thống</button>
-          </form>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <dialog id="ruleDialog" class="modal">
-    <form id="ruleForm" method="dialog">
-      <h2>Sửa quy tắc phát</h2>
-      <div id="ruleAlbumTitle" class="hint" style="margin-top:0; word-break:break-all;"></div>
-      <div class="modal-grid">
-        <div class="field">
-          <label>Thời gian nghe ngắn (giây)</label>
-          <div class="range"><input id="eMinListen" type="number" min="1" required /> – <input id="eMaxListen" type="number" min="1" required /></div>
-        </div>
-        <div class="field">
-          <label>Số bài mỗi album</label>
-          <div class="range">
-            <input id="eMinTracks" type="number" min="1" required /> – <input id="eMaxTracks" type="number" min="1" required />
-            <select id="eTracksUnit">
-              <option value="count">bài</option>
-              <option value="pct">% tổng số bài</option>
-            </select>
-          </div>
-          <div id="eTracksPreview" class="hint" style="margin-top:4px;"></div>
-        </div>
-        <div class="field">
-          <label>Tổng số bài của album (0 = chưa biết)</label>
-          <input id="eTotalTracks" type="number" min="0" max="1000" required />
-          <div id="eTotalHint" class="hint" style="margin-top:4px;"></div>
-        </div>
-        <div class="field">
-          <label>Nghỉ chuyển album (giây)</label>
-          <div class="range"><input id="eMinSwitch" type="number" min="1" required /> – <input id="eMaxSwitch" type="number" min="1" required /></div>
-        </div>
-        <div class="field">
-          <label>Xác suất nghe trọn (%)</label>
-          <input id="eFullProb" type="number" min="0" max="100" required />
-        </div>
-        <div class="field">
-          <label>Thời gian nghe trọn (giây)</label>
-          <div class="range"><input id="eMinFull" type="number" min="1" required /> – <input id="eMaxFull" type="number" min="1" required /></div>
-        </div>
-        <div class="field">
-          <label>Xác suất tạm dừng giữa bài (%)</label>
-          <input id="ePauseProb" type="number" min="0" max="100" required />
-        </div>
-        <div class="field">
-          <label>Thời gian tạm dừng (giây)</label>
-          <div class="range"><input id="eMinPause" type="number" min="1" required /> – <input id="eMaxPause" type="number" min="1" required /></div>
-        </div>
-      </div>
-      <label class="check" style="margin:6px 0 4px;">
-        <input id="eApplyAll" type="checkbox" />
-        <span id="eApplyAllLabel">Áp dụng quy tắc này cho tất cả album<br>
-          <small style="color:var(--muted)">Tổng số bài vẫn giữ riêng cho từng album.</small></span>
-      </label>
-      <div class="hint">Máy đang phát album này dùng quy tắc mới từ lần mở album kế tiếp.</div>
-      <div class="modal-actions">
-        <button class="btn secondary" type="button" onclick="closeRuleDialog()">Huỷ</button>
-        <button class="btn success" type="submit">Lưu</button>
-      </div>
-    </form>
+    <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('rhythmDialog')"><i class="fas fa-times" aria-hidden="true"></i>Đóng</button><button class="btn primary" type="button" id="rhythmSave" onclick="saveRhythm()"><i class="fas fa-save" aria-hidden="true"></i>Lưu nhịp phát</button></div>
   </dialog>
 
+  <!-- Đổi tên máy -->
   <dialog id="renameDialog" class="modal narrow">
     <form id="renameForm" method="dialog">
-      <h2>Đổi tên hiển thị</h2>
-      <div class="hint" style="margin-top:0;">
-        📱 Tên iPhone: <strong id="renameIphoneName" style="color:var(--text)"></strong><br>
-        ID: <span id="renameDeviceId"></span>
+      <div class="m-head"><h2>Tên máy</h2></div>
+      <div class="m-body">
+        <div class="muted small">Tên iPhone: <strong id="renameIphoneName" style="color:var(--text)"></strong> · ID <span id="renameDeviceId"></span></div>
+        <input id="renameInput" type="text" maxlength="60" autocomplete="off" aria-label="Tên hiển thị" placeholder="VD: Máy 01 - Kệ A">
       </div>
-      <div class="field" style="margin-top:16px;">
-        <label for="renameInput">Tên hiển thị trên dashboard</label>
-        <input id="renameInput" type="text" maxlength="60" autocomplete="off" />
-        <div class="hint">Để trống để dùng lại tên iPhone. Tên này chỉ dùng trên dashboard và trong tin cảnh báo, không đổi tên trên máy.</div>
-      </div>
-      <div class="modal-actions">
-        <button class="btn secondary" type="button" onclick="useIphoneName()" style="margin-right:auto;">Dùng tên iPhone</button>
-        <button class="btn secondary" type="button" onclick="closeRenameDialog()">Huỷ</button>
-        <button class="btn success" type="submit">Lưu</button>
-      </div>
+      <div class="m-foot"><button class="btn b-blue" type="button" onclick="useIphoneName()" style="margin-right:auto"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Dùng tên iPhone</button><button class="btn b-gray" type="button" onclick="closeRenameDialog()"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="submit"><i class="fas fa-save" aria-hidden="true"></i>Lưu</button></div>
     </form>
   </dialog>
 
-  <div id="toast" class="toast"></div>
+  <!-- Tên nhóm -->
+  <dialog id="groupDialog" class="modal narrow">
+    <form id="groupForm" method="dialog">
+      <div class="m-head"><h2 id="groupDialogTitle">Nhóm mới</h2></div>
+      <div class="m-body"><input id="groupNameInput" type="text" maxlength="60" autocomplete="off" aria-label="Tên nhóm" placeholder="VD: Kệ A, Album tháng 12"></div>
+      <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('groupDialog')"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="submit"><i class="fas fa-save" aria-hidden="true"></i>Lưu</button></div>
+    </form>
+  </dialog>
+
+  <!-- Hỏi lại -->
+  <dialog id="confirmDialog" class="modal narrow">
+    <div class="m-head"><h2 id="confirmTitle"></h2></div>
+    <div class="m-body"><div id="confirmMsg" style="color:var(--text2)"></div></div>
+    <div class="m-foot"><button class="btn b-gray" type="button" id="confirmNo"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="button" id="confirmYes">Đồng ý</button></div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

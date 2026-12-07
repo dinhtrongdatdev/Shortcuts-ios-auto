@@ -75,6 +75,13 @@ type SystemSettings struct {
 	// Group, channel or person the bot posts to: a numeric ID (groups are
 	// negative, supergroups start with -100) or a public @channelname.
 	TelegramChatID string `json:"telegram_chat_id"`
+	// ShortageMode says what phones do when a place (a group's platform)
+	// cannot get the phones its share asks for: ShortageShare (default) or
+	// ShortageWait. One setting for every group.
+	ShortageMode string `json:"shortage_mode"`
+	// ActiveGroupID is only read from state files of the version where one
+	// group played at a time: that group is switched on, the others off.
+	ActiveGroupID string `json:"active_group_id,omitempty"`
 }
 
 // TelegramReady reports whether alerts have a bot and a chat to post to.
@@ -220,6 +227,9 @@ type MediaItem struct {
 	// Apple for Apple Music albums, or entered on the dashboard. Needed for a
 	// track count in percent.
 	TotalTracks int `json:"total_tracks" xml:"total_tracks,omitempty"`
+	// GroupID is the AlbumGroup the album belongs to. The import sets it
+	// from the group chosen on the dashboard; a file cannot set it.
+	GroupID string `json:"group_id,omitempty" xml:"-"`
 }
 
 // MaxTotalTracks bounds the album length an admin can enter.
