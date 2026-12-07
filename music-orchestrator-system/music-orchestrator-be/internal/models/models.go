@@ -75,8 +75,13 @@ type SystemSettings struct {
 	// Group, channel or person the bot posts to: a numeric ID (groups are
 	// negative, supergroups start with -100) or a public @channelname.
 	TelegramChatID string `json:"telegram_chat_id"`
-	// ActiveGroupID is the AlbumGroup every phone plays albums of.
-	ActiveGroupID string `json:"active_group_id"`
+	// ShortageMode says what phones do when a place (a group's platform)
+	// cannot get the phones its share asks for: ShortageShare (default) or
+	// ShortageWait. One setting for every group.
+	ShortageMode string `json:"shortage_mode"`
+	// ActiveGroupID is only read from state files of the version where one
+	// group played at a time: that group is switched on, the others off.
+	ActiveGroupID string `json:"active_group_id,omitempty"`
 }
 
 // TelegramReady reports whether alerts have a bot and a chat to post to.

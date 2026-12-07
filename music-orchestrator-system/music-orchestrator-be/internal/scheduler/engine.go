@@ -96,12 +96,13 @@ func (e *Engine) StartDeviceWorker(deviceID string) error {
 	e.workers[deviceID] = w
 	e.mu.Unlock()
 
-	// With shares, the album the phone was on before says nothing about the
-	// platform the new worker picks (RandomizeStartAlbum): it must not count
-	// for that platform while other phones choose theirs.
-	sharesOn := e.store.ActiveGroup().SharesOn()
+	// With random order (always in the server), the album the phone was on
+	// before says nothing about the slot the new worker picks
+	// (RandomizeStartAlbum): it must not count for that slot while other
+	// phones choose theirs.
+	random := e.store.GetSettings().RandomAlbumOrder
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
-		if sharesOn {
+		if random {
 			d.CurrentAlbumIdx = -1
 		}
 		d.WorkerRunning = true
@@ -304,7 +305,7 @@ func (e *Engine) AutoStartOnConnect(deviceID string) {
 		e.logEvent(deviceID, "", "", "RESUMED_ON_CONNECT", "OK", "Máy đang bật: iPhone kết nối nên tự phát nhạc lại.")
 		return
 	}
-	if !e.store.GetSettings().AutoStartDevices || len(e.store.ActiveCatalog()) == 0 {
+	if !e.store.GetSettings().AutoStartDevices || len(e.store.EnabledCatalog()) == 0 {
 		return
 	}
 	if err := e.StartDeviceWorker(deviceID); err != nil {
@@ -524,6 +525,7 @@ const (
 	albumSilent                   // the music would not play, even after reopens
 	albumStopped                  // worker cancelled or device gone
 	albumPlatformOff              // its platform was turned off for the phone mid-play
+	albumGroupOff                 // its group was switched off mid-play
 )
 
 func outcomeOf(res dispatchResult) albumOutcome {
@@ -575,8 +577,8 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	// so once each time it starts.
 	noAllowedAlbum := false
 	allPaused := false
-	// Whether the phone waits for a share of the group playing (kept
-	// exactly, ShortageWait); logged once each time it starts.
+	// Whether the phone waits for a share (kept exactly, ShortageWait);
+	// logged once each time it starts.
 	shareWait := false
 	for {
 		if ctx.Err() != nil {
@@ -584,10 +586,14 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 
 		catalog := e.store.GetCatalog()
-		// The albums of the group playing: the phone plays only those.
-		active := e.store.ActiveCatalog()
+		// The albums of the groups switched on: the phone plays only those.
+		active := e.store.EnabledCatalog()
 		if len(active) == 0 {
-			e.setState(deviceID, "Chờ danh sách album")
+			state := "Chờ danh sách album"
+			if len(catalog) > 0 && !e.store.AnyGroupEnabled() {
+				state = "Chờ bật nhóm album (mọi nhóm đang tắt)"
+			}
+			e.setState(deviceID, state)
 			if !e.sleep(ctx, 10) {
 				return
 			}
@@ -606,9 +612,9 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		}
 
 		albumIdx := dev.CurrentAlbumIdx
-		if albumIdx < 0 || albumIdx >= len(catalog) || !e.store.InActiveGroup(catalog[albumIdx]) ||
+		if albumIdx < 0 || albumIdx >= len(catalog) || !e.store.GroupEnabled(catalog[albumIdx].GroupID) ||
 			!dev.PlatformUsable(catalog[albumIdx].Platform, time.Now()) {
-			// Not placed yet, on an album of a group no longer playing, or
+			// Not placed yet, on an album of a group switched off, or
 			// its platform is turned off for this phone or paused for
 			// errors: move to an album it may play, or wait for a share,
 			// the list, the platforms or the end of a pause.
@@ -619,10 +625,10 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 				if !shareWait {
 					shareWait = true
 					e.logEvent(deviceID, "", "", "SHARE_WAIT", "OK",
-						fmt.Sprintf("Nhóm '%s' giữ đúng %% theo nền tảng: các nền tảng máy này phát được (%s) đã đủ máy. Máy chờ tới khi có chỗ (có máy tắt, nền tảng khác sửa xong tài khoản, hoặc đổi %%).",
-							e.store.ActiveGroup().Name, strings.Join(usableLabels(dev, active, time.Now()), ", ")))
+						fmt.Sprintf("Đang giữ đúng %% (Khi thiếu máy: máy dư chờ): các nhóm và nền tảng máy này phát được (%s) đã đủ máy. Máy chờ tới khi có chỗ (có máy tắt, máy khác sửa xong tài khoản, bật thêm nhóm hoặc đổi %%).",
+							strings.Join(usableLabels(dev, active, time.Now()), ", ")))
 				}
-				e.setState(deviceID, "Chờ suất phát (nhóm giữ đúng % theo nền tảng)")
+				e.setState(deviceID, "Chờ suất phát (giữ đúng %, máy dư chờ)")
 				if !e.sleep(ctx, 10) {
 					return
 				}
@@ -699,6 +705,10 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			if !e.pausePlatformOff(ctx, deviceID, item) {
 				return
 			}
+		case albumGroupOff:
+			if !e.pauseGroupOff(ctx, deviceID, item) {
+				return
+			}
 		case albumFailed:
 			e.store.RecordAlbumFailure(deviceID)
 			if !e.sleep(ctx, failureBackoffSec) {
@@ -732,7 +742,7 @@ func (e *Engine) platformSilent(deviceID string, item models.MediaItem) bool {
 	p := item.Platform
 	label := models.PlatformLabel(p)
 	album := item.ID
-	only := albumsOf(e.store.ActiveCatalog(), p) <= 1
+	only := albumsOf(e.store.EnabledCatalog(), p) <= 1
 	if only {
 		album = "" // counted even when it failed last time
 	} else if models.RepeatSilentAlbum(dev.PlatformIssues, p, item.ID) {
@@ -813,6 +823,18 @@ func usableLabels(dev *models.Device, catalog []models.MediaItem, now time.Time)
 		}
 	}
 	return labels
+}
+
+// neverPlayedSoFar reports whether the phone says the music has not played
+// at all since the album opened (app v4.2+): then its tracks are no
+// listens. Phones that cannot report the playback state count every track.
+func (e *Engine) neverPlayedSoFar(deviceID string, run *albumRun) bool {
+	e.notePlaying(deviceID, run)
+	if run.played {
+		return false
+	}
+	dev, ok := e.store.GetDevice(deviceID)
+	return ok && dev.SupportsPlayback && dev.PlaybackState == models.PlaybackPaused
 }
 
 // albumsOf counts the albums of p in the list.
@@ -1074,12 +1096,15 @@ func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
 }
 
 // albumStillWanted reports whether the album playing may go on, else why
-// not: albumChanged when it left the list, albumPlatformOff when its
-// platform was turned off for the phone on the dashboard or paused for
-// errors.
+// not: albumChanged when it left the list, albumGroupOff when its group was
+// switched off, albumPlatformOff when its platform was turned off for the
+// phone on the dashboard or paused for errors.
 func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome, bool) {
 	if !e.store.HasCatalogItem(run.item.ID) {
 		return albumChanged, false
+	}
+	if !e.store.GroupEnabled(run.item.GroupID) {
+		return albumGroupOff, false
 	}
 	if dev, ok := e.store.GetDevice(deviceID); ok && !dev.PlatformUsable(run.item.Platform, time.Now()) {
 		return albumPlatformOff, false
@@ -1135,6 +1160,49 @@ func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item mod
 		}
 	}
 	e.logEvent(deviceID, "", p, "PLATFORM_OFF", "OK", msg+" và chuyển sang album của nền tảng khác.")
+	return true
+}
+
+// pauseGroupOff stops the music of an album whose group was just switched
+// off, so it does not play on while the phone moves to a group still on
+// (or waits, with none on). Only apps that know the playback state (v4.2+)
+// get the pause, as for a platform turned off. It reports false when the
+// worker should end (stopped, phone offline).
+func (e *Engine) pauseGroupOff(ctx context.Context, deviceID string, item models.MediaItem) bool {
+	dev, ok := e.store.GetDevice(deviceID)
+	if !ok {
+		return false
+	}
+	name := item.GroupID
+	if g, ok := e.store.GetGroup(item.GroupID); ok {
+		name = g.Name
+	}
+	msg := fmt.Sprintf("Nhóm '%s' vừa bị tắt: dừng album '%s'", name, item.Title)
+	if dev.SupportsPlayback {
+		label := models.PlatformLabel(item.Platform)
+		e.setState(deviceID, fmt.Sprintf("Tắt nhạc %s (nhóm '%s' vừa bị tắt)", label, name))
+		res := e.dispatch(ctx, deviceID, models.CommandPayload{
+			TaskID:      fmt.Sprintf("group_off_%s_%d", item.Platform, time.Now().UnixNano()),
+			Action:      models.ActionPause,
+			Platform:    item.Platform,
+			NextPollSec: e.pollSec(),
+		})
+		switch res {
+		case dispatchOK:
+			e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
+				if d.LastPlatform == item.Platform {
+					d.LastPlatform = "" // paused: the next album need not pause it again
+				}
+			})
+			msg += ", đã tắt nhạc " + label
+		case dispatchCancelled, dispatchOffline:
+			if ctx.Err() == nil {
+				e.logStoppedOffline(deviceID)
+			}
+			return false
+		}
+	}
+	e.logEvent(deviceID, "", item.Platform, "GROUP_OFF", "OK", msg+" và chuyển sang nhóm đang bật khác.")
 	return true
 }
 
@@ -1357,6 +1425,11 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 			}
 		} else if out, ok := e.listen(ctx, deviceID, run, listenSec, playingState); !ok {
 			return out
+		}
+		// The track played its whole listening time: one listen. An album
+		// whose music never played counts none.
+		if !e.neverPlayedSoFar(deviceID, run) {
+			e.store.AddListen(item.Platform, time.Now())
 		}
 
 		if t < tracks {

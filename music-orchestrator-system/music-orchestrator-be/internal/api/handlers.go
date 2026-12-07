@@ -148,6 +148,9 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		AlertOnRecovery      *bool   `json:"alert_on_recovery"`
 		TelegramBotToken     *string `json:"telegram_bot_token"`
 		TelegramChatID       *string `json:"telegram_chat_id"`
+		// What phones do when a place cannot get its share of phones, for
+		// every album group: "share" or "wait".
+		ShortageMode *string `json:"shortage_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -185,6 +188,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Thời gian chờ trước khi báo: từ 30 đến 3600 giây"})
 		return
 	}
+	if req.ShortageMode != nil && !models.ValidShortageMode(*req.ShortageMode) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": fmt.Sprintf("Chế độ khi thiếu máy phải là %q hoặc %q", models.ShortageShare, models.ShortageWait),
+		})
+		return
+	}
 
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
 		st.TelegramBotToken, st.TelegramChatID, st.AlertEnabled = botToken, chatID, alertEnabled
@@ -197,7 +206,18 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.DefaultPollSec != nil && *req.DefaultPollSec >= 2 && *req.DefaultPollSec <= 60 {
 			st.DefaultPollSec = *req.DefaultPollSec
 		}
+		if req.ShortageMode != nil {
+			st.ShortageMode = *req.ShortageMode
+		}
 	})
+	if req.ShortageMode != nil && *req.ShortageMode != current.ShortageMode {
+		h.store.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("shortage_%d", time.Now().UnixNano()),
+			Action:  "SHORTAGE_MODE_CHANGED",
+			Status:  "OK",
+			Message: "Khi thiếu máy: " + shortageText(*req.ShortageMode) + ". Áp dụng cho mọi nhóm, từ album kế tiếp của mỗi máy.",
+		})
+	}
 	writeJSON(w, http.StatusOK, dashboardSettings(updated))
 }
 
@@ -767,7 +787,7 @@ func (h *Handler) writeImportResult(w http.ResponseWriter, groupID string, items
 		h.tracks.Kick()
 	}
 	if groupID == "" {
-		groupID = h.store.ActiveGroup().ID
+		groupID = h.store.ImportGroupID()
 	}
 	inGroup := 0
 	for _, it := range updated {

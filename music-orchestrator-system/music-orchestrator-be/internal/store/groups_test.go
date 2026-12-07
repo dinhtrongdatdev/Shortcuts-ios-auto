@@ -39,14 +39,19 @@ func shareItems() []models.MediaItem {
 
 func phoneID(i int) string { return fmt.Sprintf("ip%02d", i) }
 
-// shareStore has the share albums in the group playing at 60/30/10 with
-// mode, and phones running phones not placed yet.
+func firstGroup(st *store.Store) models.AlbumGroup { return st.ListGroups()[0] }
+
+// shareStore has the share albums in the default group at 60/30/10, the
+// shortage mode set to mode, and phones running phones not placed yet.
 func shareStore(t *testing.T, mode string, phones int) *store.Store {
 	t.Helper()
 	st := newStore(t)
 	enableRandomOrder(st)
 	st.SetCatalog(shareItems(), true)
-	if _, err := st.SetGroupShares(st.ActiveGroup().ID, share631, mode); err != nil {
+	if _, err := st.SetGroupShares(firstGroup(st).ID, share631); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetShortageMode(mode); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < phones; i++ {
@@ -102,27 +107,73 @@ func TestOldStateGetsDefaultGroup(t *testing.T) {
 	t.Cleanup(func() { _ = st.Close() })
 
 	groups := st.ListGroups()
-	if len(groups) != 1 || groups[0].Name != models.DefaultGroupName || groups[0].SharesOn() {
-		t.Fatalf("want one default group with sharing off, got %+v", groups)
-	}
-	if st.ActiveGroup().ID != groups[0].ID {
-		t.Fatalf("the default group must be the one playing")
+	if len(groups) != 1 || groups[0].Name != models.DefaultGroupName || groups[0].SharesOn() || !groups[0].Enabled {
+		t.Fatalf("want one default group, switched on, with no shares, got %+v", groups)
 	}
 	for _, it := range st.GetCatalog() {
 		if it.GroupID != groups[0].ID {
 			t.Fatalf("album %s in group %q, want the default group", it.ID, it.GroupID)
 		}
 	}
-	if got := len(st.ActiveCatalog()); got != 2 {
-		t.Fatalf("active catalog has %d albums, want 2", got)
+	if got := len(st.EnabledCatalog()); got != 2 {
+		t.Fatalf("enabled catalog has %d albums, want 2", got)
+	}
+	if got := st.GetSettings().ShortageMode; got != models.ShortageShare {
+		t.Fatalf("shortage mode %q, want share", got)
+	}
+}
+
+// A state.json of the version where one group played at a time: that group
+// is switched on, the others off, and its shortage mode becomes the
+// setting for every group.
+func TestOneGroupPlayingStateMigrates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	cfg := &config.Config{DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123", DataFile: path}
+	old := map[string]any{
+		"admin":    map[string]any{"username": "admin", "password_hash": "x"},
+		"settings": map[string]any{"active_group_id": "grp_b"},
+		"groups": []map[string]any{
+			{"id": "grp_default", "name": "Nhóm mặc định"},
+			{"id": "grp_b", "name": "B", "shortage_mode": "wait", "shares": map[string]int{"apple_music": 100}},
+		},
+		"catalog": []map[string]any{
+			{"id": "a", "platform": "apple_music", "title": "a", "album_url": "https://music.apple.com/us/album/a/1", "group_id": "grp_default"},
+			{"id": "b", "platform": "apple_music", "title": "b", "album_url": "https://music.apple.com/us/album/b/2", "group_id": "grp_b"},
+		},
+	}
+	raw, _ := json.Marshal(old)
+	if err := os.WriteFile(path, raw, 0644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	on := map[string]bool{}
+	for _, g := range st.ListGroups() {
+		on[g.ID] = g.Enabled
+		if g.ShortageMode != "" {
+			t.Fatalf("group %s keeps its old shortage mode %q", g.ID, g.ShortageMode)
+		}
+	}
+	if on["grp_default"] || !on["grp_b"] {
+		t.Fatalf("enabled: %v, want only grp_b", on)
+	}
+	set := st.GetSettings()
+	if set.ShortageMode != models.ShortageWait || set.ActiveGroupID != "" {
+		t.Fatalf("settings: mode %q, active %q", set.ShortageMode, set.ActiveGroupID)
+	}
+	if cat := st.EnabledCatalog(); len(cat) != 1 || cat[0].ID != "b" {
+		t.Fatalf("enabled catalog: %v", cat)
 	}
 }
 
 func TestGroupsCRUDAndImport(t *testing.T) {
 	st := newStore(t)
-	a := st.ActiveGroup()
+	a := firstGroup(st)
 	b, err := st.CreateGroup("  Nhóm B ")
-	if err != nil || b.Name != "Nhóm B" {
+	if err != nil || b.Name != "Nhóm B" || !b.Enabled {
 		t.Fatalf("create: %+v %v", b, err)
 	}
 	if _, err := st.CreateGroup("nhóm b"); err == nil {
@@ -175,10 +226,8 @@ func TestGroupsCRUDAndImport(t *testing.T) {
 		t.Fatalf("after replacing B: %d albums in B, %d in all (%v)", inB, len(cat), cat)
 	}
 
-	if _, err := st.DeleteGroup(a.ID); !errors.Is(err, store.ErrGroupActive) {
-		t.Fatalf("deleting the group playing: %v", err)
-	}
-	// A phone on an album of B loses its place when B goes.
+	// A group switched on can be deleted; a phone on an album of it loses
+	// its place.
 	st.UpsertDevice("ip2", "ip2", "iOS", "")
 	st.PointAtAlbum("ip2", "b9")
 	removed, err := st.DeleteGroup(b.ID)
@@ -196,33 +245,100 @@ func TestGroupsCRUDAndImport(t *testing.T) {
 	}
 }
 
-func TestActivateGroupMovesPhonesAtNextAlbum(t *testing.T) {
+func TestSwitchedOffGroupIsLeft(t *testing.T) {
 	st := newStore(t)
 	enableRandomOrder(st)
 	st.SetCatalog(items("a1", "a2"), true)
+	a := firstGroup(st)
 	b, _ := st.CreateGroup("B")
 	st.ImportCatalogTo(b.ID, []models.MediaItem{linkedItem("b1", models.PlatformAppleMusic), linkedItem("b2", models.PlatformAppleMusic)}, false)
 	st.UpsertDevice("ip1", "ip1", "iOS", "")
 	st.PointAtAlbum("ip1", "a1")
 
-	if _, changed, err := st.ActivateGroup(b.ID); err != nil || !changed {
-		t.Fatalf("activate: %v %v", changed, err)
+	if _, changed, err := st.SetGroupEnabled(a.ID, false); err != nil || !changed {
+		t.Fatalf("switch off: %v %v", changed, err)
 	}
 	rng := rand.New(rand.NewSource(1))
 	for i := 0; i < 20; i++ {
 		cur := st.GetCatalog()[max(albumIdx(t, st, "ip1"), 0)]
 		st.AdvanceAlbum("ip1", cur, rng)
 		if got := st.GetCatalog()[albumIdx(t, st, "ip1")]; got.GroupID != b.ID {
-			t.Fatalf("next album %s is not in the group playing", got.ID)
+			t.Fatalf("next album %s is in the group switched off", got.ID)
 		}
 	}
-	// A phone still on the old group's album is moved by PlaceDevice.
+	// A phone still on an album of the group switched off is moved.
 	st.PointAtAlbum("ip1", "a2")
 	if res := st.PlaceDevice("ip1", rng); res != store.Placed {
 		t.Fatalf("place: %v", res)
 	}
 	if got := st.GetCatalog()[albumIdx(t, st, "ip1")]; got.GroupID != b.ID {
-		t.Fatalf("placed on %s, not in the group playing", got.ID)
+		t.Fatalf("placed on %s, in the group switched off", got.ID)
+	}
+
+	// Every group off: nothing to place the phone on.
+	st.SetGroupEnabled(b.ID, false)
+	st.UpdateDeviceProgress("ip1", func(d *models.Device) { d.CurrentAlbumIdx = -1 })
+	if res := st.PlaceDevice("ip1", rng); res != store.NoAlbum {
+		t.Fatalf("no group on: %v, want NoAlbum", res)
+	}
+	if len(st.EnabledCatalog()) != 0 || st.AnyGroupEnabled() {
+		t.Fatal("no group should be on")
+	}
+}
+
+// Two groups on: phones go to them by number of albums (10 and 5), and in
+// the first group by its shares (Apple Music 60 / Spotify 40).
+func TestTwoGroupsSplitByAlbums(t *testing.T) {
+	for seed := int64(0); seed < 10; seed++ {
+		st := newStore(t)
+		enableRandomOrder(st)
+		var aItems, bItems []models.MediaItem
+		for i := 0; i < 6; i++ {
+			aItems = append(aItems, linkedItem(fmt.Sprintf("am%d", i), models.PlatformAppleMusic))
+		}
+		for i := 0; i < 4; i++ {
+			aItems = append(aItems, linkedItem(fmt.Sprintf("sa%d", i), models.PlatformSpotify))
+		}
+		for i := 0; i < 5; i++ {
+			bItems = append(bItems, linkedItem(fmt.Sprintf("sb%d", i), models.PlatformSpotify))
+		}
+		a := firstGroup(st)
+		st.ImportCatalogTo(a.ID, aItems, true)
+		st.SetGroupShares(a.ID, map[models.Platform]int{models.PlatformAppleMusic: 60, models.PlatformSpotify: 40})
+		b, _ := st.CreateGroup("B")
+		st.ImportCatalogTo(b.ID, bItems, false)
+		for i := 0; i < 15; i++ {
+			st.UpsertDevice(phoneID(i), phoneID(i), "iOS", "")
+			st.UpdateDeviceProgress(phoneID(i), func(d *models.Device) {
+				d.WorkerRunning = true
+				d.CurrentAlbumIdx = -1
+			})
+		}
+		rng := rand.New(rand.NewSource(seed))
+		for i := 0; i < 15; i++ {
+			st.RandomizeStartAlbum(phoneID(i), rng)
+		}
+		cat := st.GetCatalog()
+		bySlot := map[models.Slot]int{}
+		for _, d := range st.ListDevices() {
+			it := cat[d.CurrentAlbumIdx]
+			bySlot[models.Slot{Group: it.GroupID, Platform: it.Platform}]++
+		}
+		want := map[models.Slot]int{
+			{Group: a.ID, Platform: models.PlatformAppleMusic}: 6,
+			{Group: a.ID, Platform: models.PlatformSpotify}:    4,
+			{Group: b.ID, Platform: models.PlatformSpotify}:    5,
+		}
+		for s, n := range want {
+			if bySlot[s] != n {
+				t.Fatalf("seed %d: %v has %d phones, want %d (%v)", seed, s, bySlot[s], n, bySlot)
+			}
+		}
+		alloc := st.AllocationStatus()
+		if len(alloc.Groups) != 2 || alloc.Groups[0].Target != 10 || alloc.Groups[1].Target != 5 ||
+			alloc.Groups[0].PhoneShare != 66.7 || alloc.Groups[1].Playing != 5 {
+			t.Fatalf("seed %d: allocation %+v", seed, alloc.Groups)
+		}
 	}
 }
 
@@ -259,13 +375,18 @@ func TestSharesShortage(t *testing.T) {
 		wantHeld(t, st, 5, 4, 1)
 
 		a := st.AllocationStatus()
-		if !a.SharesOn || a.Phones != 10 || a.Waiting != 0 {
+		if a.Phones != 10 || a.Waiting != 0 || len(a.Groups) != 1 || !a.Groups[0].SharesOn {
 			t.Fatalf("allocation: %+v", a)
 		}
 		for _, line := range a.Platforms {
 			if line.Platform == models.PlatformAppleMusic &&
-				(line.Share != 60 || line.Target != 5 || line.Playing != 5 || line.Able != 5 || line.Off != 5) {
+				(line.Target != 5 || line.Playing != 5 || line.Able != 5 || line.Off != 5) {
 				t.Fatalf("Apple line: %+v", line)
+			}
+		}
+		for _, line := range a.Groups[0].Platforms {
+			if line.Platform == models.PlatformAppleMusic && (line.Share != 60 || line.Target != 5) {
+				t.Fatalf("Apple line of the group: %+v", line)
 			}
 		}
 	})
@@ -331,20 +452,22 @@ func TestSharesRotate(t *testing.T) {
 
 func TestSetGroupSharesValidates(t *testing.T) {
 	st := newStore(t)
-	id := st.ActiveGroup().ID
-	if _, err := st.SetGroupShares(id, map[models.Platform]int{models.PlatformAppleMusic: 50}, ""); err == nil {
+	id := firstGroup(st).ID
+	if _, err := st.SetGroupShares(id, map[models.Platform]int{models.PlatformAppleMusic: 50}); err == nil {
 		t.Fatal("a total of 50 must be refused")
 	}
-	if _, err := st.SetGroupShares(id, share631, "later"); err == nil {
+	if _, err := st.SetShortageMode("later"); err == nil {
 		t.Fatal("an unknown mode must be refused")
 	}
-	g, err := st.SetGroupShares(id, share631, models.ShortageWait)
-	if err != nil || g.Mode() != models.ShortageWait || g.Shares[models.PlatformAppleMusic] != 60 {
+	if changed, err := st.SetShortageMode(models.ShortageWait); err != nil || !changed {
+		t.Fatalf("mode: %v %v", changed, err)
+	}
+	g, err := st.SetGroupShares(id, share631)
+	if err != nil || g.Shares[models.PlatformAppleMusic] != 60 {
 		t.Fatalf("set: %+v %v", g, err)
 	}
-	// All 0 turns sharing off; the mode is kept.
-	g, err = st.SetGroupShares(id, map[models.Platform]int{models.PlatformAppleMusic: 0}, "")
-	if err != nil || g.SharesOn() || g.Mode() != models.ShortageWait {
+	g, err = st.SetGroupShares(id, map[models.Platform]int{models.PlatformAppleMusic: 0})
+	if err != nil || g.SharesOn() || st.GetSettings().ShortageMode != models.ShortageWait {
 		t.Fatalf("off: %+v %v", g, err)
 	}
 }

@@ -3,14 +3,20 @@ package scheduler
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"music-orchestrator-be/internal/models"
 )
 
+func firstGroupID(h *harness) string { return h.store.ListGroups()[0].ID }
+
 func setShares(t *testing.T, h *harness, shares map[models.Platform]int, mode string) {
 	t.Helper()
-	if _, err := h.store.SetGroupShares(h.store.ActiveGroup().ID, shares, mode); err != nil {
+	if _, err := h.store.SetGroupShares(firstGroupID(h), shares); err != nil {
 		t.Fatalf("shares: %v", err)
+	}
+	if _, err := h.store.SetShortageMode(mode); err != nil {
+		t.Fatalf("mode: %v", err)
 	}
 }
 
@@ -100,32 +106,39 @@ func TestSharesRotatePhones(t *testing.T) {
 	}
 }
 
-// Keeping shares exactly: of three phones at 50/50, two cannot play Apple
-// Music; Apple Music gets the one phone that can, Spotify one, and the third
-// waits without opening anything. Turning Apple Music on for it gives it a
-// place.
+// Keeping shares exactly: of four phones at 50/50, three cannot play Apple
+// Music; Apple Music gets the one phone that can, Spotify two, and the
+// fourth waits without opening anything. Turning Apple Music on for it
+// gives it a place.
 func TestSharesWaitKeepsSparePhoneWaiting(t *testing.T) {
 	h := newHarness(t, appleSpotifyItems())
 	h.store.UpdateSettings(func(s *models.SystemSettings) { s.RandomAlbumOrder = true })
 	setShares(t, h, map[models.Platform]int{models.PlatformAppleMusic: 50, models.PlatformSpotify: 50}, models.ShortageWait)
 
+	ids := []string{"ip0", "ip1", "ip2", "ip3"}
+	noApple := ids[1:]
 	devs := map[string]*fakeDevice{}
-	for _, id := range []string{"ip0", "ip1", "ip2"} {
+	for _, id := range ids {
 		devs[id] = h.connect(id, "ack,heartbeat", true, true)
 	}
-	for _, id := range []string{"ip1", "ip2"} {
+	for _, id := range noApple {
 		turnPlatforms(t, h, id, map[models.Platform]bool{models.PlatformAppleMusic: false})
 	}
 	h.engine.StartAllOnline()
 
 	waitFor(t, "SHARE_WAIT", func() bool { return hasTelemetry(h.store, "SHARE_WAIT") })
-	waitFor(t, "albums on two phones", func() bool {
-		return devs["ip0"].count(models.ActionOpenURL) >= 3 &&
-			devs["ip1"].count(models.ActionOpenURL)+devs["ip2"].count(models.ActionOpenURL) >= 3
+	waitFor(t, "albums on three phones", func() bool {
+		playing := 0
+		for _, id := range noApple {
+			if devs[id].count(models.ActionOpenURL) >= 2 {
+				playing++
+			}
+		}
+		return devs["ip0"].count(models.ActionOpenURL) >= 3 && playing >= 2
 	})
-	// One of ip1/ip2 plays Spotify, the other has opened nothing.
+	// Two of ip1..ip3 play Spotify, the third has opened nothing.
 	waiting := ""
-	for _, id := range []string{"ip1", "ip2"} {
+	for _, id := range noApple {
 		if devs[id].count(models.ActionOpenURL) == 0 {
 			waiting = id
 		}
@@ -136,7 +149,7 @@ func TestSharesWaitKeepsSparePhoneWaiting(t *testing.T) {
 		}
 	}
 	if waiting == "" {
-		t.Fatalf("no phone waits: ip1 %v, ip2 %v", openedPlatforms(devs["ip1"]), openedPlatforms(devs["ip2"]))
+		t.Fatalf("no phone waits: %v, %v, %v", openedPlatforms(devs["ip1"]), openedPlatforms(devs["ip2"]), openedPlatforms(devs["ip3"]))
 	}
 	for _, p := range openedPlatforms(devs["ip0"]) {
 		if p != models.PlatformAppleMusic {
@@ -145,15 +158,19 @@ func TestSharesWaitKeepsSparePhoneWaiting(t *testing.T) {
 	}
 
 	// Apple Music back on for the waiting phone: two phones can play it now
-	// (targets 2 Apple Music / 1 Spotify), so it gets a place.
+	// (2 Apple Music / 2 Spotify), so it gets a place.
 	turnPlatforms(t, h, waiting, map[models.Platform]bool{models.PlatformAppleMusic: true})
 	waitFor(t, "the waiting phone to play", func() bool { return devs[waiting].count(models.ActionOpenURL) >= 1 })
 }
 
-// Making another group the one playing: from the next album on, phones play
-// only albums of the new group.
-func TestActivateGroupSwitchesAlbums(t *testing.T) {
-	h := newHarness(t, []models.MediaItem{fastItem("am1", models.PlatformAppleMusic), fastItem("am2", models.PlatformAppleMusic)})
+// Two groups on: phones go to them by number of albums (4 and 2).
+func TestTwoGroupsSplitPhonesAtStart(t *testing.T) {
+	h := newHarness(t, []models.MediaItem{
+		fastItem("am1", models.PlatformAppleMusic),
+		fastItem("am2", models.PlatformAppleMusic),
+		fastItem("am3", models.PlatformAppleMusic),
+		fastItem("am4", models.PlatformAppleMusic),
+	})
 	h.store.UpdateSettings(func(s *models.SystemSettings) { s.RandomAlbumOrder = true })
 	b, err := h.store.CreateGroup("B")
 	if err != nil {
@@ -161,14 +178,54 @@ func TestActivateGroupSwitchesAlbums(t *testing.T) {
 	}
 	h.store.ImportCatalogTo(b.ID, []models.MediaItem{fastItem("sp1", models.PlatformSpotify), fastItem("sp2", models.PlatformSpotify)}, false)
 
-	dev := h.connect("ip1", "ack,heartbeat", true, true)
+	devs := make([]*fakeDevice, 6)
+	for i := range devs {
+		devs[i] = h.connect(fmt.Sprintf("ip%d", i), "ack,heartbeat", true, true)
+	}
+	h.engine.StartAllOnline()
+	waitFor(t, "a first album on every phone", func() bool {
+		for _, d := range devs {
+			if _, ok := firstOpen(d); !ok {
+				return false
+			}
+		}
+		return true
+	})
+	got := map[models.Platform]int{}
+	for _, d := range devs {
+		p, _ := firstOpen(d)
+		got[p]++
+	}
+	if got[models.PlatformAppleMusic] != 4 || got[models.PlatformSpotify] != 2 {
+		t.Fatalf("first albums: %v, want 4 of the first group (Apple Music) and 2 of B (Spotify)", got)
+	}
+}
+
+// Switching a group off mid-album stops it at once: the phone gets a pause
+// for its music, then an album of the group still on.
+func TestSwitchingGroupOffStopsItsAlbum(t *testing.T) {
+	long := fastItem("am", models.PlatformAppleMusic)
+	long.Rule.MinListenSec, long.Rule.MaxListenSec = 2000, 2000 // 10 s: still playing when switched off
+	h := newHarness(t, []models.MediaItem{long})
+	h.store.UpdateSettings(func(s *models.SystemSettings) { s.RandomAlbumOrder = true })
+	b, err := h.store.CreateGroup("B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.store.ImportCatalogTo(b.ID, []models.MediaItem{fastItem("sp1", models.PlatformSpotify), fastItem("sp2", models.PlatformSpotify)}, false)
+	h.store.SetGroupEnabled(b.ID, false)
+
+	dev := h.connect("ip1", "ack,heartbeat,playback", true, true)
 	if err := h.engine.StartDeviceWorker("ip1"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "2 albums of the first group", func() bool { return dev.count(models.ActionOpenURL) >= 2 })
-	if _, _, err := h.store.ActivateGroup(b.ID); err != nil {
+	waitFor(t, "the Apple Music album", func() bool { return dev.count(models.ActionOpenURL) >= 1 })
+	time.Sleep(50 * testUnit) // into the listening time
+	h.store.SetGroupEnabled(b.ID, true)
+	if _, _, err := h.store.SetGroupEnabled(firstGroupID(h), false); err != nil {
 		t.Fatal(err)
 	}
+	switchedAt := time.Now()
 	waitFor(t, "a Spotify album", func() bool {
 		for _, p := range openedPlatforms(dev) {
 			if p == models.PlatformSpotify {
@@ -177,16 +234,62 @@ func TestActivateGroupSwitchesAlbums(t *testing.T) {
 		}
 		return false
 	})
-	start := len(openedPlatforms(dev))
-	waitFor(t, "3 more albums", func() bool { return len(openedPlatforms(dev)) >= start+3 })
-	h.engine.StopAll()
-	opened := openedPlatforms(dev)
-	switched := false
-	for _, p := range opened {
-		if p == models.PlatformSpotify {
-			switched = true
-		} else if switched {
-			t.Fatalf("an album of the old group opened after the switch: %v", opened)
+	if took := time.Since(switchedAt); took > 1500*testUnit {
+		t.Fatalf("took %v to leave the group switched off", took)
+	}
+	paused := false
+	for _, c := range dev.commands() {
+		if c.Action == models.ActionPause && c.Platform == models.PlatformAppleMusic {
+			paused = true
 		}
 	}
+	if !paused || !hasTelemetry(h.store, "GROUP_OFF") {
+		t.Fatalf("pause of Apple Music sent: %v, GROUP_OFF logged: %v", paused, hasTelemetry(h.store, "GROUP_OFF"))
+	}
+	h.engine.StopAll()
+	for _, p := range openedPlatforms(dev)[1:] {
+		if p != models.PlatformSpotify {
+			t.Fatalf("an album of the group switched off opened again: %v", openedPlatforms(dev))
+		}
+	}
+}
+
+// A group switched on while every phone plays another one gets its share
+// of the phones within a few albums (rotation moves them over).
+func TestGroupSwitchedOnTakesItsShare(t *testing.T) {
+	var aItems []models.MediaItem
+	for i := 0; i < 4; i++ {
+		aItems = append(aItems, fastItem(fmt.Sprintf("am%d", i), models.PlatformAppleMusic))
+	}
+	h := newHarness(t, aItems)
+	h.store.UpdateSettings(func(s *models.SystemSettings) { s.RandomAlbumOrder = true })
+	b, err := h.store.CreateGroup("B")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.store.ImportCatalogTo(b.ID, []models.MediaItem{fastItem("sp1", models.PlatformSpotify), fastItem("sp2", models.PlatformSpotify)}, false)
+	h.store.SetGroupEnabled(b.ID, false)
+
+	devs := make([]*fakeDevice, 6)
+	for i := range devs {
+		devs[i] = h.connect(fmt.Sprintf("ip%d", i), "ack,heartbeat", true, true)
+	}
+	h.engine.StartAllOnline()
+	waitFor(t, "2 albums on every phone", func() bool {
+		for _, d := range devs {
+			if d.count(models.ActionOpenURL) < 2 {
+				return false
+			}
+		}
+		return true
+	})
+	h.store.SetGroupEnabled(b.ID, true)
+	waitFor(t, "group B at its share (2 of 6 phones)", func() bool {
+		for _, g := range h.store.AllocationStatus().Groups {
+			if g.GroupID == b.ID {
+				return g.Target == 2 && g.Playing == 2
+			}
+		}
+		return false
+	})
 }

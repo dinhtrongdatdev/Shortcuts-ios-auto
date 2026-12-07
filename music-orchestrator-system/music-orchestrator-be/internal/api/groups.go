@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -17,15 +19,14 @@ import (
 // groupView is a group as the dashboard lists it.
 type groupView struct {
 	models.AlbumGroup
-	// Always set (the stored field is empty for the default, "share").
-	ShortageMode   string                  `json:"shortage_mode"`
-	Active         bool                    `json:"active"`
 	AlbumCount     int                     `json:"album_count"`
 	PlatformCounts map[models.Platform]int `json:"platform_counts"`
+	// PhoneShare is the percent of the playing phones the group gets by its
+	// number of albums among the groups switched on (0 when off).
+	PhoneShare float64 `json:"phone_share"`
 }
 
 func (h *Handler) groupViews() []groupView {
-	active := h.store.ActiveGroup().ID
 	counts := map[string]map[models.Platform]int{}
 	for _, it := range h.store.GetCatalog() {
 		if counts[it.GroupID] == nil {
@@ -35,15 +36,24 @@ func (h *Handler) groupViews() []groupView {
 	}
 	groups := h.store.ListGroups()
 	out := make([]groupView, len(groups))
+	enabledAlbums := 0
 	for i, g := range groups {
-		v := groupView{AlbumGroup: g, ShortageMode: g.Mode(), Active: g.ID == active, PlatformCounts: counts[g.ID]}
+		v := groupView{AlbumGroup: g, PlatformCounts: counts[g.ID]}
 		if v.PlatformCounts == nil {
 			v.PlatformCounts = map[models.Platform]int{}
 		}
 		for _, n := range v.PlatformCounts {
 			v.AlbumCount += n
 		}
+		if g.Enabled {
+			enabledAlbums += v.AlbumCount
+		}
 		out[i] = v
+	}
+	for i := range out {
+		if out[i].Enabled && enabledAlbums > 0 {
+			out[i].PhoneShare = math.Round(float64(out[i].AlbumCount)*1000/float64(enabledAlbums)) / 10
+		}
 	}
 	return out
 }
@@ -58,14 +68,11 @@ func (h *Handler) groupView(id string) (groupView, bool) {
 }
 
 // writeGroupError answers a group method's error: 404 for an unknown group,
-// 409 for deleting the group playing, else 400.
+// else 400.
 func writeGroupError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
-	switch {
-	case errors.Is(err, store.ErrGroupNotFound):
+	if errors.Is(err, store.ErrGroupNotFound) {
 		status = http.StatusNotFound
-	case errors.Is(err, store.ErrGroupActive):
-		status = http.StatusConflict
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
@@ -74,6 +81,7 @@ func (h *Handler) ListGroups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.groupViews())
 }
 
+// CreateGroup adds an empty group, switched on.
 func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name string `json:"name"`
@@ -91,15 +99,15 @@ func (h *Handler) CreateGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// UpdateGroup renames a group and/or sets how it splits phones across
-// platforms. Fields left out keep their value. Everything is checked
-// before anything changes.
+// UpdateGroup renames a group, sets how it splits its phones across
+// platforms, and/or switches it on or off. Fields left out keep their
+// value. Everything is checked before anything changes.
 func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var req struct {
-		Name         *string                  `json:"name"`
-		Shares       *map[models.Platform]int `json:"shares"`
-		ShortageMode *string                  `json:"shortage_mode"`
+		Name    *string                  `json:"name"`
+		Shares  *map[models.Platform]int `json:"shares"`
+		Enabled *bool                    `json:"enabled"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Dữ liệu không hợp lệ"})
@@ -110,19 +118,9 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		writeGroupError(w, store.ErrGroupNotFound)
 		return
 	}
-	shares := before.Shares
 	if req.Shares != nil {
-		shares = *req.Shares
-		if err := models.ValidateShares(shares); err != nil {
+		if err := models.ValidateShares(*req.Shares); err != nil {
 			writeGroupError(w, err)
-			return
-		}
-	}
-	mode := ""
-	if req.ShortageMode != nil {
-		mode = *req.ShortageMode
-		if !models.ValidShortageMode(mode) {
-			writeGroupError(w, fmt.Errorf("Chế độ khi thiếu máy phải là %q hoặc %q", models.ShortageShare, models.ShortageWait))
 			return
 		}
 	}
@@ -132,13 +130,13 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if req.Shares != nil || req.ShortageMode != nil {
-		after, err := h.store.SetGroupShares(id, shares, mode)
+	if req.Shares != nil {
+		after, err := h.store.SetGroupShares(id, *req.Shares)
 		if err != nil {
 			writeGroupError(w, err)
 			return
 		}
-		if !sameShares(before, after) {
+		if !maps.Equal(before.Shares, after.Shares) {
 			h.store.AddTelemetry(models.TelemetryLog{
 				ID:      fmt.Sprintf("shares_%d", time.Now().UnixNano()),
 				Action:  "SHARES_CHANGED",
@@ -147,26 +145,50 @@ func (h *Handler) UpdateGroup(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if req.Enabled != nil {
+		g, changed, err := h.store.SetGroupEnabled(id, *req.Enabled)
+		if err != nil {
+			writeGroupError(w, err)
+			return
+		}
+		if changed {
+			h.logGroupSwitch(g)
+		}
+	}
 	v, _ := h.groupView(id)
 	writeJSON(w, http.StatusOK, v)
 }
 
-func sameShares(a, b models.AlbumGroup) bool {
-	if a.Mode() != b.Mode() || len(a.Shares) != len(b.Shares) {
-		return false
-	}
-	for p, v := range a.Shares {
-		if b.Shares[p] != v {
-			return false
+// logGroupSwitch writes GROUP_ON or GROUP_OFF for a group just switched.
+func (h *Handler) logGroupSwitch(g models.AlbumGroup) {
+	v, _ := h.groupView(g.ID)
+	action, msg := "GROUP_ON", fmt.Sprintf("Bật nhóm '%s' (%d album, khoảng %.1f%% số máy theo số album). Máy nhận album của nhóm từ album kế tiếp.", g.Name, v.AlbumCount, v.PhoneShare)
+	if !g.Enabled {
+		action, msg = "GROUP_OFF", fmt.Sprintf("Tắt nhóm '%s': máy đang phát album của nhóm dừng ngay và chuyển sang nhóm đang bật khác.", g.Name)
+		if !h.store.AnyGroupEnabled() {
+			msg = fmt.Sprintf("Tắt nhóm '%s': không còn nhóm nào bật, mọi máy dừng nhạc và chờ bật nhóm.", g.Name)
 		}
 	}
-	return true
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:      fmt.Sprintf("group_%d", time.Now().UnixNano()),
+		Action:  action,
+		Status:  "OK",
+		Message: msg,
+	})
 }
 
-// sharesMessage says, for the log, how a group splits phones now.
+// shortageText says a shortage mode in words, for the log.
+func shortageText(mode string) string {
+	if models.ShortageModeOf(mode) == models.ShortageWait {
+		return "giữ đúng %, máy dư chờ"
+	}
+	return "chia số máy thiếu sang nhóm và nền tảng khác"
+}
+
+// sharesMessage says, for the log, how a group splits its phones now.
 func sharesMessage(g models.AlbumGroup) string {
 	if !g.SharesOn() {
-		return fmt.Sprintf("Nhóm '%s': tắt chia %% theo nền tảng, mỗi máy chọn album ngẫu nhiên trong nhóm.", g.Name)
+		return fmt.Sprintf("Nhóm '%s': bỏ chia %% theo nền tảng, máy của nhóm chia theo số album từng nền tảng.", g.Name)
 	}
 	var parts []string
 	for _, p := range models.AllPlatforms {
@@ -174,13 +196,10 @@ func sharesMessage(g models.AlbumGroup) string {
 			parts = append(parts, fmt.Sprintf("%s %d%%", models.PlatformLabel(p), v))
 		}
 	}
-	mode := "chia số máy thiếu sang nền tảng khác"
-	if g.Mode() == models.ShortageWait {
-		mode = "giữ đúng %, máy dư chờ"
-	}
-	return fmt.Sprintf("Nhóm '%s': chia máy theo nền tảng %s; khi thiếu máy: %s. Máy áp dụng từ album kế tiếp.", g.Name, strings.Join(parts, ", "), mode)
+	return fmt.Sprintf("Nhóm '%s': chia máy của nhóm theo nền tảng %s. Máy áp dụng từ album kế tiếp.", g.Name, strings.Join(parts, ", "))
 }
 
+// DeleteGroup removes a group and its albums, switched on or not.
 func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	g, ok := h.store.GetGroup(id)
@@ -202,30 +221,13 @@ func (h *Handler) DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "albums_removed": removed})
 }
 
-// ActivateGroup makes a group the one every phone plays: each phone ends
-// the album it is on, then opens albums of the new group.
-func (h *Handler) ActivateGroup(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	g, changed, err := h.store.ActivateGroup(id)
-	if err != nil {
-		writeGroupError(w, err)
-		return
-	}
-	v, _ := h.groupView(id)
-	if changed {
-		h.store.AddTelemetry(models.TelemetryLog{
-			ID:     fmt.Sprintf("group_%d", time.Now().UnixNano()),
-			Action: "GROUP_ACTIVATED",
-			Status: "OK",
-			Message: fmt.Sprintf("Nhóm đang phát: '%s' (%d album). Mỗi máy phát hết album đang nghe rồi chuyển sang album của nhóm này.",
-				g.Name, v.AlbumCount),
-		})
-	}
-	writeJSON(w, http.StatusOK, v)
-}
-
-// GetAllocation reports how the group playing splits the running phones
-// across platforms right now.
+// GetAllocation reports how the running phones are split across the
+// groups switched on and their platforms right now.
 func (h *Handler) GetAllocation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.store.AllocationStatus())
+}
+
+// GetStats reports today's listens (server time), in all and per platform.
+func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"listens": h.store.ListensOn(time.Now())})
 }
