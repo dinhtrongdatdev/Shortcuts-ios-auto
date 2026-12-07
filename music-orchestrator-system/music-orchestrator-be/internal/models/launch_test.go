@@ -25,6 +25,42 @@ func TestLaunchURLAmazon(t *testing.T) {
 	}
 }
 
+func TestLaunchURLYouTube(t *testing.T) {
+	for in, want := range map[string]string{
+		// Playlist pages become the player, from the first track.
+		"https://music.youtube.com/playlist?list=OLAK5uy_abc":                 "https://music.youtube.com/watch?list=OLAK5uy_abc",
+		" https://music.youtube.com/playlist?list=PL1&si=xyz ":                "https://music.youtube.com/watch?list=PL1&si=xyz",
+		"https://music.youtube.com/playlist/?list=PL1#top":                    "https://music.youtube.com/watch?list=PL1",
+		"https://www.youtube.com/playlist?list=PL1&feature=share":             "https://www.youtube.com/watch?list=PL1&feature=share",
+		"https://m.youtube.com/playlist?list=PL1":                             "https://m.youtube.com/watch?list=PL1",
+		"http://YouTube.com/playlist?list=PL1":                                "http://YouTube.com/watch?list=PL1",
+		"https://music.youtube.com/playlist?list=RDCLAK5uy_kmPRjHDECIcuVwnKs": "https://music.youtube.com/watch?list=RDCLAK5uy_kmPRjHDECIcuVwnKs",
+	} {
+		if got := LaunchURL(PlatformYouTube, in); got != want {
+			t.Errorf("LaunchURL(%q) = %q, want %q", in, got, want)
+		}
+		// Play stays as a fallback in case the link leaves the player paused.
+		if PlaysOnOpen(PlatformYouTube, in) {
+			t.Errorf("PlaysOnOpen(%q) = true, want false", in)
+		}
+	}
+	for _, in := range []string{
+		"https://music.youtube.com/watch?v=abc&list=PL1", // starts where the link says
+		"https://www.youtube.com/watch?v=abc123",
+		"https://youtu.be/dQw4w9WgXcQ?list=PL1",
+		"https://music.youtube.com/playlist",         // no list
+		"https://music.youtube.com/playlist?list=",   // empty list
+		"https://music.youtube.com/browse/MPREb_abc", // album page: no playlist id in it
+		"https://notyoutube.com/playlist?list=PL1",
+		"https://youtube.com.evil.example/playlist?list=PL1",
+		"youtube://playlist?list=PL1",
+	} {
+		if got := LaunchURL(PlatformYouTube, in); got != in {
+			t.Errorf("LaunchURL(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
 func TestLaunchURLLeavesOthersAlone(t *testing.T) {
 	for _, c := range []struct {
 		platform Platform
@@ -39,7 +75,8 @@ func TestLaunchURLLeavesOthersAlone(t *testing.T) {
 		{PlatformAmazonMusic, "not a link", false},
 		{PlatformAppleMusic, "https://music.apple.com/us/album/a/1440857781", true},
 		{PlatformSpotify, "https://open.spotify.com/album/7fJJK56U9fHixgO0HQkhtI?si=abc", false},
-		{PlatformYouTube, "https://music.youtube.com/playlist?list=PL1", false},
+		{PlatformYouTube, "https://music.youtube.com/watch?v=abc&list=PL1", false},
+		{PlatformSpotify, "https://music.youtube.com/playlist?list=PL1", false},
 		{PlatformSpotify, "https://music.amazon.com/albums/B01", false},
 	} {
 		if got := LaunchURL(c.platform, c.url); got != c.url {

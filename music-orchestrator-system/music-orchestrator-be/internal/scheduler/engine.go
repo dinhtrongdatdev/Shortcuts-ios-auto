@@ -915,9 +915,11 @@ type albumRun struct {
 }
 
 // pressPlay starts an album the iOS app cannot start itself. The link only
-// shows the album page for YouTube Music, Amazon links that are no app link
-// and Spotify albums whose play link could not be looked up: they need
-// Play, which the app presses only while nothing is playing. Apple Music
+// shows the album page for Amazon links that are no app link and Spotify
+// albums whose play link could not be looked up, and YouTube links may
+// leave the player paused (YouTube playlists open as watch?list=, at their
+// first track, see models.LaunchURL): they need Play, which the app presses
+// only while nothing is playing. Apple Music
 // albums (the app, v4.3+), Amazon Music app links and Spotify play links
 // start by themselves (run.playsOnOpen). Apps that cannot report the
 // playback state would get a blind toggle, so they get nothing.
@@ -1104,8 +1106,9 @@ func (e *Engine) pausePlatformOff(ctx context.Context, deviceID string, item mod
 // app closed from the app switcher, a phone call, an album that played out.
 // Opening the link starts the music app again even when it was closed, and
 // Apple Music (app v4.3+), Amazon app links and Spotify play links play the
-// album from the start; a Spotify play link that Spotify ignores is sent
-// again (confirmStart).
+// album from the start, and so do YouTube playlists (watch?list= links,
+// with Play pressed if they stay paused); a Spotify play link that Spotify
+// ignores is sent again (confirmStart).
 func (e *Engine) reopen(ctx context.Context, deviceID string, run *albumRun, pausedFor time.Duration) (albumOutcome, bool) {
 	run.reopens++
 	e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_REOPENED", "WARN",

@@ -1,6 +1,6 @@
 # Spotify: tự phát album/playlist trên iPhone
 
-Tài liệu này ghi lại cách server làm cho app Spotify trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Spotify đổi. **Mỗi khi sửa phần Spotify, cập nhật tài liệu này** (mục 8 ghi lịch sử). Tài liệu tương tự cho Amazon Music: [`AMAZON_MUSIC.md`](AMAZON_MUSIC.md).
+Tài liệu này ghi lại cách server làm cho app Spotify trên iPhone tự phát album/playlist, những gì đã thử (cả cách không chạy), và cách kiểm tra lại khi Spotify đổi. **Mỗi khi sửa phần Spotify, cập nhật tài liệu này** (mục 8 ghi lịch sử). Tài liệu tương tự cho Amazon Music: [`AMAZON_MUSIC.md`](AMAZON_MUSIC.md), cho YouTube: [`YOUTUBE.md`](YOUTUBE.md).
 
 Ràng buộc từ đầu: **không dùng SDK, Spotify Web API hay tài khoản developer**. Mọi thứ dưới đây chỉ dùng link mở app và trang web công khai của Spotify.
 
