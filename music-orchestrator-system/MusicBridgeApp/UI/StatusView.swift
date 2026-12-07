@@ -505,6 +505,15 @@ enum DeviceIdentity {
 
 /// The internal backend this build talks to.
 enum BackendConfig {
-    static let url = "https://music.amz.pw"
+    static let defaultURL = "https://music.amz.pw"
+    /// MB_SERVER_URL at build time (project.yml sets production; a test build
+    /// passes `xcodebuild … MB_SERVER_URL=http://192.168.1.20:8090`, as
+    /// MusicBridgeInstaller does), read from Info.plist key MBServerURL.
+    static let url: String = {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "MBServerURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.hasPrefix("http://") || raw.hasPrefix("https://") else { return defaultURL }
+        return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+    }()
     static let token = "dev-token-2026-change-me"
 }

@@ -6,3 +6,7 @@ data/
 # iOS app: XcodeGen output and local build
 music-orchestrator-system/MusicBridgeApp/build/
 music-orchestrator-system/MusicBridgeApp/MusicBridgeApp.xcodeproj/
+
+# Mac installer app: XcodeGen output and local build
+music-orchestrator-system/MusicBridgeInstaller/build/
+music-orchestrator-system/MusicBridgeInstaller/MusicBridgeInstaller.xcodeproj/

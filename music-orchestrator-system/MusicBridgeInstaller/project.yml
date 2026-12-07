@@ -1,0 +1,39 @@
+name: MusicBridgeInstaller
+options:
+  bundleIdPrefix: com.musicbridge
+  deploymentTarget:
+    macOS: "14.0"
+targets:
+  MusicBridgeInstaller:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+      # Icon Composer icon (the iOS app's artwork): macOS 26+ masks it to the
+      # app shape; actool also makes AppIcon.icns for macOS 14-15.
+      - path: Resources/AppIcon.icon
+        type: file
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.musicbridge.Installer
+        PRODUCT_NAME: MusicBridgeInstaller
+        # Resources/Info.plist only adds MBIAppProjectDir (the MusicBridgeApp
+        # folder next to this one, filled in at build time); the rest is
+        # generated.
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MusicBridge Installer
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        # Resources/AppIcon.icon
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        # Runs only on this Mac: signed ad hoc, no team, no sandbox (it runs
+        # xcodebuild, devicectl and pymobiledevice3).
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        ENABLE_HARDENED_RUNTIME: NO
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
