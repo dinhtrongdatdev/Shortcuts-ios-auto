@@ -24,3 +24,6 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Server the app talks to (Info.plist MBServerURL). Override per build:
+        # xcodebuild … MB_SERVER_URL=http://<Mac IP>:8090
+        MB_SERVER_URL: https://music.amz.pw
