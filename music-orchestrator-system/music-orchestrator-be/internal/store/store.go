@@ -867,11 +867,21 @@ func (s *Store) SetAllRules(rule models.PlaybackRule) int {
 // SetGroupRules is SetAllRules for the albums of one group ("*" for every
 // group). It returns how many albums got the rule.
 func (s *Store) SetGroupRules(groupID string, rule models.PlaybackRule) int {
+	return s.SetGroupPlatformRules(groupID, "", rule)
+}
+
+// SetGroupPlatformRules gives the albums of one group ("*" for every group)
+// on platform p ("" for every platform) the same playback rule and saves.
+// Each album keeps its own track total. It returns how many albums got it.
+func (s *Store) SetGroupPlatformRules(groupID string, p models.Platform, rule models.PlaybackRule) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for i := range s.data.Catalog {
 		if groupID != "*" && s.data.Catalog[i].GroupID != groupID {
+			continue
+		}
+		if p != "" && s.data.Catalog[i].Platform != p {
 			continue
 		}
 		r := rule

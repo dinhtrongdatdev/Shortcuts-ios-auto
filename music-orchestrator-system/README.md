@@ -14,39 +14,53 @@ go run ./cmd/server
 
 ### Giao diện quản trị (12/2026)
 
-Dashboard có 4 mục, nằm ở thanh trên cùng (trên điện thoại là thanh ở đáy màn hình): **Thiết bị**, **Album**, **Nhật ký**, **Cài đặt**. Chữ giải thích dài được thay bằng biểu tượng ⓘ, rê chuột vào để đọc. Thao tác nguy hiểm (Tắt tất cả, Thay toàn bộ, Xoá) luôn có hộp hỏi lại.
+Dashboard là **một trang duy nhất**, không còn tab, hiển thị cỡ 90% (như zoom 90% của trình duyệt) và nội dung rộng 80% cửa sổ, nằm giữa; cửa sổ nhỏ thì nội dung nới rộng ra (tới hết chiều rộng) để bảng máy không bị vỡ. Nút thao tác có màu theo việc nó làm (xanh lá: bật, đỏ: tắt/xoá, xanh dương: ping/lưu, vàng: đổi tên, tím: cài đặt/nhịp phát, xám: xem/huỷ) và icon **Font Awesome 5 Free** tải từ cdnjs; máy không có Internet thì nút vẫn hiện chữ, chỉ thiếu icon. Mọi thao tác làm đổi việc máy đang làm đều có **hộp hỏi lại** trước khi thực hiện (Huỷ thì không đổi gì).
 
-- **Thiết bị:**
-  - 4 ô số: Online, Đang phát, **Cần xử lý**, **Lượt nghe hôm nay**.
-  - Thanh **Cần xử lý** gom việc cần làm: lỗi tài khoản (nút **Đã sửa** ngay trên dòng), chưa cài app, Shortcuts dừng, mất kết nối, trùng Device ID.
-  - Thanh **Phân bổ máy** theo nhóm. Nút **Chi tiết** mở bảng đầy đủ: mục tiêu, đang phát và lý do thiếu máy.
-  - Danh sách máy mỗi máy 1 dòng: tên, album đang phát, nhóm, trạng thái, công tắc Bật/Tắt. Có lọc nhanh (Tất cả, Đang phát, Cần xử lý, Mất kết nối, Đang tắt) và ô tìm máy.
-  - **Bấm vào một máy** để mở bảng chi tiết bên phải: công tắc phát nhạc, bài đang phát, công tắc 4 nền tảng kèm lỗi và nút **Đã sửa**, kết nối (máy chủ, Shortcuts, nhạc, lệnh gần nhất), đổi tên, Ping, xem nhật ký của máy, xoá máy.
-- **Album:**
-  - Cột trái là các nhóm, mỗi nhóm có công tắc, số album, % máy và thanh màu nền tảng.
-  - Bấm một nhóm để sửa: tên, % nền tảng (nút −/+ hoặc gõ số, thanh màu đổi ngay, bấm **Lưu**), danh sách album (tìm kiếm, ✏️ sửa nhịp phát, 🗑 xoá).
-  - **Thêm album** mở hộp dán link. Hộp đếm ngay số album mỗi nền tảng, số link đã có và số dòng bỏ qua. Chọn *Thêm vào nhóm* hoặc *Thay toàn bộ*.
-  - **Nhịp phát** (trước gọi là Preset) gói trong một dòng tóm tắt, bấm **Đổi** mới mở.
-- **Nhật ký:** lọc theo loại (Cảnh báo, Phát nhạc, Kết nối, Thay đổi), tìm theo máy hoặc nội dung, nút tải CSV.
-- **Cài đặt:** Khi thiếu máy, Cảnh báo Telegram (công tắc lưu ngay, các ô lưu bằng **Lưu**), chu kỳ Phím tắt hỏi lệnh (3, 6, 10, 20 giây), Đổi mật khẩu.
+- **Thanh trên cùng:**
+  - số máy online, đang phát, **cần xử lý** (bấm để cuộn tới khối Cần xử lý), **lượt nghe hôm nay** (rê chuột để xem theo nền tảng);
+  - **Cài đặt**: mở/gập một dải ngay dưới thanh, gồm Khi thiếu máy, chu kỳ Phím tắt hỏi lệnh (3, 6, 10, 20 giây), Cảnh báo Telegram, Đổi mật khẩu.
+- **Thiết bị** (rộng hết trang, hiện đủ mọi máy), mỗi máy 1 hàng:
+  - chấm trạng thái, tên (bấm vào tên mở bảng chi tiết bên phải), công tắc **Phát**;
+  - **Đang làm**: album và bài đang phát, hoặc lỗi (mất kết nối, Shortcuts dừng);
+  - **Nền tảng**: 4 nút Apple, Spotify, Amazon, YouTube; bấm để bật/tắt nền tảng cho máy đó. Mỗi nút có biểu tượng và tên nền tảng ở trên, trạng thái ngay dưới. **Đang hoạt động**: nền xanh lá, chữ trắng, biểu tượng nền tảng trong ô trắng. Không hoạt động: nền đỏ nhạt không viền, chữ đỏ đậm, dòng dưới ghi lý do (**Đang tắt**, **Lỗi tài khoản**, **Chưa cài app**, **Đang thử lại**);
+  - **Kết nối**: online và lần hỏi lệnh gần nhất;
+  - **Ping**, **Đổi tên**, **Xoá** luôn hiện trên hàng;
+  - lọc nhanh (Tất cả, Đang phát, Cần xử lý, Mất kết nối, Đang tắt), ô tìm máy, **Bật tất cả**, **Tắt tất cả**, **Ping tất cả** (cùng một hàng ở đầu khối).
+- **Phân bổ máy** (cột trái): thanh màu theo nhóm, và luôn hiện bảng đầy đủ: mỗi nhóm, mỗi nền tảng của nhóm và tổng theo nền tảng, với tỉ lệ, mục tiêu, số máy đang phát và lý do thiếu máy.
+- **Cần xử lý** (ngay dưới Phân bổ máy): lỗi tài khoản (nút **Đã sửa tài khoản**), chưa cài app, Shortcuts dừng, mất kết nối, trùng Device ID; sau tên máy có nút **Ping** (iPhone hiện tên của nó để tìm đúng máy), cuối dòng là nút **Xem máy** mở bảng chi tiết.
+- **Nhóm album** (cột phải, hiện đủ mọi nhóm), mỗi nhóm một thẻ:
+  - công tắc bật/tắt nhóm, đổi tên, xoá nhóm;
+  - 4 ô % nền tảng trên một hàng, gõ số trực tiếp; dòng Tổng báo đủ 100% hay chưa; **Lưu %**;
+  - nhóm chưa lưu % được điền sẵn **Apple 50 · Amazon 30 · Spotify 10 · YouTube 10** (ghi "chưa lưu" cho tới khi bấm Lưu %). Nhóm mới tạo được lưu luôn tỉ lệ này;
+  - **ô link album** hiện sẵn link mọi album của nhóm, mỗi dòng 1 link. Sửa thẳng trong ô: dán thêm dòng để thêm album, xoá dòng để bỏ album, sửa một link là bỏ album cũ và thêm album mới. Dưới ô báo ngay phần chưa lưu (+N album theo nền tảng, −N album, dòng bỏ qua). **Lưu album** hỏi lại (liệt kê album bị xoá) rồi mới lưu. **Bỏ sửa** trả ô về danh sách đang lưu. Muốn thay toàn bộ: xoá hết ô, dán danh sách mới, bấm Lưu album;
+  - **Nhịp phát** chỉ để chỉnh nhịp phát (nghe mỗi bài, số bài mỗi album theo bài hoặc %, nghỉ giữa album, nghe trọn, tạm dừng), với 2 cách:
+    - **Cả nhóm**: một nhịp cho mọi album của nhóm (thay luôn nhịp riêng của từng nền tảng);
+    - **Theo nền tảng**: chọn Apple, Spotify, Amazon hoặc YouTube (chỉ hiện nền tảng nhóm có album) và đặt nhịp riêng cho album của nền tảng đó.
+    Hộp hiện nhịp đang dùng của từng nền tảng để so sánh, và báo khi các album đang dùng nhiều nhịp khác nhau. **Lưu nhịp phát** hỏi lại rồi áp dụng; mỗi máy đổi từ album kế tiếp.
+  - **Album mới lấy nhịp của nhóm:** album thêm qua ô link dùng nhịp mà nhóm đang dùng cho nền tảng của nó (nền tảng chưa có album thì dùng nhịp nhiều album của nhóm dùng nhất; nhóm chưa có album thì dùng nhịp mặc định 45–80 giây/bài, 4–6 bài). Không còn chỉnh nhịp từng album, cũng không còn preset lưu trong trình duyệt.
+- **Nhật ký** (hàng cuối, rộng hết trang): mỗi dòng có giờ, tên máy, loại và nội dung; viền trái tô màu theo loại (vàng Cảnh báo, xanh lá Phát nhạc, xanh dương Kết nối, xám Thay đổi); lọc theo loại, tìm theo máy hoặc nội dung, tải CSV.
+
+Thao tác có hộp hỏi lại: bật/tắt một máy, bật/tắt nền tảng của một máy, **Đã sửa tài khoản**, Bật tất cả, Tắt tất cả, Ping tất cả, xoá máy, bật/tắt nhóm, **Lưu %**, **Lưu album**, thêm album, thay toàn bộ album, xoá album, xoá nhóm, đổi Khi thiếu máy, đổi chu kỳ hỏi lệnh.
 
 Các mục khác của README còn dùng tên cũ. Đối chiếu:
 
 | Tên cũ | Bây giờ |
 |---|---|
-| tab *1. Thiết bị & Điều phối*, bảng *Danh sách Thiết bị iOS Kết nối* | mục **Thiết bị** |
-| cột *Nền tảng*, nút ✏️ đổi tên, nút 📍 Ping, nút Xóa của một máy | bảng chi tiết (bấm vào máy) |
-| card *iPhone cần kiểm tra tài khoản* | thanh **Cần xử lý**; lỗi từng nền tảng nằm trong bảng chi tiết máy |
-| ▶ Bật phát hàng loạt / ■ Dừng hàng loạt / 📍 Ping tất cả | **Bật tất cả** / **Tắt tất cả** / nút ghim trên danh sách máy |
-| tab *2. Danh mục Album*, *Nhập Danh Sách Thủ Công*, *Preset* | mục **Album** → **Thêm album** → **Nhịp phát** |
-| nút **Sửa** quy tắc phát của album | nút ✏️ trên dòng album |
-| tab *3. Nhật ký Hoạt động* | mục **Nhật ký** |
-| tab *4. Tài khoản & Cài đặt* | mục **Cài đặt** |
+| tab *1. Thiết bị & Điều phối*, bảng *Danh sách Thiết bị iOS Kết nối* | khối **Thiết bị** |
+| cột *Nền tảng*, nút ✏️ đổi tên, nút 📍 Ping, nút Xóa của một máy | nút trên hàng của máy |
+| card *iPhone cần kiểm tra tài khoản* | khối **Cần xử lý** |
+| ▶ Bật phát hàng loạt / ■ Dừng hàng loạt / 📍 Ping tất cả | **Bật tất cả** / **Tắt tất cả** / **Ping tất cả** (đầu khối Thiết bị) |
+| tab *2. Danh mục Album*, *Nhập Danh Sách Thủ Công*, *Preset* | khối **Nhóm album** → ô link album của nhóm → **Lưu album**; nhịp phát ở nút **Nhịp phát** của nhóm |
+| nút **Sửa** quy tắc phát của album | nút **Nhịp phát** của nhóm: cả nhóm hoặc theo nền tảng (không còn chỉnh từng album) |
+| tab *3. Nhật ký Hoạt động* | khối **Nhật ký** |
+| tab *4. Tài khoản & Cài đặt* | nút **Cài đặt** trên thanh trên cùng |
+
+**API nhịp phát:** `PUT /api/v1/admin/groups/{id}/rules` với `{"rule": {...}, "platform": ""}` (`platform` rỗng = cả nhóm, hoặc `apple_music`, `spotify`, `amazon_music`, `youtube`). Trả `{"updated": số album}`; Nhật ký ghi `RULES_CHANGED`. `POST /api/v1/admin/catalog/import` có `group_id` mà không gửi `preset` thì album mới lấy nhịp của nhóm như trên; gửi `preset` thì dùng preset như trước.
 
 **Lượt nghe hôm nay:**
 - Đếm các bài đã phát hết thời gian nghe (ít nhất 45 giây theo nhịp mặc định, nên đủ ngưỡng 30 giây của các nền tảng), tính từ 0 giờ theo giờ server.
 - Album mà iPhone báo nhạc chưa phát lần nào thì không được tính.
-- Rê chuột vào ⓘ để xem số lượt theo từng nền tảng.
+- Rê chuột vào ô lượt nghe để xem số lượt theo từng nền tảng.
 - Lưu trong `state.json`; sang ngày mới đếm lại từ 0.
 - API `GET /api/v1/admin/stats` trả `{"listens": {"day", "total", "by_platform"}}`.
 

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -197,6 +198,52 @@ func sharesMessage(g models.AlbumGroup) string {
 		}
 	}
 	return fmt.Sprintf("Nhóm '%s': chia máy của nhóm theo nền tảng %s. Máy áp dụng từ album kế tiếp.", g.Name, strings.Join(parts, ", "))
+}
+
+// SetGroupRules gives the albums of a group, or of one platform in it, the
+// same playback rule (nhịp phát). Each album keeps its own track total.
+// Body: {"rule": PlaybackRule, "platform": "" | "apple_music" | ...}.
+func (h *Handler) SetGroupRules(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		Rule     models.PlaybackRule `json:"rule"`
+		Platform models.Platform     `json:"platform"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Dữ liệu không hợp lệ"})
+		return
+	}
+	g, ok := h.store.GetGroup(id)
+	if !ok {
+		writeGroupError(w, store.ErrGroupNotFound)
+		return
+	}
+	if req.Platform != "" && !slices.Contains(models.AllPlatforms, req.Platform) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nền tảng không hợp lệ: " + string(req.Platform)})
+		return
+	}
+	if err := models.ValidateRule(req.Rule); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	rule := req.Rule
+	// The form sets a range; the v3 single count must not replace it.
+	rule.TracksPerAlbum = rule.MaxTracks
+	rule.Normalize("")
+	n := h.store.SetGroupPlatformRules(id, req.Platform, rule)
+	if n > 0 {
+		where := "cả nhóm"
+		if req.Platform != "" {
+			where = models.PlatformLabel(req.Platform)
+		}
+		h.store.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("rules_%d", time.Now().UnixNano()),
+			Action:  "RULES_CHANGED",
+			Status:  "OK",
+			Message: fmt.Sprintf("Nhóm '%s': nhịp phát mới cho %d album (%s). Áp dụng từ album kế tiếp của mỗi máy.", g.Name, n, where),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": n})
 }
 
 // DeleteGroup removes a group and its albums, switched on or not.

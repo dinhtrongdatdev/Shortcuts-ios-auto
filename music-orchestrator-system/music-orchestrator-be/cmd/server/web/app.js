@@ -1,5 +1,7 @@
-// Music Orchestrator dashboard: four tabs (Thiết bị, Album, Nhật ký, Cài
-// đặt), refreshed every 5 seconds. Plain JS, no build step.
+// Music Orchestrator dashboard: one page with every section (Thiết bị,
+// Phân bổ máy, Cần xử lý, Nhóm album, Nhật ký; Cài đặt folds out of the top
+// bar), refreshed every 5 seconds. Actions that change what phones do ask
+// first. Plain JS, no build step.
 
 // ---------- State ----------
 
@@ -15,13 +17,18 @@ let alertEnabled = false;
 
 let devFilter = "all";
 let drawerId = null;
-const GROUP_STORAGE_KEY = "mo_selected_group";
-let selectedGroupId = localStorage.getItem(GROUP_STORAGE_KEY) || "";
-let sharesDirty = false;
+// The group the album list and add dialogs are open for.
+let selectedGroupId = "";
+// Per group: the % typed but not saved yet, and its album list as edited
+// but not saved yet.
+const shareDraft = {};
+const linkDraft = {};
+// The % filled in for a group that has none saved yet.
+const DEFAULT_SHARES = { apple_music: 50, amazon_music: 30, spotify: 10, youtube: 10 };
 let addMode = "append";
 let logKindFilter = "all";
 let logPage = 1;
-const LOG_PAGE_SIZE = 20;
+const LOG_PAGE_SIZE = 30;
 // How long the iPhone shows the ping: models.IdentifyDurationSec.
 const IDENTIFY_SEC = 60;
 
@@ -32,6 +39,16 @@ const PLATFORMS = [
   { id: "amazon_music", label: "Amazon Music", short: "Amazon", color: "var(--amazon)" },
   { id: "youtube", label: "YouTube Music", short: "YouTube", color: "var(--youtube)" },
 ];
+
+// Small platform icons (simple shapes, not the brands' logos), drawn in
+// currentColor inside the 12px box of a platform button.
+const PICON = (body) => `<svg width="10" height="10" viewBox="0 0 16 16" aria-hidden="true">${body}</svg>`;
+const PLATFORM_ICON = {
+  apple_music: PICON(`<path d="M6.3 11.4V4.2l6-1.4v7.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="4.6" cy="11.5" r="1.8" fill="currentColor"/><circle cx="10.6" cy="10.1" r="1.8" fill="currentColor"/>`),
+  spotify: PICON(`<path d="M3.2 5.9c3.1-1 6.6-.8 9.6.8M3.9 8.4c2.7-.8 5.4-.6 7.9.7M4.6 10.9c2.1-.6 4.2-.4 6.1.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>`),
+  amazon_music: PICON(`<circle cx="7.4" cy="6.2" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.7 3.9v4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2.8 10.4c3.2 2.1 7.2 2.1 10.4 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.4 9.6l1.9.7-.5 1.9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>`),
+  youtube: PICON(`<path d="M5.8 4.2v7.6l6.4-3.8z" fill="currentColor" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>`),
+};
 
 const ICON = {
   pencil: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>`,
@@ -160,23 +177,15 @@ function switchHtml(on, label, onclick, small = false) {
   return `<button class="sw${small ? " sm" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" onclick="${onclick}"><span class="knob"></span></button>`;
 }
 
-// ---------- Tabs ----------
+// ---------- Settings panel ----------
 
-const TABS = ["devices", "albums", "log", "settings"];
-
-function goTab(name) {
-  if (!TABS.includes(name)) name = "devices";
-  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("active", p.id === "tab-" + name));
-  document.querySelectorAll("[data-tab]").forEach(b => {
-    const on = b.dataset.tab === name;
-    b.classList.toggle("active", on);
-    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
-  });
-  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
-  window.scrollTo(0, 0);
+function toggleSettings(open) {
+  const el = document.getElementById("settingsPanel");
+  el.hidden = open === undefined ? !el.hidden : !open;
+  document.getElementById("settingsToggle").setAttribute("aria-expanded", String(!el.hidden));
 }
 
-document.querySelectorAll("[data-tab]").forEach(b => b.addEventListener("click", () => goTab(b.dataset.tab)));
+function openSettings() { toggleSettings(true); }
 
 // ---------- Dialogs ----------
 
@@ -263,7 +272,8 @@ async function loadCatalog() {
   const res = await apiFetch("/api/v1/admin/catalog");
   if (!res.ok) return;
   cachedCatalog = await res.json();
-  renderCatalog();
+  renderGroups();
+  if (document.getElementById("rhythmDialog").open) renderRhythm(false);
 }
 
 async function loadTelemetry() {
@@ -287,7 +297,7 @@ async function loadStats() {
   const l = cachedListens || { total: 0, by_platform: {} };
   document.getElementById("tListens").innerText = (l.total || 0).toLocaleString("vi-VN");
   const parts = PLATFORMS.filter(p => (l.by_platform || {})[p.id]).map(p => `${p.short} ${l.by_platform[p.id].toLocaleString("vi-VN")}`);
-  document.getElementById("tListensInfo").title = "Bài đã nghe hết thời gian nghe, tính từ 0 giờ (giờ server)" + (parts.length ? ". " + parts.join(" · ") : "");
+  document.getElementById("tListensTile").title = "Bài đã nghe hết thời gian nghe, tính từ 0 giờ (giờ server)" + (parts.length ? ". " + parts.join(" · ") : "");
 }
 
 // The iPhone reports the new playback state a moment after it gets the
@@ -393,18 +403,20 @@ function renderDevices() {
   document.getElementById("tPlaying").innerText = devs.filter(d => kinds.get(d.id) === "playing").length;
   document.getElementById("tIssues").innerText = issueCount;
   document.getElementById("tIssuesTile").classList.toggle("warn", issueCount > 0);
-  document.querySelectorAll("[data-issues]").forEach(b => { b.hidden = issueCount === 0; b.innerText = issueCount; });
+  document.getElementById("devCount").innerText = `(${devs.length})`;
 
   // Cần xử lý
-  document.getElementById("issuesBox").hidden = issueCount === 0;
   document.getElementById("issuesTitle").innerText = `Cần xử lý (${issueCount})`;
-  setHtml("issuesList", issues.flatMap(({ d, list }) => list.map(x => `
+  setHtml("issuesList", issueCount === 0
+    ? `<div class="empty ok-text">Không có việc gì cần xử lý</div>`
+    : issues.flatMap(({ d, list }) => list.map(x => `
     <div class="issue" data-id="${escapeHtml(d.id)}">
       <span class="dot" style="background:${x.sev === "bad" ? "var(--bad-dot)" : "var(--warn-dot)"}"></span>
       <strong>${escapeHtml(deviceLabel(d) || d.id)}</strong>
+      <button class="btn sm b-blue" onclick="identifyDevice(this.closest('[data-id]').dataset.id, this)" ${d.online && d.supports_identify ? "" : "disabled"} title="${!d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? "Cần app 4.5 trở lên" : "Hiện tên máy này trên chính iPhone đó")}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping</button>
       <span class="txt">${escapeHtml(x.text)}</span>
-      ${x.retry ? `<button class="btn sm primary" data-platform="${escapeHtml(x.retry)}" onclick="retryPlatform(this.closest('[data-id]').dataset.id, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone: máy mở lại album của nền tảng này">Đã sửa</button>` : ""}
-      <button class="btn sm" onclick="openDrawer(this.closest('[data-id]').dataset.id)">Mở máy</button>
+      ${x.retry ? `<button class="btn sm primary" data-platform="${escapeHtml(x.retry)}" onclick="retryPlatform(this.closest('[data-id]').dataset.id, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone: máy mở lại album của nền tảng này"><i class="fas fa-check" aria-hidden="true"></i>Đã sửa tài khoản</button>` : ""}
+      <button class="btn sm b-gray" onclick="openDrawer(this.closest('[data-id]').dataset.id)"><i class="fas fa-eye" aria-hidden="true"></i>Xem máy</button>
     </div>`)).join(""));
 
   // Chips
@@ -416,9 +428,9 @@ function renderDevices() {
     off: d => kinds.get(d.id) === "off",
   };
   const chips = [["all", "Tất cả"], ["playing", "Đang phát"], ["issue", "Cần xử lý"], ["lost", "Mất kết nối"], ["off", "Đang tắt"]];
-  setHtml("devChips", chips.map(([k, label]) => `<button class="chip${devFilter === k ? " on" : ""}" aria-pressed="${devFilter === k}" onclick="setDevFilter('${k}')">${label}<span class="n">${devs.filter(match[k]).length}</span></button>`).join(""));
+  setHtml("devChips", chips.map(([k, label]) => `<button class="chip${devFilter === k ? " on" : ""}" style="height:32px" aria-pressed="${devFilter === k}" onclick="setDevFilter('${k}')">${label}<span class="n">${devs.filter(match[k]).length}</span></button>`).join(""));
 
-  // Rows
+  // Rows: one phone a row, every action on it.
   const kw = (document.getElementById("devSearch").value || "").trim().toLowerCase();
   const shown = devs.filter(match[devFilter] || match.all).filter(d => !kw ||
     deviceLabel(d).toLowerCase().includes(kw) || (d.name || "").toLowerCase().includes(kw) || d.id.toLowerCase().includes(kw));
@@ -431,23 +443,55 @@ function renderDevices() {
     return;
   }
   setHtml("devList", shown.map(d => {
-    const k = KINDS[kinds.get(d.id)];
+    const kind = kinds.get(d.id);
+    const k = KINDS[kind];
     const on = deviceOn(d);
     const a = deviceAlbum(d);
-    const playingNow = on && d.online && a && d.current_tracks > 0;
-    const now = playingNow
-      ? `<i class="sq" style="background:${platformOf(a.item.platform).color}"></i><span class="ellip">${escapeHtml(a.item.title)}</span><small style="white-space:nowrap">Bài ${d.current_track_num}/${d.current_tracks}</small>`
-      : `<span class="ellip muted">${escapeHtml(on ? (d.current_state || "") : "")}</span>`;
     const label = deviceLabel(d) || d.id;
-    return `<div class="dev-row" data-id="${escapeHtml(d.id)}">
-      <button class="dev-main" onclick="openDrawer(this.closest('[data-id]').dataset.id)" aria-label="Chi tiết ${escapeHtml(label)}">
-        <span class="dev-name"><span class="dot" style="background:${k.dot}"></span><span><strong class="ellip">${escapeHtml(label)}</strong><small class="ellip">${escapeHtml(d.name && d.name !== label ? d.name : (d.os_version || ""))}</small></span></span>
-        <span class="dev-now">${now}</span>
-        <span class="dev-group ellip">${escapeHtml(playingNow ? a.group : "")}</span>
-        <span class="badge ${k.cls}" style="justify-self:start">${k.label}</span>
-      </button>
-      ${switchHtml(on, (on ? "Tắt phát nhạc " : "Bật phát nhạc ") + label, "setDeviceEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)")}
-      <button class="icon-btn ghost more" aria-label="Chi tiết ${escapeHtml(label)}" title="Chi tiết" onclick="openDrawer(this.closest('[data-id]').dataset.id)">${ICON.more}</button>
+    const playingNow = on && d.online && a && d.current_tracks > 0;
+    const problem = deviceIssues(d)[0];
+    let now;
+    if (problem && (kind === "lost" || kind === "shortcut")) {
+      now = `<span class="ellip ${problem.sev === "bad" ? "bad-text" : "warn-text"}" style="font-weight:600">${escapeHtml(problem.text)}</span>`;
+    } else if (playingNow) {
+      now = `<i class="sq" style="background:${platformOf(a.item.platform).color}"></i><span class="ellip" title="${escapeHtml(a.item.title)}${a.group ? " · " + escapeHtml(a.group) : ""}">${escapeHtml(a.item.title)}</span><small>Bài ${d.current_track_num}/${d.current_tracks}</small>`;
+    } else {
+      now = `<span class="badge ${k.cls}">${k.label}</span><span class="ellip muted">${escapeHtml(on ? (d.current_state || "") : "")}</span>`;
+    }
+    const off = d.disabled_platforms || [];
+    const pills = PLATFORMS.map(p => {
+      const pOn = !off.includes(p.id);
+      const issue = (d.platform_issues || []).find(i => i.platform === p.id && i.level > 0);
+      let state = "Đang hoạt động";
+      if (!pOn) state = "Đang tắt";
+      else if (issue && waitsForApp(issue)) state = "Chưa cài app";
+      else if (issue && retrying(issue)) state = "Đang thử lại";
+      else if (issue) state = "Lỗi tài khoản";
+      const active = pOn && !issue;
+      const title = `${p.label}: ${state.toLowerCase()}. Bấm để ${pOn ? "tắt" : "bật"}`;
+      return `<button class="pill ${active ? "on" : "no"}" style="--pc:${p.color}" title="${escapeHtml(title)}" aria-pressed="${pOn}" data-p="${p.id}" onclick="setDevicePlatform(this.closest('[data-id]').dataset.id, this.dataset.p, this.getAttribute('aria-pressed') !== 'true', this)"><span class="pn"><span class="pi">${PLATFORM_ICON[p.id]}</span>${p.short}</span><span class="ps">${state}</span></button>`;
+    }).join("");
+    let conn;
+    if (!d.online) conn = `<span class="bad-text">Mất kết nối</span>`;
+    else if (shortcutStale(d)) conn = `<span class="warn-text">Online · Shortcuts dừng</span>`;
+    else {
+      const poll = secondsAgo(d.last_shortcut_poll_at);
+      conn = `<span class="ok-text">Online</span><span class="muted">${poll === null ? "" : " · " + fmtAgo(poll)}</span>`;
+    }
+    const pingOk = d.online && d.supports_identify;
+    const pingTitle = !d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? "Cần app 4.5 trở lên" : "Hiện tên máy này trên chính iPhone đó");
+    return `<div class="dev-row dev-cols" data-id="${escapeHtml(d.id)}">
+      <span class="dot" style="background:${k.dot}" title="${k.label}"></span>
+      <button class="dev-name" onclick="openDrawer(this.closest('[data-id]').dataset.id)" title="Chi tiết ${escapeHtml(label)}"><strong>${escapeHtml(label)}</strong><small>${escapeHtml(d.name && d.name !== label ? d.name : (d.os_version || ""))}</small></button>
+      ${switchHtml(on, (on ? "Tắt phát nhạc " : "Bật phát nhạc ") + label, "setDeviceEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)", true)}
+      <span class="dev-now">${now}</span>
+      <span class="plats">${pills}</span>
+      <span class="conn">${conn}</span>
+      <span class="acts">
+        <button class="btn sm b-blue" onclick="identifyDevice(this.closest('[data-id]').dataset.id, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping</button>
+        <button class="btn sm b-amber" onclick="openRenameDialog(this.closest('[data-id]').dataset.id)"><i class="fas fa-pen" aria-hidden="true"></i>Đổi tên</button>
+        <button class="btn sm danger" onclick="deleteDevice(this.closest('[data-id]').dataset.id)"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá</button>
+      </span>
     </div>`;
   }).join(""));
 }
@@ -458,14 +502,14 @@ function setDevFilter(k) {
 }
 
 function showIssues() {
-  const box = document.getElementById("issuesBox");
-  if (!box.hidden) { box.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
-  setDevFilter("issue");
+  document.getElementById("issuesBox").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 // ---------- Devices: actions ----------
 
 async function setDeviceEnabled(id, on, el) {
+  if (!on && !(await askConfirm({ title: `Tắt ${shortName(id)}?`, message: "Máy dừng nhạc ngay và không tự phát lại cho tới khi bật.", ok: "Tắt máy", danger: true }))) return;
+  if (on && !(await askConfirm({ title: `Bật ${shortName(id)}?`, message: "Máy bắt đầu phát album của các nhóm đang bật.", ok: "Bật máy" }))) return;
   if (el) el.disabled = true;
   try {
     const [ok, data] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}/${on ? "start" : "stop"}`, "POST", undefined, "Không đổi được trạng thái");
@@ -515,6 +559,7 @@ async function batchAction(action) {
 }
 
 async function retryPlatform(id, platform, el) {
+  if (!(await askConfirm({ title: `${shortName(id)}: đã sửa ${platformLabel(platform)}?`, message: `Chỉ bấm khi đã đăng nhập lại ${platformLabel(platform)} trên iPhone. Máy mở lại album ${platformLabel(platform)} từ album kế tiếp.`, ok: "Đã sửa, phát lại" }))) return;
   if (el) el.disabled = true;
   const [ok] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}/platforms/${encodeURIComponent(platform)}/retry`, "POST", undefined, "Không ghi được");
   if (ok) showToast(`${shortName(id)}: mở lại album ${platformLabel(platform)} từ album kế tiếp`, 4000);
@@ -528,6 +573,10 @@ async function setDevicePlatform(id, platform, on, el) {
   const off = new Set(d.disabled_platforms || []);
   if (on) off.delete(platform); else off.add(platform);
   if (off.size >= PLATFORMS.length) return showToast("Phải bật ít nhất một nền tảng cho mỗi máy");
+  const q = on
+    ? { title: `Bật ${platformLabel(platform)} cho ${shortName(id)}?`, message: "Máy có thể phát album của nền tảng này từ album kế tiếp.", ok: "Bật" }
+    : { title: `Tắt ${platformLabel(platform)} cho ${shortName(id)}?`, message: "Nếu máy đang phát nền tảng này, máy dừng và chuyển sang nền tảng khác.", ok: "Tắt", danger: true };
+  if (!(await askConfirm(q))) return;
   if (el) el.disabled = true;
   const [ok] = await api(`/api/v1/admin/devices/${encodeURIComponent(id)}`, "PUT", { platforms: { [platform]: on } }, "Không lưu được nền tảng");
   if (ok) showToast(`${on ? "Đã bật" : "Đã tắt"} ${platformLabel(platform)} cho ${shortName(id)}`);
@@ -622,7 +671,7 @@ function renderDrawer() {
     if (pOn && issue) {
       if (waitsForApp(issue)) st = `<span class="badge b-warn" title="${escapeHtml(issue.message || "")}">Chưa cài app</span>`;
       else if (retrying(issue)) st = `<span class="badge b-info" title="Chờ album kế tiếp của nền tảng này">Đang thử lại</span>`;
-      else st = `<span class="badge b-warn" title="${escapeHtml(issue.message || "")}">Lỗi tài khoản</span><button class="btn sm primary" data-platform="${p.id}" onclick="retryPlatform(drawerId, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone">Đã sửa</button>`;
+      else st = `<span class="badge b-warn" title="${escapeHtml(issue.message || "")}">Lỗi tài khoản</span><button class="btn sm primary" data-platform="${p.id}" onclick="retryPlatform(drawerId, this.dataset.platform, this)" title="Đã đăng nhập lại trên iPhone"><i class="fas fa-check" aria-hidden="true"></i>Đã sửa</button>`;
     }
     return `<div class="plat-row"><i class="sq" style="background:${p.color}"></i><span class="grow" style="font-weight:500">${p.label}</span>${st}
       ${switchHtml(pOn, (pOn ? "Tắt " : "Bật ") + p.label, `setDevicePlatform(drawerId, '${p.id}', this.getAttribute('aria-checked') !== 'true', this)`, true)}</div>`;
@@ -658,7 +707,7 @@ function renderDrawer() {
     <div class="d-head">
       <div style="flex:1; min-width:0">
         <div class="row" style="flex-wrap:nowrap"><h2 style="font-size:20px" class="ellip">${escapeHtml(label)}</h2>
-        <button class="icon-btn sm ghost" onclick="openRenameDialog(drawerId)" aria-label="Đổi tên" title="Đổi tên">${ICON.pencil}</button></div>
+        <button class="icon-btn sm b-amber" onclick="openRenameDialog(drawerId)" aria-label="Đổi tên" title="Đổi tên"><i class="fas fa-pen" aria-hidden="true"></i></button></div>
         <div class="muted" style="margin-top:2px">${escapeHtml(d.name || "chưa báo tên")} · ${escapeHtml(d.os_version || "iOS")} · app ${escapeHtml(d.client_version || "cũ")}</div>
         <div class="muted small">ID ${escapeHtml(d.id)}</div>
       </div>
@@ -679,10 +728,10 @@ function renderDrawer() {
       </div></div>
       ${notes.length ? `<div class="d-box warn-text small">${notes.map(escapeHtml).join("<br>")}</div>` : ""}
       <div class="row">
-        <button class="btn" onclick="identifyDevice(drawerId, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}">${ICON.pin}Ping máy này</button>
-        <button class="btn" onclick="showDeviceLog(drawerId)">Xem nhật ký</button>
+        <button class="btn b-blue" onclick="identifyDevice(drawerId, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping máy này</button>
+        <button class="btn b-gray" onclick="showDeviceLog(drawerId)"><i class="fas fa-list" aria-hidden="true"></i>Xem nhật ký</button>
         <span class="grow"></span>
-        <button class="btn danger" onclick="deleteDevice(drawerId)">Xoá máy</button>
+        <button class="btn danger" onclick="deleteDevice(drawerId)"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá máy</button>
       </div>
     </div>`);
 }
@@ -690,7 +739,7 @@ function renderDrawer() {
 function showDeviceLog(id) {
   const d = cachedDevices.find(x => x.id === id);
   closeDrawer();
-  goTab("log");
+  document.getElementById("logSec").scrollIntoView({ behavior: "smooth", block: "start" });
   document.getElementById("logSearch").value = d ? (deviceLabel(d) || d.id) : id;
   logKindFilter = "all";
   logPage = 1;
@@ -740,14 +789,6 @@ document.getElementById("renameForm").addEventListener("submit", async (e) => {
 
 // ---------- Allocation (tab 1) ----------
 
-function toggleAllocDetail() {
-  const el = document.getElementById("allocDetail");
-  el.hidden = !el.hidden;
-  const btn = document.getElementById("allocToggle");
-  btn.innerText = el.hidden ? "Chi tiết" : "Thu gọn";
-  btn.setAttribute("aria-expanded", String(!el.hidden));
-}
-
 // Phones may sit one off their target while they rotate.
 function offTarget(playing, target) {
   return Math.abs(playing - target) > 1;
@@ -758,7 +799,7 @@ function renderAllocation() {
   if (!a) return;
   const groups = a.groups || [];
   if (groups.length === 0) {
-    setHtml("allocBars", `<div class="empty" style="padding:4px 16px">Chưa có nhóm nào bật có album: máy chờ. Bật nhóm ở mục Album.</div>`);
+    setHtml("allocBars", `<div class="empty" style="padding:4px 16px">Chưa có nhóm nào bật có album: máy chờ. Bật nhóm ở khối Nhóm album.</div>`);
     setHtml("allocBody", "");
     return;
   }
@@ -773,7 +814,7 @@ function renderAllocation() {
   extra.push(`${a.phones} máy đang phát`);
   extra.push(a.shortage_mode === "wait" ? "thiếu máy: giữ đúng %" : "thiếu máy: chia sang chỗ khác");
   if (a.waiting) extra.push(`${a.waiting} máy chưa có chỗ`);
-  bars += `<div class="muted small" style="padding:0 16px">${escapeHtml(extra.join(" · "))}</div>`;
+  bars += `<div class="muted small" style="padding:0 12px">${escapeHtml(extra.join(" · "))}</div>`;
   setHtml("allocBars", bars);
 
   const rows = [];
@@ -811,43 +852,187 @@ function activeCatalog() {
   return cachedCatalog.filter(it => on.has(it.group_id));
 }
 
-function groupSegs(g) {
-  const shares = g.shares || {};
-  const src = Object.values(shares).some(v => v > 0) ? shares : (g.platform_counts || {});
+function savedShares(g) {
+  const out = {};
+  PLATFORMS.forEach(p => { out[p.id] = (g.shares || {})[p.id] || 0; });
+  return out;
+}
+
+function sharesSet(v) {
+  return PLATFORMS.some(p => v[p.id] > 0);
+}
+
+// The % shown in a group's boxes: what is being typed, else what is saved,
+// else the default for a group with none saved.
+function shownShares(g) {
+  if (shareDraft[g.id]) return shareDraft[g.id];
+  const v = savedShares(g);
+  return sharesSet(v) ? v : { ...DEFAULT_SHARES };
+}
+
+function sameShares(a, b) {
+  return PLATFORMS.every(p => (a[p.id] || 0) === (b[p.id] || 0));
+}
+
+function sharesTotal(v) {
+  return PLATFORMS.reduce((n, p) => n + (v[p.id] || 0), 0);
+}
+
+function segsHtml(src) {
   const total = PLATFORMS.reduce((n, p) => n + (src[p.id] || 0), 0);
   if (!total) return "";
-  return PLATFORMS.filter(p => src[p.id] > 0).map(p => `<span style="width:${(100 * src[p.id] / total).toFixed(1)}%; background:${p.color}"></span>`).join("");
+  return PLATFORMS.filter(p => src[p.id] > 0).map(p => `<span style="width:${(100 * src[p.id] / total).toFixed(1)}%; background:${p.color}" title="${p.label} ${Math.round(100 * src[p.id] / total)}%"></span>`).join("");
+}
+
+// What a group's % boxes say under them, and whether Lưu % can save.
+function shareStatus(g, v) {
+  const total = sharesTotal(v);
+  const saved = savedShares(g);
+  const dirty = !sameShares(v, saved);
+  const warn = [];
+  PLATFORMS.forEach(p => {
+    if (v[p.id] > 0 && !((g.platform_counts || {})[p.id])) warn.push(`chưa có album ${p.short}`);
+  });
+  let text, cls;
+  if (total !== 0 && total !== 100) { text = `Tổng ${total}%: cần đúng 100% mới lưu được`; cls = "bad-text"; }
+  else if (total === 0) { text = "Tổng 0%: chia theo số album từng nền tảng"; cls = "ok-text"; }
+  else { text = "Tổng 100% ✓"; cls = "ok-text"; }
+  if (dirty) text += sharesSet(saved) ? " · chưa lưu" : " · chưa lưu (đang chia theo số album)";
+  if (warn.length) text += " · " + warn.join(", ");
+  return { text, cls, canSave: dirty && (total === 0 || total === 100), dirty };
 }
 
 function renderGroups() {
-  setHtml("groupList", cachedGroups.length === 0
-    ? `<div class="card empty">Chưa có nhóm. Bấm Nhóm mới.</div>`
+  const list = document.getElementById("groupList");
+  // Don't redraw while someone is typing a % or pasting links.
+  if (list.contains(document.activeElement) && document.activeElement.matches("input, textarea")) return;
+  setHtml(list, cachedGroups.length === 0
+    ? `<div class="empty">Chưa có nhóm. Bấm Nhóm mới.</div>`
     : cachedGroups.map(g => {
+      const v = shownShares(g);
+      const st = shareStatus(g, v);
       const sub = g.enabled
         ? (g.album_count ? `${g.album_count} album · ${g.phone_share}% máy` : "Chưa có album")
         : `${g.album_count} album · đang tắt`;
-      return `<div class="g-card${g.id === selectedGroupId ? " sel" : ""}" data-id="${escapeHtml(g.id)}">
+      const boxes = PLATFORMS.map(p => {
+        const n = (g.platform_counts || {})[p.id] || 0;
+        return `<label class="share"><span class="lbl"><i class="sq" style="background:${p.color}"></i>${p.short}</span>
+          <span class="box"><input type="number" min="0" max="100" step="1" value="${v[p.id] || 0}" data-p="${p.id}" aria-label="% ${p.label} của ${escapeHtml(g.name)}" oninput="shareTyped(this)"><span class="muted">%</span></span>
+          <small class="${n ? "" : "warn-text"}">${n} album</small></label>`;
+      }).join("");
+      return `<div class="g-card${g.enabled ? " on" : ""}" data-id="${escapeHtml(g.id)}">
         <div class="row" style="flex-wrap:nowrap">
-          <button class="g-pick" onclick="selectGroup(this.closest('[data-id]').dataset.id)" aria-pressed="${g.id === selectedGroupId}"><strong class="ellip">${escapeHtml(g.name)}</strong><small>${escapeHtml(sub)}</small></button>
-          ${switchHtml(g.enabled, (g.enabled ? "Tắt nhóm " : "Bật nhóm ") + g.name, "setGroupEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)", true)}
+          <span class="g-title"><strong class="ellip">${escapeHtml(g.name)}</strong><small>${escapeHtml(sub)}</small></span>
+          <button class="btn sm b-amber" onclick="renameGroup(this.closest('[data-id]').dataset.id)" title="Đổi tên nhóm ${escapeHtml(g.name)}"><i class="fas fa-pen" aria-hidden="true"></i>Đổi tên</button>
+          <button class="btn sm danger" onclick="deleteGroup(this.closest('[data-id]').dataset.id)" title="Xoá nhóm ${escapeHtml(g.name)} và album của nhóm"><i class="fas fa-trash-alt" aria-hidden="true"></i>Xoá</button>
+          ${switchHtml(g.enabled, (g.enabled ? "Tắt nhóm " : "Bật nhóm ") + g.name, "setGroupEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)")}
         </div>
-        <div class="bar thin">${groupSegs(g)}</div>
+        <div class="bar" data-bar>${segsHtml(sharesSet(v) ? v : (g.platform_counts || {}))}</div>
+        <div class="share-row">${boxes}</div>
+        <div class="row"><span class="small grow ${st.cls}" data-status>${escapeHtml(st.text)}</span>
+          <button class="btn sm primary" data-save onclick="saveShares(this.closest('[data-id]').dataset.id)" ${st.canSave ? "" : "disabled"}><i class="fas fa-save" aria-hidden="true"></i>Lưu %</button></div>
+        <textarea class="g-links" rows="${linkRows(g.id)}" placeholder="Dán link album, mỗi dòng 1 link. Xoá dòng để bỏ album." aria-label="Link album của ${escapeHtml(g.name)}" oninput="linksTyped(this)" spellcheck="false" wrap="off">${escapeHtml(shownLinks(g.id))}</textarea>
+        <div class="row"><span class="small grow" data-detect>${linksStatusHtml(g.id, shownLinks(g.id))}</span>
+          <button class="btn sm b-gray" onclick="resetLinks(this.closest('[data-id]').dataset.id)" data-reset ${linkDraft[g.id] !== undefined ? "" : "hidden"}><i class="fas fa-undo" aria-hidden="true"></i>Bỏ sửa</button>
+          <button class="btn sm b-purple" onclick="openRhythm(this.closest('[data-id]').dataset.id)" title="Nhịp phát của cả nhóm, hoặc theo từng nền tảng"><i class="fas fa-sliders-h" aria-hidden="true"></i>Nhịp phát</button>
+          <button class="btn sm primary" data-savelinks onclick="saveLinks(this.closest('[data-id]').dataset.id, this)" ${linksDiff(g.id, shownLinks(g.id)).changed ? "" : "disabled"}><i class="fas fa-save" aria-hidden="true"></i>Lưu album</button></div>
       </div>`;
     }).join(""));
-
-  const g = selectedGroup();
-  document.getElementById("gName").innerText = g ? g.name : "Chưa có nhóm";
-  document.getElementById("gSub").innerText = g ? (g.enabled ? "Đang bật" : "Đang tắt") : "";
-  if (g && !sharesDirty) fillSharesForm(g);
-  updateShareTotal();
 }
 
-function selectGroup(id) {
-  selectedGroupId = id;
-  localStorage.setItem(GROUP_STORAGE_KEY, id);
-  sharesDirty = false;
+// The group list was changed by hand: the next render must redraw it.
+function list_html_reset() { document.getElementById("groupList")._html = null; }
+
+// Typing a %: keep it as a draft and update that card's bar and status.
+function shareTyped(input) {
+  const card = input.closest("[data-id]");
+  const g = cachedGroups.find(x => x.id === card.dataset.id);
+  if (!g) return;
+  const v = {};
+  card.querySelectorAll("input[data-p]").forEach(el => { v[el.dataset.p] = Math.max(0, Math.min(100, parseInt(el.value, 10) || 0)); });
+  shareDraft[g.id] = v;
+  const st = shareStatus(g, v);
+  const status = card.querySelector("[data-status]");
+  status.innerText = st.text;
+  status.className = "small grow " + st.cls;
+  card.querySelector("[data-save]").disabled = !st.canSave;
+  card.querySelector("[data-bar]").innerHTML = segsHtml(sharesSet(v) ? v : (g.platform_counts || {}));
+  list_html_reset();
+}
+
+// The group's albums as the box shows them: one link a line.
+function groupLinks(id) {
+  return cachedCatalog.filter(it => it.group_id === id).map(it => it.album_url).join("\n");
+}
+
+function shownLinks(id) {
+  return linkDraft[id] !== undefined ? linkDraft[id] : groupLinks(id);
+}
+
+function linkRows(id) {
+  const n = shownLinks(id).split("\n").length;
+  return Math.max(3, Math.min(12, n + 1));
+}
+
+// What saving the box would do: links new to the group, and the group's
+// albums whose link is no longer in the box.
+function linksDiff(id, text) {
+  const items = cachedCatalog.filter(it => it.group_id === id);
+  const have = new Map(items.map(it => [albumKey(it.album_url), it]));
+  const keep = new Set();
+  const add = [];
+  const counts = {};
+  let skipped = 0, dup = 0;
+  text.split(/\r?\n/).forEach(line => {
+    line = line.trim();
+    if (!line || line.startsWith("#")) return;
+    let link = line, plat = "";
+    if (line.includes("|")) {
+      const cols = line.split("|").map(x => x.trim());
+      link = cols[1] || "";
+      plat = cols[0] || "";
+    }
+    const key = albumKey(link);
+    if (have.has(key)) { keep.add(key); return; }
+    const p = PLATFORMS.some(x => x.id === plat) ? plat : detectPlatform(link);
+    if (!p) { skipped++; return; }
+    if (add.some(a => a.key === key)) { dup++; return; }
+    add.push({ key, line });
+    counts[p] = (counts[p] || 0) + 1;
+  });
+  const remove = items.filter(it => !keep.has(albumKey(it.album_url)));
+  return { add, remove, counts, skipped, dup, changed: add.length > 0 || remove.length > 0 };
+}
+
+function linksStatusHtml(id, text) {
+  const d = linksDiff(id, text);
+  const total = cachedCatalog.filter(it => it.group_id === id).length;
+  if (!d.changed) {
+    const extra = d.skipped ? ` · <span class="warn-text">${d.skipped} dòng không phải link album</span>` : "";
+    return `<span class="muted">${total} album${extra}</span>`;
+  }
+  const parts = [];
+  if (d.add.length) parts.push(`<span class="ok-text">+${d.add.length} album (${PLATFORMS.filter(p => d.counts[p.id]).map(p => `${d.counts[p.id]} ${p.short}`).join(", ")})</span>`);
+  if (d.remove.length) parts.push(`<span class="bad-text">−${d.remove.length} album</span>`);
+  if (d.skipped) parts.push(`<span class="warn-text">${d.skipped} dòng bỏ qua</span>`);
+  if (d.dup) parts.push(`<span class="muted">${d.dup} dòng trùng</span>`);
+  return `<b>Chưa lưu:</b> ${parts.join(" · ")}`;
+}
+
+function linksTyped(area) {
+  const card = area.closest("[data-id]");
+  const id = card.dataset.id;
+  linkDraft[id] = area.value;
+  card.querySelector("[data-detect]").innerHTML = linksStatusHtml(id, area.value);
+  card.querySelector("[data-savelinks]").disabled = !linksDiff(id, area.value).changed;
+  card.querySelector("[data-reset]").hidden = false;
+  list_html_reset();
+}
+
+function resetLinks(id) {
+  delete linkDraft[id];
+  list_html_reset();
   renderGroups();
-  renderCatalog();
 }
 
 // How many running phones are on an album of group id now.
@@ -867,16 +1052,74 @@ async function setGroupEnabled(id, on, el) {
     const others = cachedGroups.some(x => x.enabled && x.id !== id);
     let msg = n ? `${n} máy đang phát album của nhóm này sẽ dừng ngay` + (others ? " và chuyển sang nhóm khác." : ".") : "Không máy nào phát album của nhóm này nữa.";
     if (!others) msg += " Không còn nhóm nào bật: mọi máy sẽ dừng nhạc và chờ.";
-    if (!(await askConfirm({ title: `Tắt nhóm "${g.name}"?`, message: msg, ok: "Tắt nhóm", danger: true }))) return renderGroups();
-  }
+    if (!(await askConfirm({ title: `Tắt nhóm "${g.name}"?`, message: msg, ok: "Tắt nhóm", danger: true }))) return;
+  } else if (!(await askConfirm({ title: `Bật nhóm "${g.name}"?`, message: `Nhóm nhận phần máy theo số album (${g.album_count} album). Máy chuyển sang dần sau mỗi album.`, ok: "Bật nhóm" }))) return;
   if (el) el.disabled = true;
   const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(id)}`, "PUT", { enabled: on }, "Không bật/tắt được nhóm");
   if (ok) showToast(on ? `Đã bật "${g.name}": nhóm nhận khoảng ${data.phone_share}% số máy` : `Đã tắt "${g.name}"`, 4000);
+  list_html_reset();
   await loadGroups();
-  renderCatalog();
   loadAllocation();
   loadTelemetry();
   refreshDevicesSoon();
+}
+
+async function saveShares(id) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  const v = shownShares(g);
+  const total = sharesTotal(v);
+  if (total !== 0 && total !== 100) return showToast(`Tổng % phải bằng 100 (đang là ${total})`);
+  const parts = PLATFORMS.filter(p => v[p.id] > 0).map(p => `${p.short} ${v[p.id]}%`);
+  if (!(await askConfirm({
+    title: `Lưu % cho "${g.name}"?`,
+    message: (total === 0 ? "Chia theo số album từng nền tảng." : parts.join(" · ") + ".") + " Máy áp dụng từ album kế tiếp.",
+    ok: "Lưu %",
+  }))) return;
+  const shares = {};
+  PLATFORMS.forEach(p => { if (v[p.id] > 0) shares[p.id] = v[p.id]; });
+  const [ok] = await api(`/api/v1/admin/groups/${encodeURIComponent(g.id)}`, "PUT", { shares }, "Không lưu được");
+  if (!ok) return;
+  delete shareDraft[g.id];
+  showToast(total === 0 ? `"${g.name}": chia theo số album` : `Đã lưu % cho "${g.name}"`);
+  list_html_reset();
+  await loadGroups();
+  loadAllocation();
+  loadTelemetry();
+}
+
+// Saves a group's link box, after asking: adds the new links and removes
+// the albums whose line was deleted.
+async function saveLinks(id, btn) {
+  const g = cachedGroups.find(x => x.id === id);
+  if (!g) return;
+  const d = linksDiff(id, shownLinks(id));
+  if (!d.changed) return showToast(d.skipped ? "Không nhận ra link album nào mới" : "Không có thay đổi");
+  const lines = [];
+  if (d.add.length) lines.push(`Thêm ${d.add.length} album: ${PLATFORMS.filter(p => d.counts[p.id]).map(p => `${d.counts[p.id]} ${p.short}`).join(", ")}. Album mới dùng nhịp phát của nhóm cho nền tảng đó.`);
+  if (d.remove.length) lines.push(`Xoá ${d.remove.length} album: ${d.remove.slice(0, 5).map(it => it.title).join(", ")}${d.remove.length > 5 ? "…" : ""}. Máy đang phát album bị xoá chuyển sang album khác. Không khôi phục được.`);
+  if (d.skipped) lines.push(`${d.skipped} dòng không phải link album bị bỏ qua.`);
+  const title = [d.add.length ? `thêm ${d.add.length}` : "", d.remove.length ? `xoá ${d.remove.length}` : ""].filter(Boolean).join(", ");
+  if (!(await askConfirm({ title: `Lưu album "${g.name}": ${title}?`, message: lines.join("\n"), ok: "Lưu album", danger: d.remove.length > 0 }))) return;
+  if (btn) btn.disabled = true;
+  let added = 0, removed = 0, failed = 0;
+  if (d.add.length) {
+    const [ok, data] = await api("/api/v1/admin/catalog/import", "POST", { format: "txt", mode: "append", group_id: id, raw: d.add.map(a => a.line).join("\n") }, "Không thêm được album");
+    if (ok) added = data.imported || 0; else failed += d.add.length;
+  }
+  for (const it of d.remove) {
+    const res = await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(it.id)}`, { method: "DELETE" });
+    if (res.ok) removed++; else failed++;
+  }
+  if (btn) btn.disabled = false;
+  if (!failed) delete linkDraft[id];
+  const msg = [added ? `thêm ${added}` : "", removed ? `xoá ${removed}` : ""].filter(Boolean).join(", ");
+  showToast(failed ? `"${g.name}": ${msg || "không đổi"}; ${failed} album không lưu được` : `Đã lưu "${g.name}": ${msg} album`, 4500);
+  list_html_reset();
+  await loadGroups();
+  await loadCatalog();
+  loadAllocation();
+  loadTelemetry();
 }
 
 // The group being renamed in the name dialog; "" while making a new one.
@@ -908,9 +1151,11 @@ document.getElementById("groupForm").addEventListener("submit", async (e) => {
     : await api("/api/v1/admin/groups", "POST", { name }, "Không tạo được nhóm");
   if (!ok) return;
   closeDialog("groupDialog");
-  showToast(id ? `Đã đổi tên thành "${data.name}"` : `Đã tạo nhóm "${data.name}" (đang bật). Bấm Thêm album để thêm album.`, 4500);
+  // A new group starts with the default split.
+  if (!id) await api(`/api/v1/admin/groups/${encodeURIComponent(data.id)}`, "PUT", { shares: DEFAULT_SHARES }, "Không lưu được % mặc định");
+  showToast(id ? `Đã đổi tên thành "${data.name}"` : `Đã tạo nhóm "${data.name}" (đang bật). Dán link album vào ô của nhóm rồi bấm Lưu album.`, 5000);
+  list_html_reset();
   await loadGroups();
-  selectGroup(data.id);
   loadAllocation();
 });
 
@@ -923,243 +1168,149 @@ async function deleteGroup(id) {
   const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(id)}`, "DELETE", undefined, "Không xoá được nhóm");
   if (!ok) return;
   showToast(`Đã xoá nhóm "${g.name}" và ${data.albums_removed} album`);
+  delete shareDraft[id];
+  delete linkDraft[id];
   if (selectedGroupId === id) selectedGroupId = "";
+  list_html_reset();
   await loadGroups();
   await loadCatalog();
   loadAllocation();
   loadTelemetry();
 }
 
-// ---------- Shares per platform (in one group) ----------
+// ---------- Nhịp phát of a group ----------
 
-function shareInput(p) { return document.getElementById("share_" + p); }
+// The rhythm is set for a whole group, or for one platform of it. Albums
+// added later take the rhythm their group already uses for their platform
+// (the server does it), so there is nothing to set per album.
 
-function fillSharesForm(g) {
-  const shares = g.shares || {};
-  PLATFORMS.forEach(p => {
-    shareInput(p.id).value = shares[p.id] || 0;
-    const n = (g.platform_counts || {})[p.id] || 0;
-    const note = document.getElementById("shareAlbums_" + p.id);
-    note.innerText = n ? `${n} album` : "chưa có album";
-    note.className = "small " + (n ? "muted" : "warn-text");
+let rhythmGroupId = "";
+let rhythmMode = "group"; // "group" | "platform"
+let rhythmPlatform = "";
+
+// The rule most of these albums use, and how many different rules they use.
+function commonRule(items) {
+  const counts = new Map();
+  let best = null, bestN = 0;
+  items.forEach(it => {
+    const k = JSON.stringify(it.rule);
+    const n = (counts.get(k) || 0) + 1;
+    counts.set(k, n);
+    if (n > bestN) { best = it.rule; bestN = n; }
   });
-  sharesDirty = false;
+  return { rule: best, kinds: counts.size };
 }
 
-function readShareValues() {
-  const out = {};
-  PLATFORMS.forEach(p => { out[p.id] = Math.max(0, Math.min(100, parseInt(shareInput(p.id).value, 10) || 0)); });
-  return out;
+function rhythmItems() {
+  const all = cachedCatalog.filter(it => it.group_id === rhythmGroupId);
+  return rhythmMode === "group" ? all : all.filter(it => it.platform === rhythmPlatform);
 }
 
-function sharesEdited() {
-  sharesDirty = true;
-  updateShareTotal();
-}
-
-function stepShare(p, delta) {
-  const el = shareInput(p);
-  el.value = Math.max(0, Math.min(100, (parseInt(el.value, 10) || 0) + delta));
-  sharesEdited();
-}
-
-function updateShareTotal() {
-  const g = selectedGroup();
-  const v = readShareValues();
-  const total = Object.values(v).reduce((a, b) => a + b, 0);
-  const el = document.getElementById("shareTotal");
-  el.innerText = total === 0 ? "Theo số album" : `Tổng ${total}%`;
-  el.className = total === 0 || total === 100 ? "ok-text" : "bad-text";
-  el.style.fontWeight = "700";
-  const src = total > 0 ? v : ((g && g.platform_counts) || {});
-  const sum = PLATFORMS.reduce((n, p) => n + (src[p.id] || 0), 0);
-  setHtml("shareBar", sum ? PLATFORMS.filter(p => src[p.id] > 0).map(p => `<span style="width:${(100 * src[p.id] / sum).toFixed(1)}%; background:${p.color}"></span>`).join("") : "");
-  const warn = [];
-  if (g) PLATFORMS.forEach(p => {
-    if (v[p.id] > 0 && !((g.platform_counts || {})[p.id])) warn.push(`${p.label} có % nhưng nhóm chưa có album ${p.short}.`);
-  });
-  if (total !== 0 && total !== 100) warn.unshift(`Tổng phải bằng 100 (đang là ${total}).`);
-  document.getElementById("sharesWarn").innerText = warn.join(" ");
-  document.getElementById("saveSharesBtn").disabled = !g || !sharesDirty || (total !== 0 && total !== 100);
-}
-
-// Shares the % still missing equally among the boxes at 0 (platforms the
-// group has albums of first).
-function fillShareRemainder() {
-  const g = selectedGroup();
-  const v = readShareValues();
-  const total = Object.values(v).reduce((a, b) => a + b, 0);
-  const left = 100 - total;
-  if (left <= 0) return showToast(left === 0 ? "Tổng đã đủ 100%" : `Tổng đang vượt 100% (${total}%)`);
-  const empty = PLATFORMS.map(p => p.id).filter(id => v[id] === 0);
-  let targets = empty.filter(id => g && (g.platform_counts || {})[id]);
-  if (targets.length === 0) targets = empty;
-  if (targets.length === 0) return showToast("Không còn ô 0% để chia");
-  const each = Math.floor(left / targets.length);
-  targets.forEach((id, i) => { shareInput(id).value = each + (i < left - each * targets.length ? 1 : 0); });
-  sharesEdited();
-}
-
-function clearShares() {
-  PLATFORMS.forEach(p => { shareInput(p.id).value = 0; });
-  sharesEdited();
-}
-
-async function saveShares() {
-  const g = selectedGroup();
+function openRhythm(id) {
+  const g = cachedGroups.find(x => x.id === id);
   if (!g) return;
-  const v = readShareValues();
-  const total = Object.values(v).reduce((a, b) => a + b, 0);
-  if (total !== 0 && total !== 100) return showToast(`Tổng % phải bằng 100 (đang là ${total})`);
-  const shares = {};
-  PLATFORMS.forEach(p => { if (v[p.id] > 0) shares[p.id] = v[p.id]; });
-  const [ok] = await api(`/api/v1/admin/groups/${encodeURIComponent(g.id)}`, "PUT", { shares }, "Không lưu được");
-  if (!ok) return;
-  sharesDirty = false;
-  showToast(total === 0 ? `"${g.name}": chia theo số album` : `Đã lưu % cho "${g.name}". Máy áp dụng từ album kế tiếp.`);
-  await loadGroups();
-  loadAllocation();
-  loadTelemetry();
+  rhythmGroupId = id;
+  const all = cachedCatalog.filter(it => it.group_id === id);
+  const plats = PLATFORMS.filter(p => all.some(it => it.platform === p.id));
+  // Start on "Theo nền tảng" when the platforms already differ.
+  const perPlatform = plats.length > 1 && new Set(plats.map(p => JSON.stringify(commonRule(all.filter(it => it.platform === p.id)).rule))).size > 1;
+  rhythmMode = perPlatform ? "platform" : "group";
+  rhythmPlatform = plats.length ? plats[0].id : "";
+  renderRhythm();
+  document.getElementById("rhythmDialog").showModal();
 }
 
-// ---------- Albums of the group ----------
-
-function shortRule(r, total) {
-  let tracks;
-  let warn = false;
-  if (r.tracks_pct_max > 0) {
-    tracks = `${rangeText(r.tracks_pct_min, r.tracks_pct_max)}% bài`;
-    if (total > 0) tracks += ` (${rangeText(pctOf(total, r.tracks_pct_min), pctOf(total, r.tracks_pct_max))})`;
-    else warn = true;
-  } else {
-    tracks = `${rangeText(r.min_tracks, r.max_tracks)} bài`;
-  }
-  return { text: `${tracks} · ${rangeText(r.min_listen_sec, r.max_listen_sec)}s`, warn };
+function setRhythmMode(mode) {
+  rhythmMode = mode;
+  renderRhythm();
 }
 
-function fullRule(r) {
-  const full = Math.round((r.full_listen_prob ?? 0) * 100);
-  const pause = Math.round((r.pause_probability ?? 0) * 100);
-  return `Nghe ${r.min_listen_sec}–${r.max_listen_sec}s/bài · nghe trọn ${full}% (${r.full_listen_min_sec}–${r.full_listen_max_sec}s) · tạm dừng ${pause}% · nghỉ ${r.switch_delay_min_sec}–${r.switch_delay_max_sec}s`;
+function setRhythmPlatform(p) {
+  rhythmPlatform = p;
+  renderRhythm();
 }
 
-function renderCatalog() {
-  document.getElementById("tListens"); // keeps tile order stable
-  const g = selectedGroup();
-  const all = g ? cachedCatalog.filter(it => it.group_id === g.id) : [];
-  const kw = (document.getElementById("albumSearch").value || "").trim().toLowerCase();
-  const items = all.filter(it => !kw || (it.title || "").toLowerCase().includes(kw) || (it.album_url || "").toLowerCase().includes(kw));
-  document.getElementById("albumsTitle").innerText = g ? `Album (${all.length})` : "Album";
-  if (!g) { setHtml("albumList", `<div class="empty">Tạo một nhóm trước.</div>`); return; }
-  if (all.length === 0) { setHtml("albumList", `<div class="empty">Nhóm chưa có album. Bấm Thêm album.</div>`); return; }
-  if (items.length === 0) { setHtml("albumList", `<div class="empty">Không có album nào khớp.</div>`); return; }
-  setHtml("albumList", items.map(it => {
-    const p = platformOf(it.platform);
-    const r = shortRule(it.rule, it.total_tracks || 0);
-    return `<div class="album-row" data-id="${escapeHtml(it.id)}">
-      <i class="sq" style="width:12px; height:12px; background:${p.color}"></i>
-      <span style="min-width:0; display:flex; flex-direction:column"><strong class="ellip" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</strong><small class="muted ellip" title="${escapeHtml(it.album_url)}">${escapeHtml(p.label)} · ${escapeHtml(it.album_url)}</small></span>
-      <span class="rule small${r.warn ? " warn-text" : ""}" title="${escapeHtml(fullRule(it.rule))}${r.warn ? ". Chưa biết tổng số bài: bấm Sửa để nhập" : ""}">${escapeHtml(r.text)}${r.warn ? " ⚠" : ""}</span>
-      <span class="row" style="flex-wrap:nowrap; justify-content:flex-end">
-        <button class="icon-btn sm ghost" onclick="openRuleDialog(this.closest('[data-id]').dataset.id)" aria-label="Sửa nhịp phát ${escapeHtml(it.title)}" title="Sửa nhịp phát">${ICON.pencil}</button>
-        <button class="icon-btn sm ghost" style="color:var(--bad)" onclick="deleteCatalogItem(this.closest('[data-id]').dataset.id)" aria-label="Xoá ${escapeHtml(it.title)}" title="Xoá album">${ICON.trash}</button>
-      </span>
-    </div>`;
-  }).join(""));
+function rhythmText(r) {
+  if (!r) return "mặc định";
+  const tracks = r.tracks_pct_max > 0 ? `${rangeText(r.tracks_pct_min, r.tracks_pct_max)}% bài` : `${rangeText(r.min_tracks, r.max_tracks)} bài`;
+  return `${tracks} · ${rangeText(r.min_listen_sec, r.max_listen_sec)} giây/bài · nghỉ ${rangeText(r.switch_delay_min_sec, r.switch_delay_max_sec)} giây`;
 }
 
-async function deleteCatalogItem(id) {
-  const it = cachedCatalog.find(x => x.id === id);
-  if (!(await askConfirm({ title: "Xoá album?", message: it ? it.title : "", ok: "Xoá", danger: true }))) return;
-  await apiFetch(`/api/v1/admin/catalog/${encodeURIComponent(id)}`, { method: "DELETE" });
-  showToast("Đã xoá album");
-  await loadGroups();
-  loadCatalog();
+// refill: put the stored rhythm back in the boxes. The 5-second refresh
+// passes false so it never overwrites what is being typed.
+function renderRhythm(refill = true) {
+  const g = cachedGroups.find(x => x.id === rhythmGroupId);
+  if (!g) return;
+  const all = cachedCatalog.filter(it => it.group_id === g.id);
+  const plats = PLATFORMS.filter(p => all.some(it => it.platform === p.id));
+  if (rhythmMode === "platform" && !plats.some(p => p.id === rhythmPlatform)) rhythmPlatform = plats.length ? plats[0].id : "";
+  document.getElementById("rhythmTitle").innerText = `Nhịp phát: "${g.name}"`;
+  document.querySelectorAll("#rhythmModeSeg button").forEach(b => {
+    const on = b.dataset.mode === rhythmMode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  const tabs = document.getElementById("rhythmPlats");
+  tabs.hidden = rhythmMode !== "platform";
+  tabs.innerHTML = plats.map(p => `<button type="button" class="chip${p.id === rhythmPlatform ? " on" : ""}" style="height:34px" aria-pressed="${p.id === rhythmPlatform}" onclick="setRhythmPlatform('${p.id}')"><i class="sq" style="background:${p.color}; margin-right:6px"></i>${p.short}<span class="n">${all.filter(it => it.platform === p.id).length}</span></button>`).join("");
+
+  // What each platform uses now, so the choice is easy to compare.
+  document.getElementById("rhythmNow").innerHTML = plats.length
+    ? plats.map(p => `<div class="row" style="gap:6px"><i class="sq" style="background:${p.color}"></i><strong style="min-width:64px">${p.short}</strong><span class="muted">${escapeHtml(rhythmText(commonRule(all.filter(it => it.platform === p.id)).rule))}</span></div>`).join("")
+    : `<span class="muted">Nhóm chưa có album.</span>`;
+
+  const items = rhythmItems();
+  const { rule, kinds } = commonRule(items);
+  const where = rhythmMode === "group" ? "cả nhóm" : platformLabel(rhythmPlatform);
+  let note;
+  if (!items.length) note = `<span class="warn-text">Chưa có album ${rhythmMode === "group" ? "trong nhóm" : platformLabel(rhythmPlatform)}: thêm album trước rồi đặt nhịp phát.</span>`;
+  else if (kinds > 1) note = `<span class="warn-text">${items.length} album (${escapeHtml(where)}) đang dùng ${kinds} nhịp khác nhau; ô dưới là nhịp nhiều album dùng nhất. Lưu sẽ đặt chung một nhịp.</span>`;
+  else note = `Áp dụng cho <b>${items.length} album</b> (${escapeHtml(where)}). Album thêm sau vào ${rhythmMode === "group" ? "nhóm" : "nền tảng này"} cũng dùng nhịp này.`;
+  document.getElementById("rhythmNote").innerHTML = note;
+  document.getElementById("rhythmSave").disabled = !items.length;
+  if (refill) fillRuleForm(rule);
 }
 
-// ---------- Edit one album's rule ----------
-
-let editingItemId = null;
+const RULE_DEFAULTS = {
+  min_listen_sec: 45, max_listen_sec: 80, min_tracks: 4, max_tracks: 6, tracks_pct_min: 0, tracks_pct_max: 0,
+  switch_delay_min_sec: 8, switch_delay_max_sec: 25, full_listen_prob: 0.15, full_listen_min_sec: 120, full_listen_max_sec: 240,
+  pause_probability: 0.25, pause_min_sec: 3, pause_max_sec: 10,
+};
 
 function setVal(id, v) { document.getElementById(id).value = v; }
 function numVal(id) { return parseInt(document.getElementById(id).value, 10); }
 
-function openRuleDialog(id) {
-  const it = cachedCatalog.find(x => x.id === id);
-  if (!it) return showToast("Album này không còn trong danh sách");
-  editingItemId = id;
-  const r = it.rule;
+function fillRuleForm(r) {
+  r = { ...RULE_DEFAULTS, ...(r || {}) };
   const pct = r.tracks_pct_max > 0;
-  document.getElementById("ruleAlbumTitle").innerText = `${it.title} · ${platformLabel(it.platform)}`;
-  setVal("eMinListen", r.min_listen_sec); setVal("eMaxListen", r.max_listen_sec);
-  setVal("eTracksUnit", pct ? "pct" : "count");
-  setVal("eMinTracks", pct ? r.tracks_pct_min : r.min_tracks);
-  setVal("eMaxTracks", pct ? r.tracks_pct_max : r.max_tracks);
-  setVal("eTotalTracks", it.total_tracks || 0);
-  setVal("eMinSwitch", r.switch_delay_min_sec); setVal("eMaxSwitch", r.switch_delay_max_sec);
-  setVal("eFullProb", Math.round((r.full_listen_prob ?? 0) * 100));
-  setVal("eMinFull", r.full_listen_min_sec); setVal("eMaxFull", r.full_listen_max_sec);
-  setVal("ePauseProb", Math.round((r.pause_probability ?? 0) * 100));
-  setVal("eMinPause", r.pause_min_sec); setVal("eMaxPause", r.pause_max_sec);
-  document.getElementById("eApplyAll").checked = false;
-  const inGroup = cachedCatalog.filter(x => x.group_id === it.group_id).length;
-  document.getElementById("eApplyAllLabel").innerText = `Áp dụng cho cả ${inGroup} album trong nhóm (tổng số bài giữ riêng)`;
-  document.getElementById("eTotalHint").innerText = it.platform === "apple_music"
-    ? "Apple Music: server tự lấy. Để 0 để lấy lại."
-    : "0 = chưa biết. Cần nhập nếu dùng số bài theo %.";
-  updateTracksPreview();
-  document.getElementById("ruleDialog").showModal();
+  setVal("rMinListen", r.min_listen_sec); setVal("rMaxListen", r.max_listen_sec);
+  setVal("rTracksUnit", pct ? "pct" : "count");
+  setVal("rMinTracks", pct ? r.tracks_pct_min : r.min_tracks);
+  setVal("rMaxTracks", pct ? r.tracks_pct_max : r.max_tracks);
+  setVal("rMinSwitch", r.switch_delay_min_sec); setVal("rMaxSwitch", r.switch_delay_max_sec);
+  setVal("rFullProb", Math.round((r.full_listen_prob ?? 0) * 100));
+  setVal("rMinFull", r.full_listen_min_sec); setVal("rMaxFull", r.full_listen_max_sec);
+  setVal("rPauseProb", Math.round((r.pause_probability ?? 0) * 100));
+  setVal("rMinPause", r.pause_min_sec); setVal("rMaxPause", r.pause_max_sec);
 }
 
-function closeRuleDialog() {
-  closeDialog("ruleDialog");
-  editingItemId = null;
-}
-
-// Shows what the track setting means for this album.
-function updateTracksPreview() {
-  const el = document.getElementById("eTracksPreview");
-  const lo = numVal("eMinTracks"), hi = numVal("eMaxTracks"), total = numVal("eTotalTracks") || 0;
-  if (isNaN(lo) || isNaN(hi)) { el.innerText = ""; return; }
-  if (document.getElementById("eTracksUnit").value === "pct") {
-    el.className = "small " + (total > 0 ? "muted" : "warn-text");
-    el.innerText = total > 0 ? `= ${pctOf(total, lo)}–${pctOf(total, hi)} trên ${total} bài` : "Chưa biết tổng số bài: phát 4–6 bài tới khi có tổng.";
-  } else {
-    el.className = "small muted";
-    el.innerText = total > 0 && hi > total ? `Album chỉ có ${total} bài: phát tối đa ${total}.` : "";
-  }
-}
-
-["eMinTracks", "eMaxTracks", "eTotalTracks", "eTracksUnit"].forEach(id => {
-  document.getElementById(id).addEventListener("input", updateTracksPreview);
+// Switching between "bài" and "%" puts sensible numbers in the two boxes.
+document.getElementById("rTracksUnit").addEventListener("change", () => {
+  const pct = document.getElementById("rTracksUnit").value === "pct";
+  setVal("rMinTracks", pct ? 100 : 4);
+  setVal("rMaxTracks", pct ? 100 : 6);
 });
 
-// Switching between "bài" and "%" puts sensible numbers in the two boxes
-// (4–6 tracks would otherwise turn into 4–6 %).
-document.getElementById("eTracksUnit").addEventListener("change", () => {
-  const it = cachedCatalog.find(x => x.id === editingItemId);
-  const r = it ? it.rule : {};
-  if (document.getElementById("eTracksUnit").value === "pct") {
-    setVal("eMinTracks", r.tracks_pct_max > 0 ? r.tracks_pct_min : 100);
-    setVal("eMaxTracks", r.tracks_pct_max > 0 ? r.tracks_pct_max : 100);
-  } else {
-    setVal("eMinTracks", r.min_tracks || 4);
-    setVal("eMaxTracks", r.max_tracks || 6);
-  }
-  updateTracksPreview();
-});
-
-// Reads the dialog as the API's rule, or returns null (after a toast) when
-// a value is invalid. The server checks again.
-function readRuleDialog() {
-  const it = cachedCatalog.find(x => x.id === editingItemId);
-  const pct = document.getElementById("eTracksUnit").value === "pct";
+// Reads the form as the API's rule, or returns null (after a toast) when a
+// value is invalid. The server checks again.
+function readRuleForm() {
+  const pct = document.getElementById("rTracksUnit").value === "pct";
   const ranges = [
-    ["Nghe mỗi bài", "eMinListen", "eMaxListen", 0],
-    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "eMinTracks", "eMaxTracks", pct ? 100 : 1000],
-    ["Nghỉ giữa album", "eMinSwitch", "eMaxSwitch", 0],
-    ["Thời gian nghe trọn", "eMinFull", "eMaxFull", 0],
-    ["Thời gian tạm dừng", "eMinPause", "eMaxPause", 0],
+    ["Nghe mỗi bài", "rMinListen", "rMaxListen", 0],
+    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "rMinTracks", "rMaxTracks", pct ? 100 : 1000],
+    ["Nghỉ giữa album", "rMinSwitch", "rMaxSwitch", 0],
+    ["Thời gian nghe trọn", "rMinFull", "rMaxFull", 0],
+    ["Thời gian tạm dừng", "rMinPause", "rMaxPause", 0],
   ];
   for (const [label, lo, hi, maxAllowed] of ranges) {
     const a = numVal(lo), b = numVal(hi);
@@ -1167,119 +1318,50 @@ function readRuleDialog() {
     if (a > b) { showToast(`${label}: số đầu lớn hơn số sau`); return null; }
     if (maxAllowed && b > maxAllowed) { showToast(`${label}: không quá ${maxAllowed}`); return null; }
   }
-  for (const [label, id] of [["Nghe trọn bài", "eFullProb"], ["Tạm dừng giữa bài", "ePauseProb"]]) {
+  for (const [label, id] of [["Nghe trọn bài", "rFullProb"], ["Tạm dừng giữa bài", "rPauseProb"]]) {
     const v = numVal(id);
     if (isNaN(v) || v < 0 || v > 100) { showToast(`${label}: từ 0 đến 100%`); return null; }
   }
-  const total = numVal("eTotalTracks");
-  if (isNaN(total) || total < 0 || total > 1000) { showToast("Tổng số bài: từ 0 đến 1000"); return null; }
-
-  // Start from the stored rule so fields not on the form are kept.
-  const rule = { ...(it ? it.rule : {}) };
-  rule.min_listen_sec = numVal("eMinListen"); rule.max_listen_sec = numVal("eMaxListen");
+  const base = commonRule(rhythmItems()).rule || {};
+  const rule = { ...base };
+  rule.min_listen_sec = numVal("rMinListen"); rule.max_listen_sec = numVal("rMaxListen");
   if (pct) {
-    rule.tracks_pct_min = numVal("eMinTracks"); rule.tracks_pct_max = numVal("eMaxTracks");
+    rule.tracks_pct_min = numVal("rMinTracks"); rule.tracks_pct_max = numVal("rMaxTracks");
+    rule.min_tracks = rule.min_tracks || 4; rule.max_tracks = rule.max_tracks || 6;
   } else {
     rule.tracks_pct_min = 0; rule.tracks_pct_max = 0;
-    rule.min_tracks = numVal("eMinTracks"); rule.max_tracks = numVal("eMaxTracks");
+    rule.min_tracks = numVal("rMinTracks"); rule.max_tracks = numVal("rMaxTracks");
   }
-  rule.switch_delay_min_sec = numVal("eMinSwitch"); rule.switch_delay_max_sec = numVal("eMaxSwitch");
-  rule.full_listen_prob = numVal("eFullProb") / 100;
-  rule.full_listen_min_sec = numVal("eMinFull"); rule.full_listen_max_sec = numVal("eMaxFull");
-  rule.pause_probability = numVal("ePauseProb") / 100;
-  rule.pause_min_sec = numVal("eMinPause"); rule.pause_max_sec = numVal("eMaxPause");
-  return { rule, total_tracks: total, apply_all: document.getElementById("eApplyAll").checked };
+  rule.switch_delay_min_sec = numVal("rMinSwitch"); rule.switch_delay_max_sec = numVal("rMaxSwitch");
+  rule.full_listen_prob = numVal("rFullProb") / 100;
+  rule.full_listen_min_sec = numVal("rMinFull"); rule.full_listen_max_sec = numVal("rMaxFull");
+  rule.pause_probability = numVal("rPauseProb") / 100;
+  rule.pause_min_sec = numVal("rMinPause"); rule.pause_max_sec = numVal("rMaxPause");
+  return rule;
 }
 
-document.getElementById("ruleForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const body = readRuleDialog();
-  if (!body) return;
-  const editing = cachedCatalog.find(x => x.id === editingItemId);
-  const inGroup = editing ? cachedCatalog.filter(x => x.group_id === editing.group_id).length : 0;
-  if (body.apply_all && !(await askConfirm({ title: `Áp dụng cho cả ${inGroup} album?`, message: "Nhịp phát của mọi album trong nhóm bị thay bằng nhịp này.", ok: "Áp dụng" }))) return;
-  const [ok, data] = await api(`/api/v1/admin/catalog/${encodeURIComponent(editingItemId)}`, "PUT", body, "Không lưu được");
+async function saveRhythm() {
+  const g = cachedGroups.find(x => x.id === rhythmGroupId);
+  if (!g) return;
+  const rule = readRuleForm();
+  if (!rule) return;
+  const items = rhythmItems();
+  const platform = rhythmMode === "group" ? "" : rhythmPlatform;
+  const where = platform ? platformLabel(platform) : "cả nhóm";
+  if (!(await askConfirm({
+    title: `Lưu nhịp phát cho ${items.length} album (${where})?`,
+    message: `${rhythmText(rule)}. Mỗi máy áp dụng từ album kế tiếp.` + (platform ? "" : " Nhịp riêng của từng nền tảng trong nhóm bị thay bằng nhịp này."),
+    ok: "Lưu nhịp phát",
+  }))) return;
+  const [ok, data] = await api(`/api/v1/admin/groups/${encodeURIComponent(g.id)}/rules`, "PUT", { rule, platform }, "Không lưu được nhịp phát");
   if (!ok) return;
-  closeRuleDialog();
-  showToast(data.updated > 1 ? `Đã lưu cho ${data.updated} album` : "Đã lưu nhịp phát");
-  loadCatalog();
-});
-
-// ---------- Add albums ----------
-
-const PRESET_FIELDS = ["pMinListen", "pMaxListen", "pMinTracks", "pMaxTracks", "pTracksUnit", "pMinSwitch", "pMaxSwitch", "pFullProb"];
-const PRESET_DEFAULTS = { pMinListen: 45, pMaxListen: 80, pMinTracks: 4, pMaxTracks: 6, pTracksUnit: "count", pMinSwitch: 8, pMaxSwitch: 25, pFullProb: 15 };
-const PRESET_STORAGE_KEY = "mo_rule_preset";
-
-function restorePreset() {
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(PRESET_STORAGE_KEY) || "{}"); } catch (e) { saved = {}; }
-  PRESET_FIELDS.forEach(id => {
-    document.getElementById(id).value = saved[id] !== undefined ? saved[id] : PRESET_DEFAULTS[id];
-  });
-  updateRhythmSummary();
+  showToast(`Đã lưu nhịp phát cho ${data.updated} album (${where})`);
+  await loadCatalog();
+  renderRhythm();
+  loadTelemetry();
 }
 
-function savePreset() {
-  const values = {};
-  PRESET_FIELDS.forEach(id => { values[id] = document.getElementById(id).value; });
-  localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(values));
-  updateRhythmSummary();
-}
-
-function resetPreset() {
-  localStorage.removeItem(PRESET_STORAGE_KEY);
-  restorePreset();
-  showToast("Đã về nhịp phát mặc định");
-}
-
-function updateRhythmSummary() {
-  const v = id => document.getElementById(id).value;
-  const unit = v("pTracksUnit") === "pct" ? "% bài" : " bài";
-  document.getElementById("rhythmSummary").innerText =
-    `${rangeText(v("pMinListen"), v("pMaxListen"))} giây/bài · ${rangeText(v("pMinTracks"), v("pMaxTracks"))}${unit} · nghỉ ${rangeText(v("pMinSwitch"), v("pMaxSwitch"))} giây · ${v("pFullProb")}% nghe trọn`;
-}
-
-function toggleRhythm() {
-  const el = document.getElementById("rhythmFields");
-  el.hidden = !el.hidden;
-  document.getElementById("rhythmBtn").innerText = el.hidden ? "Đổi" : "Thu gọn";
-  document.getElementById("rhythmToggle").setAttribute("aria-expanded", String(!el.hidden));
-}
-
-document.getElementById("pTracksUnit").addEventListener("change", () => {
-  const pct = document.getElementById("pTracksUnit").value === "pct";
-  setVal("pMinTracks", pct ? 100 : PRESET_DEFAULTS.pMinTracks);
-  setVal("pMaxTracks", pct ? 100 : PRESET_DEFAULTS.pMaxTracks);
-  savePreset();
-});
-
-// Reads the rhythm as the API's RulePreset, or returns null (after a toast)
-// when a range is invalid.
-function readPreset() {
-  const num = id => parseInt(document.getElementById(id).value, 10);
-  const pct = document.getElementById("pTracksUnit").value === "pct";
-  const ranges = [
-    ["Nghe mỗi bài", "pMinListen", "pMaxListen"],
-    [pct ? "Số bài mỗi album (%)" : "Số bài mỗi album", "pMinTracks", "pMaxTracks"],
-    ["Nghỉ giữa album", "pMinSwitch", "pMaxSwitch"],
-  ];
-  for (const [label, lo, hi] of ranges) {
-    if (isNaN(num(lo)) || isNaN(num(hi)) || num(lo) < 1 || num(hi) < 1) { showToast(`Nhịp phát: ${label} phải từ 1 trở lên`); return null; }
-    if (num(lo) > num(hi)) { showToast(`Nhịp phát: ${label}, số đầu lớn hơn số sau`); return null; }
-  }
-  if (pct && num("pMaxTracks") > 100) { showToast("Nhịp phát: số bài theo % không quá 100"); return null; }
-  const prob = num("pFullProb");
-  if (isNaN(prob) || prob < 0 || prob > 100) { showToast("Nhịp phát: nghe trọn từ 0 đến 100%"); return null; }
-  const preset = {
-    min_listen_sec: num("pMinListen"), max_listen_sec: num("pMaxListen"),
-    switch_delay_min_sec: num("pMinSwitch"), switch_delay_max_sec: num("pMaxSwitch"),
-    full_listen_prob: prob / 100,
-  };
-  if (pct) { preset.tracks_pct_min = num("pMinTracks"); preset.tracks_pct_max = num("pMaxTracks"); }
-  else { preset.min_tracks = num("pMinTracks"); preset.max_tracks = num("pMaxTracks"); }
-  return preset;
-}
+// ---------- Album links ----------
 
 // The platform of an album link, as the server tells it
 // (models.DetectPlatformFromURL); "" when the server would skip it.
@@ -1306,64 +1388,6 @@ function albumKey(link) {
   } catch (e) { return link.trim().toLowerCase(); }
 }
 
-// What the pasted lines hold: albums per platform, repeats, lines skipped.
-function parseLinks() {
-  const g = selectedGroup();
-  const seen = new Set(addMode === "append" && g ? cachedCatalog.filter(x => x.group_id === g.id).map(x => albumKey(x.album_url)) : []);
-  const counts = {};
-  let skipped = 0, dup = 0, total = 0;
-  document.getElementById("catalogTextarea").value.split(/\r?\n/).forEach(line => {
-    line = line.trim();
-    if (!line || line.startsWith("#")) return;
-    let link = line, plat = "";
-    if (line.includes("|")) {
-      const cols = line.split("|").map(s => s.trim());
-      link = cols[1] || "";
-      plat = cols[0] || "";
-    }
-    const p = PLATFORMS.some(x => x.id === plat) ? plat : detectPlatform(link);
-    if (!p) { skipped++; return; }
-    const key = albumKey(link);
-    if (seen.has(key)) { dup++; return; }
-    seen.add(key);
-    counts[p] = (counts[p] || 0) + 1;
-    total++;
-  });
-  return { counts, skipped, dup, total };
-}
-
-function renderDetect() {
-  const r = parseLinks();
-  const parts = PLATFORMS.filter(p => r.counts[p.id]).map(p => `<span><i class="sq" style="background:${p.color}"></i>${r.counts[p.id]} ${p.short}</span>`);
-  if (r.dup) parts.push(`<span>${r.dup} đã có</span>`);
-  if (r.skipped) parts.push(`<span>${r.skipped} dòng bỏ qua</span>`);
-  setHtml("addDetect", parts.join(""));
-  const btn = document.getElementById("addSubmit");
-  btn.disabled = r.total === 0;
-  btn.innerText = addMode === "replace" ? `Thay bằng ${r.total} album` : `Thêm ${r.total} album`;
-  btn.className = "btn " + (addMode === "replace" ? "danger-solid" : "primary");
-  const g = selectedGroup();
-  const warn = document.getElementById("addReplaceWarn");
-  const existing = g ? cachedCatalog.filter(x => x.group_id === g.id).length : 0;
-  warn.hidden = addMode !== "replace" || existing === 0;
-  warn.innerText = `${existing} album hiện có của nhóm sẽ bị xoá.`;
-}
-
-function setAddMode(mode) {
-  addMode = mode;
-  document.querySelectorAll("#addModeSeg button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
-  renderDetect();
-}
-
-function openAddDialog() {
-  const g = selectedGroup();
-  if (!g) return showToast("Tạo một nhóm trước");
-  document.getElementById("addGroupName").innerText = g.name;
-  setAddMode("append");
-  document.getElementById("addDialog").showModal();
-  document.getElementById("catalogTextarea").focus();
-}
-
 function importResultText(data) {
   const notes = [];
   if (data.duplicates) notes.push(`${data.duplicates} đã có`);
@@ -1372,31 +1396,6 @@ function importResultText(data) {
   const total = data.group_total !== undefined ? ` Nhóm có ${data.group_total} album.` : "";
   if (!data.imported) return `Không có album mới${extra}.${total}`;
   return `Đã thêm ${data.imported} album${extra}.${total}`;
-}
-
-async function importCatalog() {
-  const preset = readPreset();
-  if (!preset) {
-    if (document.getElementById("rhythmFields").hidden) toggleRhythm();
-    return;
-  }
-  const raw = document.getElementById("catalogTextarea").value;
-  if (!raw.trim()) return showToast("Dán link album trước");
-  const g = selectedGroup();
-  const btn = document.getElementById("addSubmit");
-  btn.disabled = true;
-  const [ok, data] = await api("/api/v1/admin/catalog/import", "POST", {
-    format: "txt", mode: addMode, group_id: g ? g.id : "", raw, preset
-  }, "Không thêm được album");
-  btn.disabled = false;
-  if (!ok) return;
-  closeDialog("addDialog");
-  document.getElementById("catalogTextarea").value = "";
-  setHtml("addDetect", "");
-  showToast(importResultText(data), 4500);
-  await loadGroups();
-  loadCatalog();
-  loadAllocation();
 }
 
 // ---------- Log ----------
@@ -1408,7 +1407,7 @@ const LOG_KINDS = {
   cfg: { label: "Thay đổi", mark: "✎", fg: "var(--off)", bg: "var(--off-soft)" },
 };
 const NET_ACTIONS = new Set(["WS_CONNECTED", "WS_DISCONNECTED", "WORKER_STOPPED_OFFLINE", "RESUMED_ON_CONNECT", "STOP_DELIVERED", "AUTO_STARTED", "SHORTCUT_RESUMED"]);
-const CFG_PREFIXES = ["GROUP_", "SHARES_", "SHORTAGE_", "PLATFORMS_CHANGED", "PLATFORM_RETRY_MANUAL", "IDENTIFY", "STOP_ALL", "TRACK_TOTALS", "ALERT_"];
+const CFG_PREFIXES = ["GROUP_", "SHARES_", "RULES_", "SHORTAGE_", "PLATFORMS_CHANGED", "PLATFORM_RETRY_MANUAL", "IDENTIFY", "STOP_ALL", "TRACK_TOTALS", "ALERT_"];
 
 function logKind(l) {
   const st = (l.status || "").toUpperCase();
@@ -1442,7 +1441,7 @@ function renderTelemetry() {
   const names = new Map(cachedDevices.map(d => [d.id, deviceLabel(d)]));
   const byKind = cachedTelemetry.map(l => ({ l, k: logKind(l) }));
   const chips = [["all", "Tất cả"], ...Object.entries(LOG_KINDS).map(([k, v]) => [k, v.label])];
-  setHtml("logChips", chips.map(([k, label]) => `<button class="chip${logKindFilter === k ? " on" : ""}" aria-pressed="${logKindFilter === k}" onclick="setLogKind('${k}')">${label}</button>`).join(""));
+  setHtml("logChips", chips.map(([k, label]) => `<button style="height:32px" class="chip${logKindFilter === k ? " on" : ""}" aria-pressed="${logKindFilter === k}" onclick="setLogKind('${k}')">${label}</button>`).join(""));
   const filtered = byKind.filter(({ l, k }) => (logKindFilter === "all" || k === logKindFilter) && (!kw ||
     (l.device_id || "").toLowerCase().includes(kw) ||
     (names.get(l.device_id) || "").toLowerCase().includes(kw) ||
@@ -1456,17 +1455,17 @@ function renderTelemetry() {
   setHtml("logList", rows.length ? rows.map(({ l, k }) => {
     const kind = LOG_KINDS[k];
     const dev = l.device_id ? (names.get(l.device_id) || l.device_id) : "—";
-    return `<div class="log-row">
-      <span class="log-mark" style="color:${kind.fg}; background:${kind.bg}" title="${escapeHtml(kind.label + " · " + (l.action || ""))}">${kind.mark}</span>
+    return `<div class="log-row" style="border-left-color:${kind.fg}${k === "warn" ? "; background:var(--warn-soft)" : ""}">
       <span class="log-time">${escapeHtml(logTime(l.created_at))}</span>
-      <strong class="log-dev ellip" title="${escapeHtml(l.device_id || "")}">${escapeHtml(dev)}</strong>
+      <span class="log-dev ellip" title="${escapeHtml(l.device_id || "")}">${escapeHtml(dev)}</span>
+      <span class="log-kind" style="color:${kind.fg}" title="${escapeHtml(l.action || "")}">${kind.label}</span>
       <span class="log-msg">${escapeHtml(l.message || l.action)}</span>
     </div>`;
   }).join("") : `<div class="empty">${kw || logKindFilter !== "all" ? "Không có dòng nào khớp." : "Chưa có nhật ký."}</div>`);
   setHtml("logPager", `
-    <button class="icon-btn" aria-label="Trang trước" ${logPage <= 1 ? "disabled" : ""} onclick="setLogPage(${logPage - 1})">‹</button>
+    <button class="icon-btn b-gray" aria-label="Trang trước" ${logPage <= 1 ? "disabled" : ""} onclick="setLogPage(${logPage - 1})"><i class="fas fa-chevron-left" aria-hidden="true"></i></button>
     <span style="color:var(--text2)">Trang ${logPage} / ${pages}</span>
-    <button class="icon-btn" aria-label="Trang sau" ${logPage >= pages ? "disabled" : ""} onclick="setLogPage(${logPage + 1})">›</button>
+    <button class="icon-btn b-gray" aria-label="Trang sau" ${logPage >= pages ? "disabled" : ""} onclick="setLogPage(${logPage + 1})"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
     <span class="grow"></span><span class="muted small">${filtered.length} dòng · giữ 200 dòng mới nhất</span>`);
 }
 
@@ -1500,6 +1499,10 @@ function fillSettings(s) {
 
 async function saveShortageMode(mode) {
   if (mode === shortageMode) return;
+  const q = mode === "wait"
+    ? { title: "Khi thiếu máy: giữ đúng %?", message: "Chỗ thiếu để thiếu, máy dư dừng chờ tới khi có chỗ.", ok: "Giữ đúng %" }
+    : { title: "Khi thiếu máy: chia sang chỗ khác?", message: "Máy dư phát nhóm và nền tảng còn chỗ.", ok: "Chia sang chỗ khác" };
+  if (!(await askConfirm(q))) return;
   const [ok, data] = await api("/api/v1/admin/settings", "PUT", { shortage_mode: mode }, "Không lưu được");
   if (!ok) return;
   fillSettings(data);
@@ -1510,6 +1513,7 @@ async function saveShortageMode(mode) {
 
 async function savePoll(sec) {
   if (sec === defaultPollSec) return;
+  if (!(await askConfirm({ title: `Phím tắt hỏi lệnh mỗi ${sec} giây?`, message: "Áp dụng cho mọi iPhone ở lần hỏi lệnh kế tiếp.", ok: "Đổi" }))) return;
   const [ok, data] = await api("/api/v1/admin/settings", "PUT", { default_poll_sec: sec }, "Không lưu được");
   if (!ok) return;
   fillSettings(data);
@@ -1593,8 +1597,5 @@ async function logout() {
 
 // ---------- Start ----------
 
-restorePreset();
-PRESET_FIELDS.forEach(id => document.getElementById(id).addEventListener("change", savePreset));
-goTab((location.hash || "").slice(1));
 setInterval(refreshAll, 5000);
 refreshAll();

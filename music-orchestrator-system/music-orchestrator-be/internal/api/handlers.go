@@ -770,6 +770,17 @@ func (h *Handler) ImportCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// No rhythm sent: new albums take the rhythm the group already uses for
+	// their platform (else the group's), so a rhythm set for the group or
+	// one of its platforms carries over to albums added later.
+	if preset == nil && groupID != "" {
+		for i := range items {
+			if rule, ok := h.store.GroupRuleFor(groupID, items[i].Platform); ok {
+				items[i].Rule = rule
+			}
+		}
+	}
+
 	h.writeImportResult(w, groupID, items, skipped, mode != "append")
 }
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -616,4 +617,43 @@ func (s *Store) AllocationStatus() Allocation {
 		out.Platforms = append(out.Platforms, *pa)
 	}
 	return out
+}
+
+// GroupRuleFor is the playback rule most albums of platform p in group id
+// use, else the one most albums of the group use. ok is false when the
+// group has no album. New albums added to the group take it, so a rhythm
+// set for the group or one of its platforms carries over to them.
+func (s *Store) GroupRuleFor(id string, p models.Platform) (rule models.PlaybackRule, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	pick := func(match func(it models.MediaItem) bool) (models.PlaybackRule, bool) {
+		counts := map[string]int{}
+		rules := map[string]models.PlaybackRule{}
+		best, bestN := "", 0
+		for _, it := range s.data.Catalog {
+			if it.GroupID != id || !match(it) {
+				continue
+			}
+			b, _ := json.Marshal(it.Rule)
+			k := string(b)
+			counts[k]++
+			rules[k] = it.Rule
+			if counts[k] > bestN {
+				best, bestN = k, counts[k]
+			}
+		}
+		if bestN == 0 {
+			return models.PlaybackRule{}, false
+		}
+		r := rules[best]
+		if r.FullListenProb != nil {
+			v := *r.FullListenProb
+			r.FullListenProb = &v
+		}
+		return r, true
+	}
+	if r, ok := pick(func(it models.MediaItem) bool { return it.Platform == p }); ok {
+		return r, true
+	}
+	return pick(func(models.MediaItem) bool { return true })
 }

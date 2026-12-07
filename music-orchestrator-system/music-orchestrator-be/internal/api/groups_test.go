@@ -142,3 +142,73 @@ func TestApplyAllStaysInGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestSetGroupRules(t *testing.T) {
+	h, st := newCatalogHandler(t)
+	g := st.ListGroups()[0]
+	ruleFor := func(lo, hi int) string {
+		var r models.PlaybackRule
+		r.Normalize("")
+		r.MinListenSec, r.MaxListenSec = lo, hi
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	listen := func(id string) int {
+		for _, it := range st.GetCatalog() {
+			if it.ID == id {
+				return it.Rule.MinListenSec
+			}
+		}
+		return -1
+	}
+
+	// One platform: only its albums change.
+	var out map[string]any
+	if code := callID(t, h.SetGroupRules, g.ID, `{"platform":"apple_music","rule":`+ruleFor(20, 30)+`}`, &out); code != 200 || out["updated"] != float64(1) {
+		t.Fatalf("platform rule: %d %v", code, out)
+	}
+	if listen("keep1") != 20 || listen("keep2") == 20 {
+		t.Fatalf("platform rule hit the wrong albums: apple %d, spotify %d", listen("keep1"), listen("keep2"))
+	}
+	if !hasLog(st, "RULES_CHANGED") {
+		t.Fatal("RULES_CHANGED not logged")
+	}
+	// The whole group.
+	if code := callID(t, h.SetGroupRules, g.ID, `{"rule":`+ruleFor(33, 44)+`}`, &out); code != 200 || out["updated"] != float64(2) {
+		t.Fatalf("group rule: %d %v", code, out)
+	}
+	if listen("keep1") != 33 || listen("keep2") != 33 {
+		t.Fatalf("group rule not applied: %d %d", listen("keep1"), listen("keep2"))
+	}
+	if code := callID(t, h.SetGroupRules, g.ID, `{"platform":"tidal","rule":`+ruleFor(20, 30)+`}`, nil); code != 400 {
+		t.Fatalf("unknown platform: %d", code)
+	}
+	if code := callID(t, h.SetGroupRules, g.ID, `{"rule":`+ruleFor(50, 10)+`}`, nil); code != 400 {
+		t.Fatalf("bad range: %d", code)
+	}
+	if code := callID(t, h.SetGroupRules, "nope", `{"rule":`+ruleFor(20, 30)+`}`, nil); code != 404 {
+		t.Fatalf("unknown group: %d", code)
+	}
+
+	// Albums added without a rhythm take the group's: the platform's when it
+	// has one of its own, else the group's.
+	if code := callID(t, h.SetGroupRules, g.ID, `{"platform":"spotify","rule":`+ruleFor(61, 62)+`}`, nil); code != 200 {
+		t.Fatalf("spotify rule: %d", code)
+	}
+	raw := `https://open.spotify.com/album/new2\nhttps://music.amazon.com/albums/B0NEW00001` // JSON newline
+	if code, out := call(t, h.ImportCatalog, "/x", `{"format":"txt","mode":"append","group_id":"`+g.ID+`","raw":"`+raw+`"}`); code != 200 || out["imported"] != float64(2) {
+		t.Fatalf("import: %d %v", code, out)
+	}
+	for _, it := range st.GetCatalog() {
+		switch it.AlbumURL {
+		case "https://open.spotify.com/album/new2":
+			if it.Rule.MinListenSec != 61 {
+				t.Fatalf("new Spotify album took %d, want the Spotify rhythm 61", it.Rule.MinListenSec)
+			}
+		case "https://music.amazon.com/albums/B0NEW00001":
+			if it.Rule.MinListenSec != 33 && it.Rule.MinListenSec != 61 {
+				t.Fatalf("new Amazon album took %d, want a rhythm of the group", it.Rule.MinListenSec)
+			}
+		}
+	}
+}
