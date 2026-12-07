@@ -159,7 +159,13 @@ Dòng SpringBoard `Received request to open "com.amazon.mp3.AmazonCloudPlayer" w
 - **06/12/2026, 15:04–15:38, production (music.amz.pw):** "Iphone số 2" (iPhone 8 Plus, app 4.5) bị thoát tài khoản Amazon Music nhưng không hiện trên card *iPhone cần kiểm tra tài khoản*. Nhật ký có 10 lần album *Player* (album Amazon duy nhất trong danh sách, quy tắc nghe 20–23 giây, 1–2 bài) kết thúc bằng `ALBUM_COMPLETED … 0 bài nghe trọn`, 5 lần có 1 `MUSIC_REOPENED` trước đó; không lần nào có `MUSIC_STILL_STOPPED`. Album Apple Music trên cùng máy phát bình thường. Hai nguyên nhân:
   - Album hết giờ nghe trước khi server mở lại đủ 2 lần (25 giây mỗi lần), nên album không phát vẫn bị coi là hoàn thành.
   - Luật "cùng một album không tính lại" làm album Amazon duy nhất chỉ được đếm 1 lần.
-- **06/12/2026, sửa:** Album hết giờ nghe mà chưa phát lần nào (đã mở ít nhất 25 giây, iPhone báo nhạc dừng) giờ ghi `ALBUM_NOT_PLAYED` và tính là album không phát. Album duy nhất của một nền tảng trong danh sách được tính mỗi lần không phát. Đã chạy test Go; chưa deploy, chưa thử trên iPhone thật.
+- **06/12/2026, sửa:** Album hết giờ nghe mà chưa phát lần nào (đã mở ít nhất 25 giây, iPhone báo nhạc dừng) giờ ghi `ALBUM_NOT_PLAYED` và tính là album không phát. Album duy nhất của một nền tảng trong danh sách được tính mỗi lần không phát. Đã chạy test Go (commit `b55879d`, merge `122be22`).
+- **06/12/2026, 15:47–15:53 UTC, production sau khi deploy bản sửa, "Iphone số 2"** (app 4.5, Amazon Music bị thoát tài khoản, máy bật Apple Music và Amazon Music):
+  - 15:48:48: *Player* (2 bài, có 1 `MUSIC_REOPENED`) ghi `ALBUM_NOT_PLAYED`; Amazon đếm 1.
+  - 15:51:38: *Player* (1 bài) lại `ALBUM_NOT_PLAYED`, rồi `PLATFORM_BLOCKED` *"album 'Player', album Amazon Music duy nhất trong danh sách, 2 lần liền mở mà không phát"*. Telegram gửi lúc 15:51:48 (`ALERT_SENT`).
+  - Card *iPhone cần kiểm tra tài khoản* hiện "Iphone số 2" với ô Amazon Music ghi Bật, *⚠️ Lỗi tài khoản*, nút **✓ Đã sửa tài khoản** và **Tắt hẳn**.
+  - Sau đó máy chỉ phát *Qué Onda Perdida Single* và *Playaz Only Live Once* (Apple Music), bỏ qua *Player*.
+  - Chưa thử: đăng nhập lại Amazon rồi bấm **Đã sửa tài khoản**.
 
 ## 9. Nguồn tham khảo
 
