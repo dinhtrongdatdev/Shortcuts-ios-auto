@@ -70,6 +70,10 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.musicbridge.shared
+        # Needed by the app as well as the extension: without it, saving the
+        # VPN configuration fails (NEConfigurationErrorDomain 10).
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider
     dependencies:
       - target: MusicBridgeTunnel
 
@@ -86,6 +90,11 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
+    dependencies:
+      # tun2socks engine, a static library: linked, not embedded.
+      # Rebuild with ../Vendor/HevSocks5Tunnel/build.sh.
+      - framework: ../Vendor/HevSocks5Tunnel/HevSocks5Tunnel.xcframework
+        embed: false
     entitlements:
       path: ../MusicBridgeTunnel/MusicBridgeTunnel.entitlements
       properties:

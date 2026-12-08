@@ -4,7 +4,7 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "4.6"
+    static let appVersion = "5.0"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
     /// "autoplay": it presses Play for Apple Music albums itself and pauses
