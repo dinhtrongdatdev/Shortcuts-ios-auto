@@ -32,6 +32,8 @@ final class ProxyTunnelManager: ObservableObject {
     @Published private(set) var lastError: String?
 
     private var manager: NETunnelProviderManager?
+    /// manager is in the preferences (loaded from them, or saved once).
+    private var managerSaved = false
     private var statusObserver: NSObjectProtocol?
     private weak var observedConnection: NEVPNConnection?
     /// A new proxy for a tunnel that was running: it is being stopped, and
@@ -72,7 +74,10 @@ final class ProxyTunnelManager: ObservableObject {
                     return
                 }
                 // A proxy config may have come first and made one already.
-                self.manager = self.manager ?? managers?.first
+                if self.manager == nil, let m = managers?.first {
+                    self.manager = m
+                    self.managerSaved = true
+                }
                 self.observeStatus()
             }
         }
@@ -84,9 +89,20 @@ final class ProxyTunnelManager: ObservableObject {
     /// and create is set; nil otherwise.
     private func withManager(create: Bool, _ body: @escaping (NETunnelProviderManager?) -> Void) {
         if let m = manager {
-            m.loadFromPreferences { [weak self] _ in
+            m.loadFromPreferences { [weak self] error in
                 DispatchQueue.main.async {
-                    self?.observeStatus()
+                    guard let self = self else { return }
+                    // Removed in Settings (then it cannot be saved again):
+                    // forget it, and make a new one if wanted. One not
+                    // saved yet (its first save is waiting for the user's
+                    // OK) is kept.
+                    if self.managerSaved, self.manager === m,
+                       error != nil || m.connection.status == .invalid {
+                        self.forgetManager()
+                        self.withManager(create: create, body)
+                        return
+                    }
+                    self.observeStatus()
                     body(m)
                 }
             }
@@ -96,12 +112,16 @@ final class ProxyTunnelManager: ObservableObject {
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if let m = self.manager ?? managers?.first {
+                    if self.manager == nil {
+                        self.managerSaved = true
+                    }
                     self.manager = m
                     self.observeStatus()
                     body(m)
                 } else if create {
                     let m = NETunnelProviderManager()
                     self.manager = m
+                    self.managerSaved = false
                     body(m)
                 } else {
                     body(nil)
@@ -110,17 +130,40 @@ final class ProxyTunnelManager: ObservableObject {
         }
     }
 
+    private func forgetManager() {
+        if let obs = statusObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        statusObserver = nil
+        observedConnection = nil
+        manager = nil
+        managerSaved = false
+        restartWith = nil
+    }
+
+    /// Starts the VPN again on the proxy the backend last gave, when it is
+    /// not up: after iOS refused to save it (the app was in the background,
+    /// or the user has not allowed the VPN yet), or after it was removed in
+    /// Settings. Called when the app comes to the front.
+    func resumeIfNeeded() {
+        guard state != .connected,
+              let data = UserDefaults(suiteName: Self.appGroupID)?.data(forKey: Self.configKey),
+              let config = try? JSONDecoder().decode(ProxyConfig.self, from: data),
+              config.isValid else { return }
+        startTunnel(config)
+    }
+
     /// Puts the proxy and the kill switch on mgr. True when anything changed,
     /// to be saved.
     private static func configure(_ mgr: NETunnelProviderManager, proxy: [String: NSObject]) -> Bool {
-        var changed = false
-        let proto: NETunnelProviderProtocol
-        if let p = mgr.protocolConfiguration as? NETunnelProviderProtocol {
-            proto = p
-        } else {
-            proto = NETunnelProviderProtocol()
-            mgr.protocolConfiguration = proto
-            changed = true
+        // Changed on a copy and set back at the end: the manager keeps its
+        // own copy of a protocol it is given, so changes made after setting
+        // it are lost (iOS then refuses to save: "Missing server address").
+        let current = mgr.protocolConfiguration as? NETunnelProviderProtocol
+        var changed = current == nil
+        let proto = (current?.copy() as? NETunnelProviderProtocol) ?? NETunnelProviderProtocol()
+        defer {
+            if changed { mgr.protocolConfiguration = proto }
         }
         func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<NETunnelProviderProtocol, Value>, _ value: Value) {
             if proto[keyPath: path] != value {
@@ -289,9 +332,15 @@ final class ProxyTunnelManager: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let error = error {
+                        // Tried again when the app comes to the front
+                        // (resumeIfNeeded): iOS asks the user's OK for a
+                        // new VPN only then.
                         self.lastError = "Lỗi lưu VPN config: \(error.localizedDescription)"
                         self.updateState(.error)
                         return
+                    }
+                    if self.manager === mgr {
+                        self.managerSaved = true
                     }
                     mgr.loadFromPreferences { [weak self] _ in
                         DispatchQueue.main.async {

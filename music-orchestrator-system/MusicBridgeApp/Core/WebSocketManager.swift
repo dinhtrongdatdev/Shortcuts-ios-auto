@@ -4,7 +4,7 @@ import UIKit
 
 final class WebSocketManager: ObservableObject {
     /// Sent to the backend so it knows this app reports ACKs and heartbeats.
-    static let appVersion = "5.2"
+    static let appVersion = "5.4"
     /// "playback": this app reports whether music is playing and turns the
     /// server's "play"/"pause" into a toggle only when needed.
     /// "autoplay": it presses Play for Apple Music albums itself and pauses
@@ -200,6 +200,18 @@ final class WebSocketManager: ObservableObject {
             "action": "ACK_" + cmd.action.uppercased(),
             "status": "OK",
             "message": "Shortcuts đã lấy lệnh \(cmd.action)",
+        ], keepIfOffline: true)
+    }
+
+    /// Logs on the dashboard, once the server is reached again, that the
+    /// phone stopped its music itself while the server was unreachable.
+    func sendOfflineStop(since: Date) {
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        send([
+            "action": "OFFLINE_MUSIC_STOPPED",
+            "status": "WARN",
+            "message": "Mất kết nối máy chủ từ \(clock.string(from: since)): iPhone tự dừng nhạc và bỏ album chờ mở, vì máy chủ không điều khiển được máy.",
         ], keepIfOffline: true)
     }
 

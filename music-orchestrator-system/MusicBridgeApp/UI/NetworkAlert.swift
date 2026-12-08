@@ -9,12 +9,20 @@ final class NetworkAlert: ObservableObject {
     /// Short drops (Wi-Fi handover, server restart) are not reported.
     static let graceSeconds: TimeInterval = 20
     static let repeatEvery: TimeInterval = 600
+    /// How long the server may be unreachable before the phone stops its
+    /// music itself (onLongDrop): the server cannot stop it then. As long as
+    /// the server lets a VPN reconnect mid-album (a new proxy, say).
+    static let stopMusicAfter: TimeInterval = 15
 
     /// Set while the connection has been down longer than graceSeconds.
     @Published private(set) var downSince: Date?
+    /// Called once per outage, stopMusicAfter into it, with when it began
+    /// (main thread).
+    var onLongDrop: ((Date) -> Void)?
 
     private weak var socket: WebSocketManager?
     private var timer: Timer?
+    private var musicStopped = false
     private var notified = false
     private var notifiedAt = Date.distantPast
 
@@ -39,20 +47,31 @@ final class NetworkAlert: ObservableObject {
         socket = nil
         downSince = nil
         notified = false
+        musicStopped = false
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.notificationID])
     }
 
     /// Must run on the main thread (reads published socket state).
     func check() {
         guard let socket = socket else { return }
-        if socket.wantsConnection, !socket.isConnected, let since = socket.disconnectedSince,
-           Date().timeIntervalSince(since) >= Self.graceSeconds {
+        if socket.wantsConnection, !socket.isConnected, let since = socket.disconnectedSince {
+            let down = Date().timeIntervalSince(since)
+            if down >= Self.stopMusicAfter, !musicStopped {
+                musicStopped = true
+                onLongDrop?(since)
+            }
+            guard down >= Self.graceSeconds else {
+                downSince = nil
+                notified = false
+                return
+            }
             downSince = since
             if !notified || Date().timeIntervalSince(notifiedAt) >= Self.repeatEvery {
                 notifyDown(since: since, error: socket.lastError)
             }
             return
         }
+        musicStopped = false
         if notified, socket.isConnected, let since = downSince {
             notifyRecovered(after: Date().timeIntervalSince(since))
         }
@@ -68,6 +87,9 @@ final class NetworkAlert: ObservableObject {
         // that restarts MusicBridgeRunner filters on that phrase.
         content.title = "MusicBridge: Mất kết nối máy chủ"
         var body = "iPhone không kết nối được tới máy chủ từ \(Self.clock.string(from: since)). Kiểm tra Wi-Fi/4G hoặc máy chủ."
+        if musicStopped {
+            body += " Đã dừng nhạc trên máy."
+        }
         if let error = error, !error.isEmpty {
             body += " Lỗi: \(error)"
         }

@@ -291,6 +291,21 @@ struct StatusView: View {
             proxyTunnel.serverLostSince = { [weak wsManager] in
                 wsManager?.disconnectedSince
             }
+            // The server cannot stop the music while it cannot reach the
+            // phone (a dead proxy, say): stop it here, as its Stop would.
+            let queue = commandQueue, starter = musicStarter, monitor = playback, socket = wsManager
+            networkAlert.onLongDrop = { [weak queue, weak starter, weak monitor, weak socket] since in
+                guard let queue = queue, let starter = starter, let monitor = monitor else { return }
+                let commands = ActionPayload.offlineStop(pollSec: queue.pollSec)
+                queue.enqueue(commands.stop) // drops an album not opened yet
+                if starter.stopNow() {
+                    monitor.expect(false, for: 8) // Apple Music: paused here
+                }
+                if monitor.current == true {
+                    queue.enqueue(commands.pause) // other apps: Shortcuts presses Play/Pause
+                }
+                socket?.sendOfflineStop(since: since)
+            }
             localServer.proxyReady = { [weak proxyTunnel] in
                 guard let tunnel = proxyTunnel else { return true }
                 return tunnel.state == .disconnected || tunnel.state == .connected
@@ -306,6 +321,7 @@ struct StatusView: View {
                 }
                 watchdog.check()
                 networkAlert.check()
+                proxyTunnel.resumeIfNeeded()
                 musicStarter.refreshAuthorization()
                 identifyAlert.checkExpiry()
             }
