@@ -83,6 +83,9 @@ final class AppModel: ObservableObject {
     @Published var macPort: String { didSet { save() } }
     @Published var macIP = ""
     @Published var appDir: String { didSet { save(); refreshProfile() } }
+    /// Bundle ID per team, as typed in the Bundle ID field or chosen by
+    /// Pipeline.buildForTeam; a team not in it uses the default.
+    @Published var bundleIDs: [String: String] { didSet { save(); refreshProfile() } }
 
     @Published var devices: [PhoneDevice] = []
     @Published var scanProblems: [String] = []
@@ -109,6 +112,7 @@ final class AppModel: ObservableObject {
         customServer = d.string(forKey: "customServer") ?? ""
         macPort = d.string(forKey: "macPort") ?? "8090"
         appDir = d.string(forKey: "appDir") ?? AppModel.defaultAppDir()
+        bundleIDs = d.dictionary(forKey: "bundleIDs") as? [String: String] ?? [:]
         history = Storage.loadHistory()
         known = Storage.loadKnown()
     }
@@ -120,6 +124,7 @@ final class AppModel: ObservableObject {
         d.set(customServer, forKey: "customServer")
         d.set(macPort, forKey: "macPort")
         d.set(appDir, forKey: "appDir")
+        d.set(bundleIDs, forKey: "bundleIDs")
     }
 
     /// The MusicBridgeApp folder next to this app's source, else the usual one.
@@ -168,7 +173,22 @@ final class AppModel: ObservableObject {
 
     /// Whether the Cài buttons work: nothing running, a team and a usable
     /// server chosen.
-    var canInstall: Bool { !busy && !loadingTeams && !teamID.isEmpty && serverProblem == nil }
+    var canInstall: Bool {
+        !busy && !loadingTeams && !teamID.isEmpty && serverProblem == nil && bundleIDProblem == nil
+    }
+
+    /// The bundle ID the selected team builds with.
+    var bundleID: String { Self.bundleID(of: teamID, in: bundleIDs) }
+
+    nonisolated static func bundleID(of team: String, in saved: [String: String]) -> String {
+        let s = (saved[team] ?? "").trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? Signing.defaultBundleID : s
+    }
+
+    var bundleIDProblem: String? {
+        Signing.isValidBundleID(bundleID) ? nil
+            : "Bundle ID chỉ gồm chữ không dấu, số, dấu - và dấu chấm, ví dụ com.ten.MusicBridgeApp."
+    }
 
     func chooseAppDir() {
         let panel = NSOpenPanel()
@@ -256,8 +276,9 @@ final class AppModel: ObservableObject {
             return
         }
         let built = Signing.readProfile(at: Pipeline.productPath(appDir) + "/embedded.mobileprovision")
-        let kept = Signing.latestProfile(teamID: teamID)
-        profile = [built, kept].compactMap { $0 }.filter { $0.teamID == teamID }.max { $0.created < $1.created }
+        let kept = Signing.latestProfile(teamID: teamID, bundleID: bundleID)
+        profile = [built, kept].compactMap { $0 }.filter { $0.appID == "\(teamID).\(bundleID)" }
+            .max { $0.created < $1.created }
     }
 
     static func findMacIP() async -> String {
@@ -346,13 +367,16 @@ final class AppModel: ObservableObject {
     }
 
     private func runInstall(_ targets: [PhoneDevice]) async {
-        let cfg = BuildConfig(appDir: appDir, teamID: teamID, serverURL: serverURL)
+        var cfg = BuildConfig(appDir: appDir, teamID: teamID, serverURL: serverURL, bundleID: bundleID)
         append("━━ Cài MusicBridgeApp lên \(targets.map(\.name).joined(separator: ", ")) · server \(Fmt.server(cfg.serverURL))")
         var app: BuiltApp
         do {
             for d in targets { status[d.udid] = "Đang build…" }
-            app = try await pipeline.build(cfg)
+            (app, cfg) = try await pipeline.buildForTeam(cfg, firstDevice: targets[0])
+            keep(bundleID: cfg.bundleID, of: cfg.teamID)
         } catch {
+            keep(bundleID: (error as? PipelineError)?.bundleID, of: cfg.teamID)
+            if (error as? PipelineError)?.kind == .deviceNotUsable { registerByHand(targets[0]) }
             for d in targets { status[d.udid] = "❌ " + Self.firstLine(error) }
             append("❌ " + error.localizedDescription)
             return
@@ -376,6 +400,7 @@ final class AppModel: ObservableObject {
                 status[d.udid] = "✅ Đã cài \(app.appVersion) lúc \(Fmt.time(Date()))"
                 append("✅ Đã cài MusicBridgeApp \(app.appVersion) lên \(d.name) (server \(Fmt.server(app.serverURL))).")
             } catch {
+                if (error as? PipelineError)?.kind == .deviceNotUsable { registerByHand(d) }
                 status[d.udid] = "❌ " + Self.firstLine(error)
                 append("❌ " + error.localizedDescription)
                 if pipeline.isCancelled {
@@ -386,6 +411,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Xcode cannot build for d (iPhones with iOS 16 and older, with this
+    /// Xcode), so it cannot add d to the team: copies the UDID and opens the
+    /// page of developer.apple.com where a device is added by hand. The next
+    /// build then makes a profile with it.
+    private func registerByHand(_ d: PhoneDevice) {
+        let udid = Fmt.udid(d.udid)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(udid, forType: .string)
+        if let url = URL(string: "https://developer.apple.com/account/resources/devices/add") {
+            NSWorkspace.shared.open(url)
+        }
+        append("   ➜ Đăng ký \(d.name) bằng tay: trình duyệt vừa mở trang thêm thiết bị của developer.apple.com. Đăng nhập Apple ID của team \(selectedTeam?.name ?? teamID), chọn iOS, đặt tên \(d.name), dán UDID (đã copy sẵn: \(udid)), bấm Continue rồi Register. Xong quay lại đây bấm Cài.")
+    }
+
+    /// Keeps the bundle ID Pipeline.buildForTeam settled on for team.
+    private func keep(bundleID: String?, of team: String) {
+        guard let bundleID, bundleID != Self.bundleID(of: team, in: bundleIDs) else { return }
+        bundleIDs[team] = bundleID
+        append("   Từ giờ team này build với bundle ID \(bundleID) (ô Bundle ID).")
+    }
+
     private static func firstLine(_ error: Error) -> String {
         String(error.localizedDescription.split(separator: "\n").first ?? "lỗi")
     }
@@ -394,7 +440,7 @@ final class AppModel: ObservableObject {
         history.append(InstallRecord(
             udid: d.udid.uppercased(), name: d.name, model: d.model, iosVersion: d.iosVersion,
             appVersion: app.appVersion, serverURL: app.serverURL, gitCommit: app.gitCommit, teamID: teamID,
-            profileExpires: app.profile?.expires, method: d.installTool, installedAt: Date()))
+            bundleID: app.bundleID, profileExpires: app.profile?.expires, method: d.installTool, installedAt: Date()))
         Storage.saveHistory(history)
     }
 

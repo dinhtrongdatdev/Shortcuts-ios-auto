@@ -63,6 +63,10 @@ enum CLI {
         UserDefaults.standard.string(forKey: "appDir") ?? AppModel.defaultAppDir()
     }
 
+    private static var bundleID: String {
+        AppModel.bundleID(of: teamID, in: UserDefaults.standard.dictionary(forKey: "bundleIDs") as? [String: String] ?? [:])
+    }
+
     private static var teamID: String {
         let saved = UserDefaults.standard.string(forKey: "teamID") ?? ""
         return saved.isEmpty ? (Signing.xcodeTeams().teams.first?.id ?? "") : saved
@@ -91,8 +95,9 @@ enum CLI {
         problems.forEach { print("  (\($0))") }
         let team = teamID
         if !team.isEmpty {
+            print("Team đang chọn: \(Signing.xcodeTeams().teams.first { $0.id == team }?.name ?? "?"), bundle ID \(bundleID)")
             let built = Signing.readProfile(at: Pipeline.productPath(appDir) + "/embedded.mobileprovision")
-            for (label, p) in [("Profile của bản build", built), ("Profile mới nhất Xcode giữ", Signing.latestProfile(teamID: team))] {
+            for (label, p) in [("Profile của bản build", built), ("Profile mới nhất Xcode giữ", Signing.latestProfile(teamID: team, bundleID: bundleID))] {
                 guard let p else {
                     print("\(label): không có")
                     continue
@@ -115,8 +120,19 @@ enum CLI {
         var server = AppModel.productionURL
         if let i = args.firstIndex(of: "--server"), i + 1 < args.count { server = args[i + 1] }
         let pipeline = Pipeline(log: { print($0) })
+        let start = BuildConfig(appDir: appDir, teamID: teamID, serverURL: server, bundleID: bundleID)
+        /// Saves the bundle ID buildForTeam settled on, as the app does.
+        func keep(_ used: String?) {
+            guard let used, used != start.bundleID else { return }
+            var saved = UserDefaults.standard.dictionary(forKey: "bundleIDs") as? [String: String] ?? [:]
+            saved[start.teamID] = used
+            UserDefaults.standard.set(saved, forKey: "bundleIDs")
+            print("Từ giờ team này build với bundle ID \(used)")
+        }
         do {
-            var app = try await pipeline.build(BuildConfig(appDir: appDir, teamID: teamID, serverURL: server))
+            let (built, used) = try await pipeline.buildForTeam(start)
+            keep(used.bundleID)
+            var app = built
             app.gitCommit = await pipeline.gitCommit(appDir)
             print("OK: \(app.path)")
             print("    bản \(app.appVersion) (\(app.gitCommit)), server \(app.serverURL), bundle \(app.bundleID)")
@@ -124,6 +140,7 @@ enum CLI {
                 print("    profile: \(p.devices.count) máy, hết hạn \(Fmt.day(p.expires)) (\(Fmt.remaining(p.expires)))")
             }
         } catch {
+            keep((error as? PipelineError)?.bundleID)
             print("LỖI: \(error.localizedDescription)")
             exit(1)
         }

@@ -1,17 +1,37 @@
 import Foundation
 
 struct PipelineError: LocalizedError {
+    enum Kind {
+        case other
+        /// The bundle ID belongs to another team.
+        case bundleIDTaken
+        /// The team has no iPhone registered, so no profile can be made.
+        case noDevices
+        /// Xcode cannot build for this iPhone, so it cannot register it.
+        case deviceNotUsable
+    }
+
     let message: String
-    init(_ message: String) { self.message = message }
+    var kind = Kind.other
+    /// The bundle ID of the last build tried (Pipeline.buildForTeam may
+    /// have changed it).
+    var bundleID: String?
+
+    init(_ message: String, kind: Kind = .other) {
+        self.message = message
+        self.kind = kind
+    }
+
     var errorDescription: String? { message }
 }
 
-/// What to build: the MusicBridgeApp folder, the team that signs it and the
-/// server the app talks to (MB_SERVER_URL).
+/// What to build: the MusicBridgeApp folder, the team that signs it, the
+/// server the app talks to (MB_SERVER_URL) and its bundle ID.
 struct BuildConfig {
     var appDir: String
     var teamID: String
     var serverURL: String
+    var bundleID = Signing.defaultBundleID
 }
 
 /// A built MusicBridgeApp.app, ready to install.
@@ -103,7 +123,8 @@ final class Pipeline: @unchecked Sendable {
             args += ["-destination", "generic/platform=iOS"]
             log("▶︎ Build MusicBridgeApp (server \(cfg.serverURL))")
         }
-        args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "MB_SERVER_URL=\(cfg.serverURL)", "build"]
+        args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "PRODUCT_BUNDLE_IDENTIFIER=\(cfg.bundleID)",
+                 "MB_SERVER_URL=\(cfg.serverURL)", "build"]
 
         let lines = LineBuffer()
         let started = Date()
@@ -117,19 +138,54 @@ final class Pipeline: @unchecked Sendable {
             let errors = lines.all.filter { $0.contains("error:") }.suffix(6)
             if !errors.isEmpty { msg += "\n" + errors.joined(separator: "\n") }
             let has = { (text: String) in lines.all.contains { $0.range(of: text, options: .caseInsensitive) != nil } }
+            var kind = PipelineError.Kind.other
             if has("No Accounts") || has("No Account for Team") {
                 msg += "\nXcode chưa đăng nhập tài khoản của team này (hoặc phiên đăng nhập đã hết): Xcode › Settings › Accounts."
             }
-            if has("cannot be registered to your development team") || has("is not available") {
-                msg += "\nBundle ID \(Signing.appBundleID) đã thuộc một team khác (ví dụ team miễn phí cũ), nên team này không đăng ký được."
+            if has("cannot be registered to your development team") {
+                kind = .bundleIDTaken
+                msg += "\nBundle ID \(cfg.bundleID) đã thuộc một team khác (ví dụ team miễn phí cũ): đổi ô Bundle ID rồi thử lại."
+            } else if has("has no devices") {
+                kind = .noDevices
+                msg += "\nTeam này chưa có iPhone nào đăng ký: cắm iPhone, mở khoá rồi bấm Cài."
             }
-            if udid != nil, lines.all.contains(where: { $0.contains("Unable to find a destination") }) {
-                msg += "\nXcode chưa dùng được iPhone này: mở khoá máy, bấm Tin cậy, bật Developer Mode (Cài đặt › Quyền riêng tư & Bảo mật), rồi thử lại."
+            if udid != nil, has("Unable to find a destination") || has("Unable to find a device matching") {
+                kind = .deviceNotUsable
+                msg += "\nXcode không build được cho iPhone này nên không đăng ký được nó: mở khoá máy, bấm Tin cậy, bật Developer Mode (Cài đặt › Quyền riêng tư & Bảo mật). iPhone iOS 16 trở xuống thì Xcode bản này không nhận: thêm UDID của máy ở developer.apple.com › Devices."
             }
-            throw PipelineError(msg)
+            throw PipelineError(msg, kind: kind)
         }
         log("   Build xong sau \(Int(Date().timeIntervalSince(started))) giây.")
         return try describe(cfg)
+    }
+
+    /// Builds for a team, as build does, and gets past what a team new to
+    /// MusicBridgeApp runs into: the default bundle ID belongs to another
+    /// team (builds again with Signing.teamBundleID), and the team has no
+    /// iPhone registered so Xcode cannot make a profile (builds for
+    /// firstDevice so Xcode registers it). Returns the config of the build
+    /// that worked: its bundle ID may differ from cfg's.
+    func buildForTeam(_ start: BuildConfig, firstDevice: PhoneDevice? = nil) async throws -> (BuiltApp, BuildConfig) {
+        var cfg = start
+        var udid: String?
+        while true {
+            do {
+                return (try await build(cfg, registering: udid), cfg)
+            } catch var e as PipelineError {
+                if e.kind == .bundleIDTaken && cfg.bundleID == Signing.defaultBundleID {
+                    cfg.bundleID = Signing.teamBundleID(cfg.teamID)
+                    log("   \(Signing.defaultBundleID) đã thuộc một team khác: team này dùng bundle ID \(cfg.bundleID).")
+                    continue
+                }
+                if e.kind == .noDevices && udid == nil, let d = firstDevice {
+                    udid = d.udid
+                    log("   Team này chưa có iPhone nào đăng ký: build cho \(d.name) để Xcode đăng ký máy.")
+                    continue
+                }
+                e.bundleID = cfg.bundleID
+                throw e
+            }
+        }
     }
 
     /// A team ID none of the Apple IDs has.
@@ -174,8 +230,12 @@ final class Pipeline: @unchecked Sendable {
         guard server == cfg.serverURL else {
             throw PipelineError("Bản build trỏ tới \"\(server)\", không phải \(cfg.serverURL): kiểm tra MB_SERVER_URL trong project.yml và Info.plist của MusicBridgeApp.")
         }
+        let bundleID = info["CFBundleIdentifier"] as? String ?? ""
+        guard bundleID == cfg.bundleID else {
+            throw PipelineError("Bản build có bundle ID \"\(bundleID)\", không phải \(cfg.bundleID): kiểm tra CFBundleIdentifier trong Info.plist của MusicBridgeApp.")
+        }
         return BuiltApp(path: path,
-                        bundleID: info["CFBundleIdentifier"] as? String ?? Signing.appBundleID,
+                        bundleID: bundleID,
                         serverURL: server,
                         appVersion: Pipeline.appVersion(cfg.appDir),
                         gitCommit: "",

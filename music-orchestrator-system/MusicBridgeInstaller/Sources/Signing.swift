@@ -34,7 +34,25 @@ struct ProfileInfo: Equatable {
 }
 
 enum Signing {
-    static let appBundleID = "com.musicbridge.MusicBridgeApp"
+    /// The bundle ID in MusicBridgeApp's project.yml. A bundle ID belongs to
+    /// the first team that registers it: another team cannot sign the app
+    /// with it ("cannot be registered to your development team because it
+    /// is not available"), even after the app is deleted from the iPhones.
+    static let defaultBundleID = "com.musicbridge.MusicBridgeApp"
+
+    /// The bundle ID a team builds with when the default one belongs to
+    /// another team: no other team has a reason to register it.
+    static func teamBundleID(_ teamID: String) -> String {
+        "com.musicbridge.\(teamID.lowercased()).MusicBridgeApp"
+    }
+
+    /// Letters, digits, "-" and ".", with at least two parts.
+    static func isValidBundleID(_ s: String) -> Bool {
+        let parts = s.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count >= 2 && parts.allSatisfy { part in
+            !part.isEmpty && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+        }
+    }
 
     /// Xcode keeps its list of teams per Apple ID in its own settings, and
     /// xcodebuild keeps another in com.apple.dt.xcodebuild: an Apple ID just
@@ -101,7 +119,7 @@ enum Signing {
     }
 
     /// The newest profile Xcode keeps for MusicBridgeApp of team.
-    static func latestProfile(teamID: String) -> ProfileInfo? {
+    static func latestProfile(teamID: String, bundleID: String) -> ProfileInfo? {
         let home = Shell.home
         let dirs = [home + "/Library/Developer/Xcode/UserData/Provisioning Profiles",
                     home + "/Library/MobileDevice/Provisioning Profiles"]
@@ -109,7 +127,7 @@ enum Signing {
         var best: ProfileInfo?
         for dir in dirs {
             for file in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".mobileprovision") {
-                guard let p = readProfile(at: dir + "/" + file), p.appID == "\(teamID).\(appBundleID)" else { continue }
+                guard let p = readProfile(at: dir + "/" + file), p.appID == "\(teamID).\(bundleID)" else { continue }
                 if best == nil || p.created > best!.created { best = p }
             }
         }

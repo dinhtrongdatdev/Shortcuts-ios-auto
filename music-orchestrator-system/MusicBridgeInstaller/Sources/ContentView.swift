@@ -35,6 +35,10 @@ private struct SettingsSection: View {
                     team
                 }
                 GridRow {
+                    Text("Bundle ID").foregroundStyle(.secondary)
+                    bundle
+                }
+                GridRow {
                     Text("Server").foregroundStyle(.secondary)
                     server
                 }
@@ -85,6 +89,25 @@ private struct SettingsSection: View {
             if model.accountsWithoutTeams > 0 && !model.loadingTeams {
                 Text("\(model.accountsWithoutTeams) trong \(model.accountCount) tài khoản của Xcode chưa có team trong danh sách: bấm Tải lại.")
                     .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// The selected team's bundle ID: the default one belongs to the team
+    /// that registered it first.
+    private var bundle: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(Signing.defaultBundleID, text: Binding(
+                get: { model.bundleIDs[model.teamID] ?? Signing.defaultBundleID },
+                set: { model.bundleIDs[model.teamID] = $0.trimmingCharacters(in: .whitespaces) }))
+                .font(.system(.body, design: .monospaced))
+                .frame(maxWidth: 480)
+                .disabled(model.teamID.isEmpty)
+            if let problem = model.bundleIDProblem {
+                Text(problem).foregroundStyle(.red)
+            } else if model.bundleID != Signing.defaultBundleID {
+                Text("Riêng của team này (\(Signing.defaultBundleID) thuộc team khác). Trên iPhone đây là một app khác: các automation trong Phím tắt phải chọn lại app MusicBridgeApp.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
