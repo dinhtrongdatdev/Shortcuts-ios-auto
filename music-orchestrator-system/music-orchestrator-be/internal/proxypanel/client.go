@@ -176,6 +176,14 @@ func Refused(err error) bool {
 	return false
 }
 
+// Cooldown reports whether err is ProxyPanel refusing a rotation because
+// the proxy rotated less than a minute ago, or is rotating (409): someone
+// else (the macOS app, ProxyPanel's site) gave it a new IP just now.
+func Cooldown(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Status == http.StatusConflict
+}
+
 // Final reports whether, after this error from a rotate call, waiting for
 // a new IP is pointless: no answer (network error or timeout) or Refused.
 // The macOS app stops there; after any other answer (409, 422, 429, 5xx)
@@ -245,9 +253,10 @@ func (c *Client) Credentials(ctx context.Context, id string) (Credentials, error
 	return parseCredentials(body)
 }
 
-// Rotate starts giving the proxy a new IP. It returns the new IP when
-// ProxyPanel says it (the rotation finished), or "" when it is still under
-// way or not said: then wait for current_ip to change (Get with probe).
+// Rotate starts giving the proxy a new IP. It returns the new_ip of the
+// answer, "" when there is none (202). That IP is not proof of a change:
+// it can be the IP the proxy already had. As the macOS app, wait for
+// current_ip to change (Get with probe) instead.
 func (c *Client) Rotate(ctx context.Context, id string) (string, error) {
 	body, err := c.do(ctx, http.MethodPost, "/proxies/"+url.PathEscape(id)+"/rotate", nil)
 	if err != nil {

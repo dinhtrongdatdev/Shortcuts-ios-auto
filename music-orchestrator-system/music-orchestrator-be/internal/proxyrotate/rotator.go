@@ -5,10 +5,13 @@
 // It follows how the team's macOS app drives the same API (demo
 // proxypanel.io.md):
 //   - a proxy rotates at most once every 3 minutes;
-//   - POST /rotate may answer at once (202). The new IP is the first
-//     current_ip, read with GET /proxies/{id}?probe=true every 3.5 s (30
-//     times), that differs from the old one (current_ip, else last_ip),
-//     or the first IP seen through the proxy that differs;
+//   - POST /rotate may answer at once (202), and the new_ip of its answer
+//     is not taken on trust (it can be the IP the proxy already had). The
+//     new IP is the first one, read with GET /proxies/{id}?probe=true or
+//     seen through the proxy every 3.5 s (30 times), that is none of the
+//     old ones: what the proxy showed just before (seen through it, and
+//     ProxyPanel's probed current_ip, else last_ip) and what this server
+//     and the phones last saw. Seen through the proxy beats ProxyPanel;
 //   - no answer, a bad key (401, 403) or a proxy not in the account (404)
 //     stop at once; after any other answer the new IP is waited for all
 //     the same;
@@ -23,6 +26,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,7 +41,7 @@ import (
 var (
 	ErrNotProxyPanel = errors.New("proxy này không nhập từ ProxyPanel nên không đổi IP được (bấm Nhập từ ProxyPanel)")
 	ErrNoKey         = errors.New("key ProxyPanel của proxy này không còn (trang Proxy)")
-	ErrNoNewIP       = errors.New("ProxyPanel chưa báo IP mới sau khoảng 2 phút")
+	ErrNoNewIP       = errors.New("ProxyPanel chưa đổi được IP mới")
 )
 
 // LockedError is a rotation asked for within RotateLockSec of the last
@@ -227,27 +231,37 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 	}
 	started := time.Now()
 
-	// The IP now, as ProxyPanel shows it (current_ip, else last_ip); the
-	// one this server saw if it has none.
-	oldIP := p.ExitIP
-	if d, err := panel.Get(ctx, p.ProxyPanelID, false); err == nil {
-		if ip := d.IP(); ip != "" {
-			oldIP = ip
-		}
+	// The IP the proxy has now. ProxyPanel's current_ip without a probe can
+	// be minutes old, so it is probed, and the IP is also looked at
+	// through the proxy. What this server and the phones last saw counts
+	// as old too: any of them coming back is not a new IP.
+	panelIP := ""
+	if d, err := panel.Get(ctx, p.ProxyPanelID, true); err == nil {
 		switch d.RotationBlockedReason {
 		case "not_active":
 			return "", fmt.Errorf("proxy %s đang tạm dừng hoặc hết hạn trên ProxyPanel", p.Name)
 		case "capability_unavailable":
 			return "", fmt.Errorf("ProxyPanel không cho đổi IP proxy %s", p.Name)
 		}
+		panelIP = d.IP()
 	} else if proxypanel.Refused(err) {
 		return "", err
 	}
+	var old ipSet
+	if r.Probe != nil {
+		// Seen through the proxy beats ProxyPanel: first, so it is the one
+		// the log shows.
+		old.add(r.Probe(ctx, p))
+	}
+	old.add(panelIP)
+	known := r.knownIPs(p)
+	old.add(known...)
+	oldIP := old.first()
 
 	// As the macOS app: the 3-minute lock starts when the request goes
 	// out, and ends at once if the rotation surely did not start.
 	r.lock(proxyID)
-	newIP, err := panel.Rotate(ctx, p.ProxyPanelID)
+	answered, err := panel.Rotate(ctx, p.ProxyPanelID)
 	if proxypanel.Final(err) {
 		r.unlock(proxyID)
 		log.Printf("[ProxyRotate] %s: %v", p.Name, err)
@@ -256,17 +270,26 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 	if err != nil {
 		log.Printf("[ProxyRotate] %s: %v; waiting for a new IP all the same", p.Name, err)
 	}
-	if newIP == "" || newIP == oldIP {
-		newIP = r.waitNewIP(ctx, panel, p, oldIP)
+	if answered != "" {
+		log.Printf("[ProxyRotate] %s: ProxyPanel answered new_ip %s (old %v); waiting to see it", p.Name, answered, old)
 	}
+	if proxypanel.Cooldown(err) && len(known) > 0 {
+		// Someone else gave the proxy a new IP less than a minute ago: the
+		// one it has now is new if the phones have not used it.
+		old = known
+	}
+	newIP := r.waitNewIP(ctx, panel, p, old)
 	if newIP == "" {
-		if err != nil {
-			err = fmt.Errorf("%w (ProxyPanel trả lời: %v)", ErrNoNewIP, err)
-		} else {
-			err = ErrNoNewIP
+		mins := max(1, int(time.Since(started).Minutes()+0.5))
+		e := fmt.Errorf("%w: đã chờ ~%d phút, IP vẫn là %s", ErrNoNewIP, mins, oldIP)
+		if answered != "" && old.has(answered) {
+			e = fmt.Errorf("%w (ProxyPanel trả lời IP mới %s nhưng đó là IP cũ)", e, answered)
 		}
-		log.Printf("[ProxyRotate] %s: %v", p.Name, err)
-		return "", err
+		if err != nil {
+			e = fmt.Errorf("%w (ProxyPanel trả lời: %v)", e, err)
+		}
+		log.Printf("[ProxyRotate] %s: %v", p.Name, e)
+		return "", e
 	}
 	r.store.ProxyRotated(proxyID, newIP, time.Now())
 	// Connection details can change with the IP.
@@ -274,9 +297,6 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 		r.OnCredentialsChanged(proxyID)
 	}
 
-	if oldIP == "" {
-		oldIP = "?"
-	}
 	msg := fmt.Sprintf("Đã đổi IP proxy '%s': %s → %s, sau %ds.", p.Name, oldIP, newIP, int(time.Since(started).Seconds()))
 	if n := len(p.AssignedDeviceIDs); n > 1 {
 		msg += fmt.Sprintf(" %d máy dùng proxy này cùng sang IP mới.", n)
@@ -294,24 +314,67 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 	return newIP, nil
 }
 
-// waitNewIP looks for the proxy's new IP: ProxyPanel's current_ip (probed)
-// first, and when it still shows the old one, the IP seen through the
-// proxy (ProxyPanel can be slow to update). "" if none shows up in time.
-func (r *Rotator) waitNewIP(ctx context.Context, panel Panel, p models.ProxyEndpoint, oldIP string) string {
+// waitNewIP looks for the proxy's new IP, an IP not in old: the IP seen
+// through the proxy, which is the one phones go out from, else
+// ProxyPanel's probed current_ip when the proxy cannot be reached through
+// (it can be mid-change). While the proxy still shows an old IP, the
+// rotation has not happened for the phones, whatever ProxyPanel says. ""
+// if no new IP shows up in time.
+func (r *Rotator) waitNewIP(ctx context.Context, panel Panel, p models.ProxyEndpoint, old ipSet) string {
 	for try := 0; try < newIPPolls; try++ {
 		if !r.sleep(ctx, newIPPollSec) {
 			return ""
 		}
-		if d, err := panel.Get(ctx, p.ProxyPanelID, true); err == nil && d.CurrentIP != "" && d.CurrentIP != oldIP {
-			return d.CurrentIP
+		panelIP := ""
+		if d, err := panel.Get(ctx, p.ProxyPanelID, true); err == nil && d.CurrentIP != "" && !old.has(d.CurrentIP) {
+			panelIP = d.CurrentIP
 		}
+		seen := ""
 		if r.Probe != nil {
-			if ip := r.Probe(ctx, p); ip != "" && ip != oldIP {
-				return ip
-			}
+			seen = r.Probe(ctx, p)
+		}
+		switch {
+		case seen != "" && !old.has(seen):
+			return seen
+		case seen == "" && panelIP != "":
+			return panelIP
 		}
 	}
 	return ""
+}
+
+// knownIPs are the proxy's IPs as this server and its phones last saw
+// them.
+func (r *Rotator) knownIPs(p models.ProxyEndpoint) ipSet {
+	var ips ipSet
+	ips.add(p.ExitIP)
+	for _, id := range p.AssignedDeviceIDs {
+		if dev, ok := r.store.GetDevice(id); ok {
+			ips.add(dev.TunnelExitIP, dev.ProxyExitIP)
+		}
+	}
+	return ips
+}
+
+// ipSet is a few IPs, in the order they were added, each once.
+type ipSet []string
+
+func (s *ipSet) add(ips ...string) {
+	for _, ip := range ips {
+		if ip != "" && !s.has(ip) {
+			*s = append(*s, ip)
+		}
+	}
+}
+
+func (s ipSet) has(ip string) bool { return slices.Contains(s, ip) }
+
+// first is the IP to show for the set: "?" when it is empty.
+func (s ipSet) first() string {
+	if len(s) == 0 {
+		return "?"
+	}
+	return s[0]
 }
 
 // RefreshCredentials reads the proxy's connection details from ProxyPanel

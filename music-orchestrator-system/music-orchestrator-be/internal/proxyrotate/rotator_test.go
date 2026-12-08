@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -28,13 +29,19 @@ type fakePanel struct {
 	last      string
 	next      string
 	reportNew bool
-	delay     int
-	rotated   bool
-	polls     int
-	cred      proxypanel.Credentials
-	passSet   []string
-	passErr   error
-	blocked   string
+	// answer is the new_ip Rotate answers without the IP changing.
+	answer string
+	// stale is the current_ip a read without a probe shows.
+	stale string
+	delay int
+	// rotated: a rotation was asked for, probed reads count in polls.
+	// pending: the IP has not moved to next yet.
+	rotated, pending bool
+	polls            int
+	cred             proxypanel.Credentials
+	passSet          []string
+	passErr          error
+	blocked          string
 }
 
 func (f *fakePanel) Rotate(ctx context.Context, id string) (string, error) {
@@ -48,16 +55,16 @@ func (f *fakePanel) Rotate(ctx context.Context, id string) (string, error) {
 		err := f.errs[n]
 		var e *proxypanel.APIError
 		if errors.As(err, &e) && e.Status >= 500 {
-			f.rotated = true // failed answer, rotation under way
+			f.rotated, f.pending = true, true // failed answer, rotation under way
 		}
 		return "", err
 	}
-	f.rotated, f.polls = true, 0
+	f.rotated, f.pending, f.polls = true, true, 0
 	if f.reportNew {
-		f.current = f.next
+		f.current, f.pending = f.next, false
 		return f.next, nil
 	}
-	return "", nil
+	return f.answer, nil
 }
 
 func (f *fakePanel) Get(ctx context.Context, id string, probe bool) (proxypanel.Proxy, error) {
@@ -65,11 +72,15 @@ func (f *fakePanel) Get(ctx context.Context, id string, probe bool) (proxypanel.
 	defer f.mu.Unlock()
 	if f.rotated && probe {
 		f.polls++
-		if f.polls > f.delay && f.next != "" {
-			f.current = f.next
+		if f.pending && f.polls > f.delay && f.next != "" {
+			f.current, f.pending = f.next, false
 		}
 	}
-	return proxypanel.Proxy{ID: id, CurrentIP: f.current, LastIP: f.last, RotationBlockedReason: f.blocked}, nil
+	current := f.current
+	if !probe && f.stale != "" {
+		current = f.stale
+	}
+	return proxypanel.Proxy{ID: id, CurrentIP: current, LastIP: f.last, RotationBlockedReason: f.blocked}, nil
 }
 
 func (f *fakePanel) Credentials(ctx context.Context, id string) (proxypanel.Credentials, error) {
@@ -269,11 +280,12 @@ func TestConcurrentCallsShareOneRotation(t *testing.T) {
 }
 
 // Any other answer (a cooldown here): as the macOS app, no second rotate
-// call, the new IP is waited for all the same.
+// call, the new IP is waited for all the same. Someone else rotated the
+// proxy just now: the IP it already shows is new to the phones.
 func TestOtherAnswersStillWaitForTheNewIP(t *testing.T) {
 	panel := newPanel()
 	panel.errs = []error{&proxypanel.APIError{Status: http.StatusConflict, Code: "cooldown"}}
-	panel.rotated = true // a rotation started by someone else
+	panel.rotated, panel.pending = true, true // a rotation started by someone else
 	r, _ := setup(t, panel)
 	ip, err := r.Rotate(context.Background(), "pp", "", "")
 	if err != nil || ip != "203.0.113.5" || panel.calls.Load() != 1 {
@@ -314,6 +326,88 @@ func TestOldIPFallsBackToLastIP(t *testing.T) {
 	}
 	if panel.polls != newIPPolls {
 		t.Fatalf("%d polls, want %d", panel.polls, newIPPolls)
+	}
+}
+
+// rotatedLog is the newest PROXY_ROTATED message, "" if none.
+func rotatedLog(st *store.Store) string {
+	for _, l := range st.ListTelemetry(50) {
+		if l.Action == "PROXY_ROTATED" {
+			return l.Message
+		}
+	}
+	return ""
+}
+
+// As seen on 2026-12-09: ProxyPanel's current_ip read without a probe was
+// an old IP (172.58.1.100), and the rotate answer's new_ip was the IP the
+// proxy already had (172.58.1.226), which stayed. That is no new IP, and
+// the log said "172.58.1.100 → 172.58.1.226, sau 1s".
+func TestAnswerWithTheSameIPIsNoNewIP(t *testing.T) {
+	panel := newPanel()
+	panel.current, panel.stale, panel.answer, panel.next = "172.58.1.226", "172.58.1.100", "172.58.1.226", ""
+	r, st := setup(t, panel)
+	st.UpdateProxyHealth("pp", models.ProxyStatusLive, "172.58.1.226", "", 120, time.Now())
+
+	_, err := r.Rotate(context.Background(), "pp", "", "a")
+	if !errors.Is(err, ErrNoNewIP) || !strings.Contains(err.Error(), "IP vẫn là 172.58.1.226") ||
+		!strings.Contains(err.Error(), "trả lời IP mới 172.58.1.226 nhưng đó là IP cũ") {
+		t.Fatalf("err = %v", err)
+	}
+	if p, _ := st.GetProxy("pp"); p.ExitIP != "172.58.1.226" || !p.LastRotatedAt.IsZero() {
+		t.Fatalf("proxy recorded a rotation: %+v", p)
+	}
+	if msg := rotatedLog(st); msg != "" {
+		t.Fatalf("logged a rotation: %s", msg)
+	}
+
+	// Once the lock is over and the IP really changes, the log shows the
+	// IP it had.
+	time.Sleep(time.Duration(RotateLockSec+20) * time.Millisecond)
+	panel.pending, panel.next = false, "172.58.7.7" // the first one is over
+	if ip, err := r.Rotate(context.Background(), "pp", "", "a"); err != nil || ip != "172.58.7.7" {
+		t.Fatalf("second rotation: %q, %v", ip, err)
+	}
+	if msg := rotatedLog(st); !strings.Contains(msg, "'pp': 172.58.1.226 → 172.58.7.7") {
+		t.Fatalf("log = %q", msg)
+	}
+}
+
+// ProxyPanel's probed current_ip can be stale too: an IP seen through the
+// proxy decides, and ProxyPanel's old IP never counts as new.
+func TestStalePanelIPIsNoNewIP(t *testing.T) {
+	panel := newPanel()
+	panel.current, panel.next = "172.58.1.100", "" // ProxyPanel never updates
+	r, st := setup(t, panel)
+	probes := 0
+	r.Probe = func(ctx context.Context, p models.ProxyEndpoint) string {
+		if probes++; probes <= 3 {
+			return "172.58.1.226" // before, then twice unchanged
+		}
+		return "172.58.7.7"
+	}
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); err != nil || ip != "172.58.7.7" {
+		t.Fatalf("Rotate = %q, %v", ip, err)
+	}
+	if msg := rotatedLog(st); !strings.Contains(msg, "172.58.1.226 → 172.58.7.7") {
+		t.Fatalf("log = %q", msg)
+	}
+}
+
+// ProxyPanel shows a new IP while the proxy still goes out from the old
+// one: not done for the phones yet.
+func TestPanelNewIPWaitsForTheProxy(t *testing.T) {
+	panel := newPanel()
+	r, _ := setup(t, panel)
+	probes := 0
+	r.Probe = func(ctx context.Context, p models.ProxyEndpoint) string {
+		if probes++; probes <= 3 {
+			return "198.51.100.1"
+		}
+		return "203.0.113.5"
+	}
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); err != nil || ip != "203.0.113.5" || probes != 4 {
+		t.Fatalf("Rotate = %q, %v after %d probes", ip, err, probes)
 	}
 }
 

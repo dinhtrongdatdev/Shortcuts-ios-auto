@@ -382,13 +382,25 @@ func TestPastedLoginsOnOneGatewayStaySeparate(t *testing.T) {
 	}
 }
 
-// rotatingPanel is a ProxyPanel whose rotations finish at once.
-type rotatingPanel struct{ fakePanelAPI }
+// rotatingPanel is a ProxyPanel whose rotations finish at once: probed
+// reads show the new IP from then on.
+type rotatingPanel struct {
+	fakePanelAPI
+	rotated bool
+}
 
 func (f *rotatingPanel) Rotate(ctx context.Context, id string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rotated = true
 	return "203.0.113.50", nil
 }
 func (f *rotatingPanel) Get(ctx context.Context, id string, probe bool) (proxypanel.Proxy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if probe && f.rotated {
+		return proxypanel.Proxy{ID: id, CurrentIP: "203.0.113.50"}, nil
+	}
 	return proxypanel.Proxy{ID: id, CurrentIP: "198.51.100.1"}, nil
 }
 
@@ -402,7 +414,7 @@ func TestRotateProxyRunsInBackground(t *testing.T) {
 	rot := proxyrotate.New(st)
 	rot.Probe = nil
 	rot.NewPanel = func(string) proxyrotate.Panel {
-		return &rotatingPanel{fakePanelAPI{creds: map[string]proxypanel.Credentials{"pp1": {Host: "gw.example", Port: 1080, Username: "pp1", Password: "s1"}}}}
+		return &rotatingPanel{fakePanelAPI: fakePanelAPI{creds: map[string]proxypanel.Credentials{"pp1": {Host: "gw.example", Port: 1080, Username: "pp1", Password: "s1"}}}}
 	}
 	h.SetRotator(rot)
 
@@ -419,7 +431,8 @@ func TestRotateProxyRunsInBackground(t *testing.T) {
 	if rec := post("pp"); rec.Code != http.StatusAccepted {
 		t.Fatalf("rotate: %d %s", rec.Code, rec.Body)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	// The new IP is first looked for 3.5 s after the request.
+	deadline := time.Now().Add(8 * time.Second)
 	for {
 		if p, _ := st.GetProxy("pp"); p.ExitIP == "203.0.113.50" && !rot.Busy("pp") {
 			break
