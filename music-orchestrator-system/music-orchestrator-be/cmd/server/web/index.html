@@ -284,6 +284,8 @@
     .pp-key { display: flex; gap: 8px; align-items: flex-end; flex: 1 1 420px; }
     .pp-key .field { flex: 1; min-width: 0; }
     .pp-rule { display: flex; gap: 10px; align-items: center; flex: 1 1 380px; font-size: 13px; }
+    .pp-login { display: flex; gap: 8px; align-items: flex-end; flex: 1 1 520px; }
+    .pp-login .field { flex: 1; min-width: 0; }
     .pp-rule small { display: block; }
     .proxy-acts { display: flex; gap: 4px; white-space: nowrap; }
     .proxy-sum { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -443,6 +445,16 @@
             <input id="ppKey" type="password" autocomplete="off" spellcheck="false" placeholder="pt_live_…" aria-describedby="ppKeyState">
           </label>
           <button class="btn b-purple" type="button" onclick="importProxyPanel(this)" title="Lấy mọi proxy đang chạy của tài khoản ProxyPanel (kèm mật khẩu). Proxy đã có trong danh sách được cập nhật, giữ nguyên các máy đang dùng."><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Nhập từ ProxyPanel</button>
+        </div>
+        <div class="pp-login">
+          <label class="field">User mặc định
+            <input id="ppDefUser" autocomplete="off" spellcheck="false" placeholder="Trống = username ProxyPanel trả về / ID proxy">
+          </label>
+          <label class="field">Pass mặc định <span id="ppDefPassState"></span>
+            <input id="ppDefPass" type="password" autocomplete="new-password" spellcheck="false" placeholder="Trống = anhyeuem1" aria-describedby="ppDefPassState">
+          </label>
+          <button class="btn" type="button" onclick="saveProxyDefaults(this)" title="Dùng khi ProxyPanel không trả user hoặc mật khẩu (như app Mac). Proxy chưa có mật khẩu được đặt Pass mặc định lên ProxyPanel."><i class="fas fa-save" aria-hidden="true"></i>Lưu</button>
+          <button class="btn" type="button" id="ppDefPassClear" hidden onclick="clearProxyDefaultPass(this)" title="Quay về Pass mặc định có sẵn (anhyeuem1)">Bỏ Pass đã lưu</button>
         </div>
         <div class="pp-rule">
           <button class="sw" role="switch" id="ppRotateSwitch" aria-checked="false" aria-labelledby="ppRotateLabel" onclick="toggleProxyRotate()"><span class="knob"></span></button>

@@ -120,15 +120,19 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 type settingsView struct {
 	models.SystemSettings
 	TelegramBotTokenSet bool `json:"telegram_bot_token_set"`
-	// The ProxyPanel API key is handled like the bot token.
-	ProxyPanelKeySet bool `json:"proxypanel_key_set"`
+	// The ProxyPanel API key and the default proxy password are handled
+	// like the bot token.
+	ProxyPanelKeySet    bool `json:"proxypanel_key_set"`
+	ProxyDefaultPassSet bool `json:"proxy_default_pass_set"`
 }
 
 func dashboardSettings(st models.SystemSettings) settingsView {
-	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != "", ProxyPanelKeySet: st.ProxyPanelAPIKey != ""}
+	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != "", ProxyPanelKeySet: st.ProxyPanelAPIKey != "",
+		ProxyDefaultPassSet: st.ProxyDefaultPass != ""}
 	v.DeviceAPIToken = ""
 	v.TelegramBotToken = ""
 	v.ProxyPanelAPIKey = ""
+	v.ProxyDefaultPass = ""
 	return v
 }
 
@@ -166,6 +170,12 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		ProxyPanelAPIKey   *string `json:"proxypanel_api_key"`
 		ProxyPanelKeyClear bool    `json:"proxypanel_key_clear"`
 		ProxyRotateOff     *bool   `json:"proxy_rotate_off"`
+		// Default login of ProxyPanel proxies (the macOS app's User and
+		// Pass mặc định). An empty or missing password keeps the saved
+		// one; proxy_default_pass_clear goes back to the built-in one.
+		ProxyDefaultUser      *string `json:"proxy_default_user"`
+		ProxyDefaultPass      *string `json:"proxy_default_pass"`
+		ProxyDefaultPassClear bool    `json:"proxy_default_pass_clear"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -222,6 +232,26 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if req.ProxyPanelKeyClear {
 		panelKey = ""
 	}
+	defUser, defPass := current.ProxyDefaultUser, current.ProxyDefaultPass
+	if req.ProxyDefaultUser != nil {
+		defUser = strings.TrimSpace(*req.ProxyDefaultUser)
+		if len(defUser) > 128 || strings.ContainsAny(defUser, " \t\r\n:@") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "User mặc định: tối đa 128 ký tự, không có dấu cách, ':' hay '@'"})
+			return
+		}
+	}
+	if req.ProxyDefaultPass != nil {
+		if p := strings.TrimSpace(*req.ProxyDefaultPass); p != "" {
+			if !proxyrotate.ValidDefaultPass(p) || strings.ContainsAny(p, " \t\r\n") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Pass mặc định phải dài 6–128 ký tự, không có dấu cách (ProxyPanel chỉ nhận như vậy)"})
+				return
+			}
+			defPass = p
+		}
+	}
+	if req.ProxyDefaultPassClear {
+		defPass = ""
+	}
 
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
 		st.TelegramBotToken, st.TelegramChatID, st.AlertEnabled = botToken, chatID, alertEnabled
@@ -238,6 +268,7 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			st.ShortageMode = *req.ShortageMode
 		}
 		st.ProxyPanelAPIKey = panelKey
+		st.ProxyDefaultUser, st.ProxyDefaultPass = defUser, defPass
 		if req.ProxyRotateOff != nil {
 			st.ProxyRotateOff = *req.ProxyRotateOff
 		}

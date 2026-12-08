@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/proxyrotate"
 )
 
 type fakeRotator struct {
@@ -106,6 +107,23 @@ func TestFreshIPFailureWaitsAndLogsOnce(t *testing.T) {
 	}
 	if dev, _ := h.store.GetDevice("p1"); dev.CurrentState == "" {
 		t.Fatal("no state shown while waiting")
+	}
+}
+
+// The proxy changed IP less than 3 minutes ago: wait for the rest of the
+// lock, not logged as a failure.
+func TestFreshIPWaitsOutTheRotateLock(t *testing.T) {
+	h, rot := newIPHarness(t)
+	h.store.RecordAlbumIP("p1", albumA.AlbumKey(), "198.51.100.1")
+	rot.err = &proxyrotate.LockedError{Left: 94200 * time.Millisecond}
+	var logged bool
+	if wait, ok := h.engine.freshIP(context.Background(), "p1", albumA, &logged); ok || wait != 95 || logged {
+		t.Fatalf("ok=%v wait=%v logged=%v", ok, wait, logged)
+	}
+	for _, l := range h.store.ListTelemetry(50) {
+		if l.Action == "PROXY_ROTATE_FAILED" {
+			t.Fatalf("lock logged as a failure: %+v", l)
+		}
 	}
 }
 

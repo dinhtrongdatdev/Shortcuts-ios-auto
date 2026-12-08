@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 func testClient(t *testing.T, h http.HandlerFunc) *Client {
@@ -42,6 +41,7 @@ func TestRotateNullIP(t *testing.T) {
 	}
 }
 
+// A cooldown is not final: the macOS app still waits for a new IP.
 func TestRotateCooldown(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "35")
@@ -49,9 +49,9 @@ func TestRotateCooldown(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"Rotated less than a minute ago.","code":"cooldown","retryable":true,"retry_after":35,"state":"active"}`))
 	})
 	_, err := c.Rotate(context.Background(), "pp123")
-	wait, ok := IsCooldown(err)
-	if !ok || wait != 35*time.Second {
-		t.Fatalf("IsCooldown(%v) = %v, %v; want 35s, true", err, wait, ok)
+	e, ok := err.(*APIError)
+	if !ok || e.Code != "cooldown" || Final(err) || Refused(err) {
+		t.Fatalf("err = %#v (final %v)", err, Final(err))
 	}
 }
 
@@ -65,8 +65,8 @@ func TestErrorCodeInErrorField(t *testing.T) {
 	if !ok || e.Code != "capability_unavailable" || e.Message != "Rotation isn't offered for this proxy." {
 		t.Fatalf("err = %#v", err)
 	}
-	if _, cool := IsCooldown(err); cool {
-		t.Fatal("not a cooldown")
+	if Final(err) {
+		t.Fatal("a 422 counted as final")
 	}
 }
 
@@ -81,7 +81,7 @@ func TestList(t *testing.T) {
 		t.Fatalf("List = %v, %v", list, err)
 	}
 	p := list[0]
-	if p.ID != "pp1" || p.Port() != 5000 || p.IP() != "198.51.100.1" || p.Place() != "Phoenix, AZ · T-Mobile" {
+	if p.ID != "pp1" || p.Port() != 1080 || p.IP() != "198.51.100.1" || p.Place() != "Phoenix, AZ · T-Mobile" {
 		t.Fatalf("proxy = %+v (port %d, ip %q, place %q)", p, p.Port(), p.IP(), p.Place())
 	}
 }
@@ -93,8 +93,14 @@ func TestParseCredentials(t *testing.T) {
 	}{
 		{"fields", `{"host":"gw.example","port":1080,"username":"pp1","password":"secret1"}`,
 			Credentials{"gw.example", 1080, "pp1", "secret1"}},
-		{"nested with socks5 port", `{"credentials":{"host":"gw.example","port":"1080","socks5_port":5000,"username":"pp1","password":"s"}}`,
+		{"port before socks5_port", `{"credentials":{"host":"gw.example","port":"1080","socks5_port":5000,"username":"pp1","password":"s"}}`,
+			Credentials{"gw.example", 1080, "pp1", "s"}},
+		{"socks5_port when no port", `{"host":"gw.example","socks5_port":5000,"username":"pp1","password":"s"}`,
 			Credentials{"gw.example", 5000, "pp1", "s"}},
+		{"1080 when no port at all", `{"host":"gw.example","username":"pp1","password":"s"}`,
+			Credentials{"gw.example", 1080, "pp1", "s"}},
+		{"fields beat the URL", `{"host":"gw.example","port":1080,"username":"pp1","password":"s","socks5_url":"socks5://other:x@gw2.example:9000"}`,
+			Credentials{"gw.example", 1080, "pp1", "s"}},
 		{"url only", `{"urls":{"socks5":"socks5://pp1:p%40ss@gw.example:1080","http":"http://pp1:p%40ss@gw.example:1081"}}`,
 			Credentials{"gw.example", 1080, "pp1", "p@ss"}},
 		{"no password set", `{"host":"gw.example","port":1080,"username":"pp1","password":null,"socks5_url":"socks5://pp1@gw.example:1080"}`,
@@ -154,15 +160,17 @@ func TestRotateAccepted202(t *testing.T) {
 }
 
 func TestFriendlyErrors(t *testing.T) {
-	for status, want := range map[int]string{401: "API key ProxyPanel không hợp lệ", 404: "không còn trong tài khoản", 429: "giới hạn số lần gọi"} {
+	for status, want := range map[int]string{401: "API key ProxyPanel không hợp lệ", 403: "API key ProxyPanel không hợp lệ", 404: "không còn trong tài khoản", 429: "giới hạn số lần gọi", 502: "HTTP 502"} {
 		c := testClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
 		_, err := c.List(context.Background())
-		if err == nil || !strings.Contains(err.Error(), want) || !Definite(err) {
-			t.Errorf("HTTP %d: %v", status, err)
+		final := status == 401 || status == 403 || status == 404
+		if err == nil || !strings.Contains(err.Error(), want) || Final(err) != final || Refused(err) != final {
+			t.Errorf("HTTP %d: %v (final %v)", status, err, Final(err))
 		}
 	}
-	c := testClient(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(502) })
-	if _, err := c.List(context.Background()); Definite(err) {
-		t.Error("a 502 counted as a refusal")
+	// No answer at all is final too.
+	c := &Client{BaseURL: "http://127.0.0.1:1/api/v1", Key: "pt_live_test"}
+	if _, err := c.Rotate(context.Background(), "pp1"); !Final(err) || Refused(err) {
+		t.Errorf("network error: %v (final %v)", err, Final(err))
 	}
 }

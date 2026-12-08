@@ -19,6 +19,8 @@ let alertEnabled = false;
 // ProxyPanel: whether an API key is saved, and the "Tự đổi IP" switch.
 let ppKeySet = false;
 let proxyRotateOff = false;
+let ppDefaultUser = "";
+let ppDefaultPassSet = false;
 
 let devFilter = "all";
 let drawerId = null;
@@ -304,7 +306,7 @@ function renderProxies() {
       <span class="proxy-check"><small class="muted">${checked === null ? "Chưa check" : "Check " + fmtAgo(checked)}</small>${rotated === null ? "" : `<small class="muted" title="Lần đổi IP gần nhất">Đổi IP ${fmtAgo(rotated)}</small>`}</span>
       <span class="proxy-acts">
         <button class="btn sm b-blue" data-proxy="${escapeHtml(p.id)}" onclick="openProxyAssign(this.dataset.proxy)" title="Chọn các iPhone dùng proxy này"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Gán máy</button>
-        ${p.proxypanel_id ? `<button class="btn sm b-purple" data-proxy="${escapeHtml(p.id)}" onclick="rotateProxy(this.dataset.proxy, this)" title="Đổi IP ngay (30–90 giây). Mọi máy dùng proxy này cùng sang IP mới."${p.rotating ? " disabled" : ""}><i class="fas fa-random" aria-hidden="true"></i>${p.rotating ? "Đang đổi…" : "Đổi IP"}</button>` : ""}
+        ${p.proxypanel_id ? rotateButton(p) : ""}
         <button class="btn sm b-teal" data-proxy="${escapeHtml(p.id)}" onclick="checkProxy(this.dataset.proxy, this)" title="Kiểm tra kết nối"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check</button>
         <button class="btn sm danger" data-proxy="${escapeHtml(p.id)}" onclick="deleteProxy(this.dataset.proxy)" title="Xoá proxy" aria-label="Xoá proxy ${escapeHtml(p.name)}"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
       </span>
@@ -313,6 +315,22 @@ function renderProxies() {
 }
 
 // ---------- Proxies: ProxyPanel ----------
+
+// The Đổi IP button: off while the proxy rotates, and for 3 minutes after
+// (one rotation per proxy every 3 minutes, as the macOS app), with the
+// time left.
+function rotateButton(p) {
+  const wait = p.rotate_wait_sec || 0;
+  const label = p.rotating ? "Đang đổi…" : wait > 0 ? `Chờ ${fmtCountdown(wait)}` : "Đổi IP";
+  const title = wait > 0 && !p.rotating
+    ? "Mỗi proxy đổi IP tối đa 1 lần / 3 phút (như app Mac)"
+    : "Đổi IP ngay (30–90 giây). Mọi máy dùng proxy này cùng sang IP mới.";
+  return `<button class="btn sm b-purple" data-proxy="${escapeHtml(p.id)}" onclick="rotateProxy(this.dataset.proxy, this)" title="${title}"${p.rotating || wait > 0 ? " disabled" : ""}><i class="fas fa-random" aria-hidden="true"></i>${label}</button>`;
+}
+
+function fmtCountdown(sec) {
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
 
 function renderProxyPanelBar() {
   const key = document.getElementById("ppKey");
@@ -325,6 +343,47 @@ function renderProxyPanelBar() {
   const sw = document.getElementById("ppRotateSwitch");
   sw.setAttribute("aria-checked", String(!proxyRotateOff));
   sw.title = !ppKeySet ? "Cần API key ProxyPanel để đổi IP" : "";
+  const user = document.getElementById("ppDefUser");
+  if (document.activeElement !== user) user.value = ppDefaultUser;
+  const pass = document.getElementById("ppDefPass");
+  if (document.activeElement !== pass) {
+    pass.placeholder = ppDefaultPassSet ? "•••••••• đã lưu (để trống: giữ nguyên)" : "Trống = anhyeuem1";
+  }
+  const passState = document.getElementById("ppDefPassState");
+  passState.className = ppDefaultPassSet ? "ok-text" : "muted";
+  passState.innerText = ppDefaultPassSet ? "· đã lưu" : "· anhyeuem1";
+  document.getElementById("ppDefPassClear").hidden = !ppDefaultPassSet;
+}
+
+// Saves the login used when ProxyPanel gives none (the macOS app's User
+// and Pass mặc định). An empty password box keeps the saved one.
+async function saveProxyDefaults(btn) {
+  const user = document.getElementById("ppDefUser").value.trim();
+  const pass = document.getElementById("ppDefPass").value.trim();
+  if (pass && (pass.length < 6 || pass.length > 128)) return showToast("Pass mặc định phải dài 6–128 ký tự");
+  btn.disabled = true;
+  try {
+    const [ok, data] = await api("/api/v1/admin/settings", "PUT", { proxy_default_user: user, proxy_default_pass: pass }, "Không lưu được");
+    if (!ok) return;
+    document.getElementById("ppDefPass").value = "";
+    document.activeElement.blur();
+    fillSettings(data);
+    showToast("Đã lưu User/Pass mặc định: dùng từ lần nhập hoặc đọc lại thông tin proxy kế tiếp");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function clearProxyDefaultPass(btn) {
+  btn.disabled = true;
+  try {
+    const [ok, data] = await api("/api/v1/admin/settings", "PUT", { proxy_default_pass_clear: true }, "Không lưu được");
+    if (!ok) return;
+    fillSettings(data);
+    showToast("Pass mặc định trở về anhyeuem1");
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // Imports every running proxy of the ProxyPanel account. A key typed in
@@ -340,7 +399,8 @@ async function importProxyPanel(btn) {
     document.getElementById("ppKey").value = "";
     const parts = [`Đã nhập ${data.added} proxy mới, cập nhật ${data.updated}`];
     if ((data.inactive || []).length) parts.push(`bỏ qua ${data.inactive.length} proxy chưa chạy hoặc hết hạn`);
-    if ((data.password_set || []).length) parts.push(`đã đặt mật khẩu ngẫu nhiên cho proxy chưa có mật khẩu: ${data.password_set.join(", ")}`);
+    if ((data.password_set || []).length) parts.push(`đã đặt Pass mặc định lên ProxyPanel cho proxy chưa có mật khẩu: ${data.password_set.join(", ")}`);
+    if ((data.password_failed || []).length) parts.push(`không đặt được Pass mặc định (máy vẫn dùng nó, đặt tay trong ProxyPanel): ${data.password_failed.join("; ")}`);
     if ((data.failed || []).length) parts.push(`lỗi ${data.failed.length}: ${data.failed.join("; ")}`);
     if ((data.gone || []).length) parts.push(`không còn trong tài khoản (xoá tay nếu không dùng): ${data.gone.join(", ")}`);
     showToast(parts.join(". ") + ".", 9000);
@@ -376,6 +436,7 @@ async function rotateProxy(id, btn) {
   const [ok] = await api(`/api/v1/admin/proxies/${encodeURIComponent(id)}/rotate`, "POST", undefined, "Không đổi được IP");
   if (ok) {
     p.rotating = true;
+    p.rotate_wait_sec = 180;
     renderProxies();
     showToast(`Đang đổi IP proxy ${p.name} (30–90 giây). Kết quả ghi ở nhật ký.`, 6000);
   } else {
@@ -1899,6 +1960,8 @@ function fillSettings(s) {
   }
   ppKeySet = !!s.proxypanel_key_set;
   proxyRotateOff = !!s.proxy_rotate_off;
+  ppDefaultUser = s.proxy_default_user || "";
+  ppDefaultPassSet = !!s.proxy_default_pass_set;
   renderProxyPanelBar();
 }
 

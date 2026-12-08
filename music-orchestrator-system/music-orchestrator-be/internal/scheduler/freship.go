@@ -2,7 +2,10 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
+	"time"
 
 	"music-orchestrator-be/internal/models"
 )
@@ -18,9 +21,10 @@ const rotateRetrySec = 60
 // Every phone on that proxy moves to the new IP with it.
 //
 // It returns ok to open the album now; otherwise how many seconds to wait
-// before the loop looks again (an IP change failed, or the new IP is one
-// the album was played from too). failLogged keeps a failing change from
-// being logged on every retry.
+// before the loop looks again (an IP change failed, the proxy changed IP
+// less than 3 minutes ago, or the new IP is one the album was played from
+// too). failLogged keeps a failing change from being logged on every
+// retry.
 //
 // The IP is the proxy's exit IP while the phone's tunnel is up (or not
 // reported), else the phone's own IP: a phone without a working tunnel
@@ -59,6 +63,14 @@ func (e *Engine) freshIP(ctx context.Context, deviceID string, item models.Media
 	if ctx.Err() != nil {
 		return 0, false
 	}
+	// The proxy changed IP less than 3 minutes ago (the macOS app's lock):
+	// wait for the rest, it is not a failure.
+	var locked interface{ RetryAfter() time.Duration }
+	if errors.As(err, &locked) {
+		wait := math.Max(1, math.Ceil(locked.RetryAfter().Seconds()))
+		e.setState(deviceID, fmt.Sprintf("Chờ %.0fs: proxy vừa đổi IP (mỗi proxy đổi tối đa 1 lần / 3 phút)", wait))
+		return wait, false
+	}
 	if err != nil {
 		if !*failLogged {
 			*failLogged = true
@@ -77,7 +89,7 @@ func (e *Engine) freshIP(ctx context.Context, deviceID string, item models.Media
 	}
 	if e.store.AlbumPlayedFromIP(deviceID, key, newIP) {
 		// The carrier handed back an IP this album was played from: get
-		// another one (the rotator waits out ProxyPanel's minute).
+		// another one, once the proxy's 3 minutes are up.
 		return 1, false
 	}
 	e.store.RecordAlbumIP(deviceID, key, newIP)

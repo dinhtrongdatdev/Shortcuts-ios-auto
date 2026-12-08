@@ -28,6 +28,10 @@ type ProxyEndpoint struct {
 	// Rotating is true while the proxy is getting a new IP. Filled in for
 	// the dashboard; never saved.
 	Rotating bool `json:"rotating,omitempty"`
+	// RotateWaitSec is how long until the proxy can get a new IP again
+	// (at most one every 3 minutes). Filled in for the dashboard; never
+	// saved.
+	RotateWaitSec int `json:"rotate_wait_sec,omitempty"`
 }
 
 // CanRotate reports whether the proxy can be given a new IP (through

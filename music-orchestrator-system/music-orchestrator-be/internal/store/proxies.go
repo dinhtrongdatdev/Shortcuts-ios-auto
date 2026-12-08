@@ -29,7 +29,7 @@ func (s *Store) UpsertProxies(items []models.ProxyEndpoint) (added, updated int)
 	defer s.mu.Unlock()
 	for _, item := range items {
 		item.AssignedDeviceIDs = nil
-		item.Rotating = false
+		item.Rotating, item.RotateWaitSec = false, 0
 		idx := s.matchProxyLocked(item)
 		if idx < 0 {
 			if item.Status == "" {

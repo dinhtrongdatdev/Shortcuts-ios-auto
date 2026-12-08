@@ -3,23 +3,30 @@
 // details current, and builds list entries from ProxyPanel's.
 //
 // It follows how the team's macOS app drives the same API (demo
-// proxypanel.io.md): a rotation is started with POST /rotate, which may
-// answer at once (202); the new IP is the first current_ip, read with
-// GET /proxies/{id}?probe=true every few seconds, that differs from the
-// old one. ProxyPanel can change a proxy's connection details (after a
-// rotation, say), so they are read again after each rotation and every
-// few minutes, and phones get the new ones.
+// proxypanel.io.md):
+//   - a proxy rotates at most once every 3 minutes;
+//   - POST /rotate may answer at once (202). The new IP is the first
+//     current_ip, read with GET /proxies/{id}?probe=true every 3.5 s (30
+//     times), that differs from the old one (current_ip, else last_ip),
+//     or the first IP seen through the proxy that differs;
+//   - no answer, a bad key (401, 403) or a proxy not in the account (404)
+//     stop at once; after any other answer the new IP is waited for all
+//     the same;
+//   - connection details are read again after each rotation and every 5
+//     minutes, and phones get the new ones. A proxy with no password uses
+//     the default one ("Pass mặc định"), set on ProxyPanel once per run.
 package proxyrotate
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
-	"math/big"
+	"math"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/proxycheck"
@@ -32,6 +39,17 @@ var (
 	ErrNoKey         = errors.New("chưa lưu API key ProxyPanel (trang Proxy)")
 	ErrNoNewIP       = errors.New("ProxyPanel chưa báo IP mới sau khoảng 2 phút")
 )
+
+// LockedError is a rotation asked for within RotateLockSec of the last
+// one of the same proxy.
+type LockedError struct{ Left time.Duration }
+
+func (e *LockedError) Error() string {
+	return fmt.Sprintf("proxy vừa đổi IP, đổi lại được sau %ds (mỗi proxy tối đa 1 lần / 3 phút)", int(math.Ceil(e.Left.Seconds())))
+}
+
+// RetryAfter is how long until the proxy can rotate again.
+func (e *LockedError) RetryAfter() time.Duration { return e.Left }
 
 // Panel is the part of the ProxyPanel API used here.
 type Panel interface {
@@ -49,19 +67,25 @@ type CredentialSource interface {
 }
 
 const (
-	// rotateTimeout bounds one rotation: cooldown waits, the request, and
-	// the wait for the new IP.
+	// rotateTimeout bounds one rotation: the request and the wait for the
+	// new IP.
 	rotateTimeout = 7 * time.Minute
-	// maxCooldownWaits is how many times a rotation waits out the
-	// one-per-minute limit before it gives up.
-	maxCooldownWaits = 3
+	// RotateLockSec is how long after a rotation is sent before the same
+	// proxy can rotate again (the macOS app's 3-minute countdown).
+	RotateLockSec = 180
 	// newIPPollSec and newIPPolls: how often and how many times to look
-	// for the new IP (as the macOS app: every 3.5 s, about 2 minutes).
+	// for the new IP (as the macOS app: every 3.5 s, 30 times).
 	newIPPollSec = 3.5
-	newIPPolls   = 35
+	newIPPolls   = 30
+	// probeTimeout bounds one look at the IP through the proxy (the macOS
+	// app's IP check: 6 s).
+	probeTimeout = 6 * time.Second
 	// CredentialWatchEvery is how often the connection details of the
 	// ProxyPanel proxies phones use are read again.
 	CredentialWatchEvery = 5 * time.Minute
+	// BuiltinDefaultPass is the macOS app's default proxy password, used
+	// when none is set in the settings.
+	BuiltinDefaultPass = "anhyeuem1"
 )
 
 type Rotator struct {
@@ -79,6 +103,8 @@ type Rotator struct {
 
 	mu       sync.Mutex
 	inflight map[string]*call
+	// lockedUntil is when each proxy can rotate again.
+	lockedUntil map[string]time.Time
 }
 
 type call struct {
@@ -92,12 +118,13 @@ func New(st *store.Store) *Rotator {
 		store:    st,
 		NewPanel: func(key string) Panel { return proxypanel.New(key) },
 		Probe: func(ctx context.Context, p models.ProxyEndpoint) string {
-			ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 			defer cancel()
 			return proxycheck.CheckOne(ctx, p, proxycheck.DefaultCheckURL).ExitIP
 		},
-		unit:     time.Second,
-		inflight: make(map[string]*call),
+		unit:        time.Second,
+		inflight:    make(map[string]*call),
+		lockedUntil: make(map[string]time.Time),
 	}
 }
 
@@ -112,16 +139,49 @@ func (r *Rotator) Busy(proxyID string) bool {
 	return ok
 }
 
+// RotateWait is how long until the proxy can rotate again (0: now).
+func (r *Rotator) RotateWait(proxyID string) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.lockLeftLocked(proxyID)
+}
+
+func (r *Rotator) lockLeftLocked(proxyID string) time.Duration {
+	left := time.Until(r.lockedUntil[proxyID])
+	if left <= 0 {
+		delete(r.lockedUntil, proxyID)
+		return 0
+	}
+	return left
+}
+
+func (r *Rotator) lock(proxyID string) {
+	r.mu.Lock()
+	r.lockedUntil[proxyID] = time.Now().Add(time.Duration(RotateLockSec) * r.unit)
+	r.mu.Unlock()
+}
+
+func (r *Rotator) unlock(proxyID string) {
+	r.mu.Lock()
+	delete(r.lockedUntil, proxyID)
+	r.mu.Unlock()
+}
+
 // Rotate gives the proxy a new IP and returns it. Every phone on the proxy
 // goes out through the new IP. A call for a proxy already rotating waits
 // for that rotation and returns its result: phones sharing a proxy share
-// one rotation. The rotation itself does not stop when ctx ends (the
+// one rotation. Within RotateLockSec of the last rotation it returns a
+// *LockedError. The rotation itself does not stop when ctx ends (the
 // request is under way); the call returns. reason and deviceID go into
 // the log.
 func (r *Rotator) Rotate(ctx context.Context, proxyID, reason, deviceID string) (string, error) {
 	r.mu.Lock()
 	c, running := r.inflight[proxyID]
 	if !running {
+		if left := r.lockLeftLocked(proxyID); left > 0 {
+			r.mu.Unlock()
+			return "", &LockedError{Left: left}
+		}
 		c = &call{done: make(chan struct{})}
 		r.inflight[proxyID] = c
 		go func() {
@@ -165,12 +225,12 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 	}
 	started := time.Now()
 
-	// The IP now, as ProxyPanel sees it; the one this server saw if it
-	// has none.
+	// The IP now, as ProxyPanel shows it (current_ip, else last_ip); the
+	// one this server saw if it has none.
 	oldIP := p.ExitIP
 	if d, err := panel.Get(ctx, p.ProxyPanelID, false); err == nil {
-		if d.CurrentIP != "" {
-			oldIP = d.CurrentIP
+		if ip := d.IP(); ip != "" {
+			oldIP = ip
 		}
 		switch d.RotationBlockedReason {
 		case "not_active":
@@ -178,22 +238,29 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 		case "capability_unavailable":
 			return "", fmt.Errorf("ProxyPanel không cho đổi IP proxy %s", p.Name)
 		}
-	} else if proxypanel.Definite(err) {
+	} else if proxypanel.Refused(err) {
 		return "", err
 	}
 
-	newIP, err := r.callRotate(ctx, panel, p.ProxyPanelID)
-	if err != nil && proxypanel.Definite(err) {
+	// As the macOS app: the 3-minute lock starts when the request goes
+	// out, and ends at once if the rotation surely did not start.
+	r.lock(proxyID)
+	newIP, err := panel.Rotate(ctx, p.ProxyPanelID)
+	if proxypanel.Final(err) {
+		r.unlock(proxyID)
 		log.Printf("[ProxyRotate] %s: %v", p.Name, err)
 		return "", err
 	}
-	// A network or server error may come after the rotation started:
-	// look for a new IP all the same.
+	if err != nil {
+		log.Printf("[ProxyRotate] %s: %v; waiting for a new IP all the same", p.Name, err)
+	}
 	if newIP == "" || newIP == oldIP {
 		newIP = r.waitNewIP(ctx, panel, p, oldIP)
 	}
 	if newIP == "" {
-		if err == nil {
+		if err != nil {
+			err = fmt.Errorf("%w (ProxyPanel trả lời: %v)", ErrNoNewIP, err)
+		} else {
 			err = ErrNoNewIP
 		}
 		log.Printf("[ProxyRotate] %s: %v", p.Name, err)
@@ -223,27 +290,6 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 		Message:  msg,
 	})
 	return newIP, nil
-}
-
-// callRotate starts the rotation, waiting out the one-rotation-a-minute
-// limit up to maxCooldownWaits times.
-func (r *Rotator) callRotate(ctx context.Context, panel Panel, panelID string) (string, error) {
-	for waits := 0; ; waits++ {
-		ip, err := panel.Rotate(ctx, panelID)
-		if err == nil {
-			return ip, nil
-		}
-		wait, cooldown := proxypanel.IsCooldown(err)
-		if !cooldown || waits >= maxCooldownWaits {
-			return "", err
-		}
-		if wait <= 0 {
-			wait = 60 * time.Second
-		}
-		if !r.sleep(ctx, wait.Seconds()+2) {
-			return "", err
-		}
-	}
 }
 
 // waitNewIP looks for the proxy's new IP: ProxyPanel's current_ip (probed)
@@ -287,10 +333,11 @@ func (r *Rotator) refreshCredentials(ctx context.Context, panel Panel, proxyID s
 	}
 	pp := proxypanel.Proxy{ID: p.ProxyPanelID, Label: p.Name}
 	pp.Connection.Username = p.Username
-	ep, _, err := EndpointFor(ctx, panel, pp)
+	ep, err := EndpointFor(ctx, panel, pp, DefaultsFrom(r.store.GetSettings()))
 	if err != nil {
 		return false, err
 	}
+	LogPassword(r.store, p.Name, ep)
 	changed := r.store.UpdateProxyConnection(proxyID, ep.Host, ep.Port, ep.Username, ep.Password)
 	if changed {
 		r.store.AddTelemetry(models.TelemetryLog{
@@ -330,37 +377,75 @@ func (r *Rotator) RunCredentialWatch(ctx context.Context) {
 	}
 }
 
+// Defaults is the login of a proxy when ProxyPanel gives none (the macOS
+// app's "User mặc định" and "Pass mặc định").
+type Defaults struct{ User, Pass string }
+
+// DefaultsFrom reads them from the settings; no password set there means
+// BuiltinDefaultPass.
+func DefaultsFrom(s models.SystemSettings) Defaults {
+	pass := strings.TrimSpace(s.ProxyDefaultPass)
+	if pass == "" {
+		pass = BuiltinDefaultPass
+	}
+	return Defaults{User: strings.TrimSpace(s.ProxyDefaultUser), Pass: pass}
+}
+
+// ValidDefaultPass reports whether ProxyPanel takes p as a password
+// (6–128 characters).
+func ValidDefaultPass(p string) bool {
+	n := utf8.RuneCountInString(p)
+	return n >= 6 && n <= 128
+}
+
+// Endpoint is a list entry built from ProxyPanel, and what happened when
+// the proxy had no password.
+type Endpoint struct {
+	models.ProxyEndpoint
+	// PasswordSet: the default password was set on ProxyPanel now.
+	PasswordSet bool
+	// PasswordErr: setting it failed (the default is used all the same).
+	PasswordErr error
+}
+
+// passwordTries holds the proxies this server has tried to set the
+// default password on: one try per proxy per run, as the macOS app.
+var passwordTries = struct {
+	sync.Mutex
+	ids map[string]bool
+}{ids: make(map[string]bool)}
+
+// ForgetPasswordTries lets every proxy be tried again (tests).
+func ForgetPasswordTries() {
+	passwordTries.Lock()
+	passwordTries.ids = make(map[string]bool)
+	passwordTries.Unlock()
+}
+
+func firstPasswordTry(panelID string) bool {
+	passwordTries.Lock()
+	defer passwordTries.Unlock()
+	if passwordTries.ids[panelID] {
+		return false
+	}
+	passwordTries.ids[panelID] = true
+	return true
+}
+
 // EndpointFor builds the list entry of a ProxyPanel proxy from its
-// connection details. The username falls back to the one in the list,
-// then to the proxy ID; a proxy with no password gets a random one set on
-// ProxyPanel (passwordSet), since phones log in with one.
-func EndpointFor(ctx context.Context, src CredentialSource, pp proxypanel.Proxy) (models.ProxyEndpoint, bool, error) {
+// connection details, as the macOS app: the username is the API's, else
+// the list's, else def.User, else the proxy ID; the password is the
+// API's, else def.Pass, which is then set on ProxyPanel (the first time
+// only) so that it works.
+func EndpointFor(ctx context.Context, src CredentialSource, pp proxypanel.Proxy, def Defaults) (Endpoint, error) {
 	c, err := src.Credentials(ctx, pp.ID)
 	if err != nil {
-		return models.ProxyEndpoint{}, false, err
+		return Endpoint{}, err
 	}
-	user := c.Username
-	if user == "" {
-		user = pp.Connection.Username
-	}
-	if user == "" {
-		user = pp.ID
-	}
-	passwordSet := false
-	if c.Password == "" {
-		pass := randomPassword()
-		if err := src.SetPassword(ctx, pp.ID, pass); err != nil {
-			return models.ProxyEndpoint{}, false, fmt.Errorf("proxy chưa có mật khẩu và không đặt được: %w", err)
-		}
-		c.Password, passwordSet = pass, true
-	}
-	name := pp.Label
-	if name == "" {
-		name = pp.ID
-	}
-	return models.ProxyEndpoint{
+	user := firstNonEmpty(c.Username, pp.Connection.Username, def.User, pp.ID)
+	out := Endpoint{ProxyEndpoint: models.ProxyEndpoint{
 		ID:           EndpointID(c.Host, c.Port, user),
-		Name:         name,
+		Name:         firstNonEmpty(pp.Label, pp.ID),
 		Host:         c.Host,
 		Port:         c.Port,
 		Username:     user,
@@ -368,7 +453,41 @@ func EndpointFor(ctx context.Context, src CredentialSource, pp proxypanel.Proxy)
 		Status:       models.ProxyStatusUnknown,
 		ProxyPanelID: pp.ID,
 		Place:        pp.Place(),
-	}, passwordSet, nil
+	}}
+	if c.Password == "" {
+		out.Password = def.Pass
+		if firstPasswordTry(pp.ID) {
+			if !ValidDefaultPass(def.Pass) {
+				out.PasswordErr = errors.New("Pass mặc định phải dài 6–128 ký tự")
+			} else if err := src.SetPassword(ctx, pp.ID, def.Pass); err != nil {
+				out.PasswordErr = err
+			} else {
+				out.PasswordSet = true
+			}
+		}
+	}
+	return out, nil
+}
+
+// LogPassword notes in the log that the default password was set on the
+// proxy, or could not be.
+func LogPassword(st *store.Store, name string, ep Endpoint) {
+	switch {
+	case ep.PasswordSet:
+		st.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("pppass_%d", time.Now().UnixNano()),
+			Action:  "PROXY_PASSWORD_SET",
+			Status:  "OK",
+			Message: fmt.Sprintf("Proxy '%s' chưa có mật khẩu trên ProxyPanel: đã đặt Pass mặc định.", name),
+		})
+	case ep.PasswordErr != nil:
+		st.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("pppass_%d", time.Now().UnixNano()),
+			Action:  "PROXY_PASSWORD_FAILED",
+			Status:  "WARN",
+			Message: fmt.Sprintf("Proxy '%s' chưa có mật khẩu trên ProxyPanel và không đặt được Pass mặc định: %v. Máy vẫn dùng Pass mặc định; đặt mật khẩu đó trong ProxyPanel.", name, ep.PasswordErr),
+		})
+	}
 }
 
 // EndpointID names a proxy in the list. The login is part of it: one
@@ -380,18 +499,13 @@ func EndpointID(host string, port int, username string) string {
 	return fmt.Sprintf("proxy_%s_%d_%s", host, port, username)
 }
 
-// randomPassword is 20 letters and digits (ProxyPanel takes 6–128).
-func randomPassword() string {
-	const chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	b := make([]byte, 20)
-	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
-		if err != nil {
-			panic(err)
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
 		}
-		b[i] = chars[n.Int64()]
 	}
-	return string(b)
+	return ""
 }
 
 func (r *Rotator) sleep(ctx context.Context, sec float64) bool {

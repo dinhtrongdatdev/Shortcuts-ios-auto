@@ -55,12 +55,13 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	key := strings.TrimSpace(req.APIKey)
+	settings := h.store.GetSettings()
 	if key != "" && !validProxyPanelKey(key) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
 		return
 	}
 	if key == "" {
-		key = h.store.GetSettings().ProxyPanelAPIKey
+		key = settings.ProxyPanelAPIKey
 	}
 	if key == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nhập API key ProxyPanel (tạo ở mục API trong tài khoản ProxyPanel)"})
@@ -80,13 +81,14 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		h.store.UpdateSettings(func(st *models.SystemSettings) { st.ProxyPanelAPIKey = key })
 	}
 
-	// Connection details of each running proxy, 4 at a time.
+	// Connection details of each running proxy, 4 at a time. A proxy with
+	// no password gets the default one (as the macOS app).
+	def := proxyrotate.DefaultsFrom(settings)
 	type result struct {
-		ep      models.ProxyEndpoint
-		setPass bool
-		err     error
+		ep  proxyrotate.Endpoint
+		err error
 	}
-	var inactive, passwordSet, failed []string
+	var inactive, passwordSet, passwordFailed, failed []string
 	inAccount := make(map[string]bool, len(list))
 	results := make([]*result, len(list))
 	var wg sync.WaitGroup
@@ -102,8 +104,8 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			ep, setPass, err := proxyrotate.EndpointFor(ctx, pp, p)
-			results[i] = &result{ep, setPass, err}
+			ep, err := proxyrotate.EndpointFor(ctx, pp, p, def)
+			results[i] = &result{ep, err}
 		}(i, p)
 	}
 	wg.Wait()
@@ -117,10 +119,14 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, fmt.Sprintf("%s: %v", name, res.err))
 			continue
 		}
-		if res.setPass {
+		proxyrotate.LogPassword(h.store, name, res.ep)
+		switch {
+		case res.ep.PasswordSet:
 			passwordSet = append(passwordSet, name)
+		case res.ep.PasswordErr != nil:
+			passwordFailed = append(passwordFailed, fmt.Sprintf("%s: %v", name, res.ep.PasswordErr))
 		}
-		items = append(items, res.ep)
+		items = append(items, res.ep.ProxyEndpoint)
 	}
 	added, updated := 0, 0
 	if len(items) > 0 {
@@ -141,22 +147,23 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"found":        len(list),
-		"added":        added,
-		"updated":      updated,
-		"inactive":     inactive,
-		"password_set": passwordSet,
-		"failed":       failed,
-		"gone":         gone,
-		"total":        len(h.store.ListProxies()),
+		"found":           len(list),
+		"added":           added,
+		"updated":         updated,
+		"inactive":        inactive,
+		"password_set":    passwordSet,
+		"password_failed": passwordFailed,
+		"failed":          failed,
+		"gone":            gone,
+		"total":           len(h.store.ListProxies()),
 	})
 }
 
 // RotateProxy starts giving a ProxyPanel proxy a new IP (the dashboard's
-// Đổi IP button) and answers at once: a rotation takes 30–90 s, up to a
-// few minutes with ProxyPanel's one-a-minute limit, longer than Cloudflare
-// keeps a request open. The proxy shows rotating until it is done; the
-// result goes to the log.
+// Đổi IP button) and answers at once: a rotation takes 30–90 s, up to
+// about 2 minutes of waiting for the new IP, longer than Cloudflare keeps
+// a request open. The proxy shows rotating until it is done; the result
+// goes to the log.
 func (h *Handler) RotateProxy(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if h.rotator == nil {
@@ -173,6 +180,12 @@ func (h *Handler) RotateProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	case h.store.GetSettings().ProxyPanelAPIKey == "":
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": proxyrotate.ErrNoKey.Error()})
+		return
+	}
+	// At most one rotation every 3 minutes per proxy (as the macOS app);
+	// one already under way is joined.
+	if wait := h.rotator.RotateWait(id); wait > 0 && !h.rotator.Busy(id) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": (&proxyrotate.LockedError{Left: wait}).Error()})
 		return
 	}
 	go func() {

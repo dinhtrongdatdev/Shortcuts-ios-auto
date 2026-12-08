@@ -95,6 +95,7 @@ func panelCall(h http.HandlerFunc, method, path, body string) (*httptest.Respons
 }
 
 func TestImportProxyPanel(t *testing.T) {
+	proxyrotate.ForgetPasswordTries()
 	h, st := newPanelHandler(t)
 	// A proxy pasted by hand earlier, with a phone on it.
 	st.UpsertProxies(parseProxyLines("gw.example:1080:pp1:s1"))
@@ -126,8 +127,9 @@ func TestImportProxyPanel(t *testing.T) {
 	if set, _ := out["password_set"].([]any); len(set) != 1 || set[0] != "pp2" {
 		t.Fatalf("password_set = %v", out["password_set"])
 	}
-	if p2, ok := st.GetProxy(proxyEndpointID("gw.example", 1080, "pp2")); !ok || p2.Password == "" {
-		t.Fatalf("pp2 without a password: %+v", p2)
+	// As the macOS app: the default password, set on ProxyPanel.
+	if p2, ok := st.GetProxy(proxyEndpointID("gw.example", 1080, "pp2")); !ok || p2.Password != proxyrotate.BuiltinDefaultPass {
+		t.Fatalf("pp2 password: %+v", p2)
 	}
 	p, ok := st.GetProxy(proxyEndpointID("gw.example", 1080, "pp1"))
 	if !ok || p.ProxyPanelID != "pp1" || p.Name != "Proxy A" || p.Place != "Phoenix, AZ · T-Mobile" || len(p.AssignedDeviceIDs) != 1 {
@@ -163,6 +165,33 @@ func TestProxyPanelKeyIsNeverSentBack(t *testing.T) {
 	panelCall(h.UpdateSettings, "PUT", "/", `{"proxypanel_key_clear":true}`)
 	if st.GetSettings().ProxyPanelAPIKey != "" {
 		t.Fatal("key not cleared")
+	}
+}
+
+// The default proxy login: the user is shown, the password never.
+func TestProxyDefaultLogin(t *testing.T) {
+	h, st := newPanelHandler(t)
+	rec, out := panelCall(h.UpdateSettings, "PUT", "/", `{"proxy_default_user":" team ","proxy_default_pass":"Secret-pass9"}`)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "Secret-pass9") || out["proxy_default_pass_set"] != true || out["proxy_default_user"] != "team" {
+		t.Fatalf("save: %d %s", rec.Code, rec.Body)
+	}
+	if d := proxyrotate.DefaultsFrom(st.GetSettings()); d.User != "team" || d.Pass != "Secret-pass9" {
+		t.Fatalf("defaults = %+v", d)
+	}
+	for _, bad := range []string{`{"proxy_default_pass":"abc"}`, `{"proxy_default_pass":"has space1"}`, `{"proxy_default_user":"a:b"}`} {
+		if rec, _ := panelCall(h.UpdateSettings, "PUT", "/", bad); rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s accepted: %d", bad, rec.Code)
+		}
+	}
+	// An empty password keeps the saved one; clearing goes back to the
+	// built-in one.
+	panelCall(h.UpdateSettings, "PUT", "/", `{"proxy_default_pass":""}`)
+	if st.GetSettings().ProxyDefaultPass != "Secret-pass9" {
+		t.Fatal("empty password replaced the saved one")
+	}
+	panelCall(h.UpdateSettings, "PUT", "/", `{"proxy_default_pass_clear":true}`)
+	if d := proxyrotate.DefaultsFrom(st.GetSettings()); d.Pass != proxyrotate.BuiltinDefaultPass {
+		t.Fatalf("after clear: %+v", d)
 	}
 }
 
@@ -231,5 +260,18 @@ func TestRotateProxyRunsInBackground(t *testing.T) {
 			t.Fatal("the rotation never finished")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+	// Within 3 minutes: refused, and the list says how long to wait.
+	if rec := post("pp"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "3 phút") {
+		t.Fatalf("second rotate: %d %s", rec.Code, rec.Body)
+	}
+	rec := httptest.NewRecorder()
+	h.ListProxies(rec, httptest.NewRequest("GET", "/", nil))
+	var list []models.ProxyEndpoint
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	for _, p := range list {
+		if p.ID == "pp" && (p.RotateWaitSec < 170 || p.RotateWaitSec > 180) {
+			t.Fatalf("rotate_wait_sec = %d", p.RotateWaitSec)
+		}
 	}
 }

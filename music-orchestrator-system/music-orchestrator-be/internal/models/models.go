@@ -91,6 +91,14 @@ type SystemSettings struct {
 	// again from an IP it already played that album from (the proxy gets a
 	// new IP first). The rule is on by default; it needs ProxyPanel.
 	ProxyRotateOff bool `json:"proxy_rotate_off,omitempty"`
+	// ProxyDefaultUser and ProxyDefaultPass are the login of a ProxyPanel
+	// proxy when the API gives none, as the macOS app's "User mặc định" and
+	// "Pass mặc định". The user is the API's, else the list's, else this,
+	// else the proxy ID. A proxy with no password uses ProxyDefaultPass
+	// (empty: the app's built-in one), which is set on ProxyPanel too. The
+	// password is never sent to the dashboard.
+	ProxyDefaultUser string `json:"proxy_default_user,omitempty"`
+	ProxyDefaultPass string `json:"proxy_default_pass,omitempty"`
 }
 
 // ProxyRotateOn reports whether proxies get a new IP before a phone opens

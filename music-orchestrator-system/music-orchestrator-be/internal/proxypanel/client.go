@@ -11,12 +11,13 @@
 //     at once; new_ip may be null. Wait for the new IP with
 //     GET /proxies/{id}?probe=true until current_ip changes;
 //   - one rotation per proxy per minute: sooner answers 409 with
-//     {"code":"cooldown","retry_after":<seconds>} and a Retry-After header;
+//     {"code":"cooldown","retry_after":<seconds>};
 //   - GET /proxies/{id}/credentials gives host, port, username and
 //     password (only once one is set: PUT /proxies/{id}/password,
-//     6–128 characters), plus ready-made socks5:// and http:// URLs.
-//     They can change (after a rotation or relocation, say): read them
-//     again rather than keeping them forever;
+//     6–128 characters). The SOCKS5 port is "port" (the macOS app reads
+//     port, then socks5_port, then 1080). They can change (after a
+//     rotation or relocation, say): read them again rather than keeping
+//     them forever;
 //   - current_ip is set only while a modem is attached; last_ip is the
 //     last one seen.
 package proxypanel
@@ -28,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,13 +43,24 @@ type Client struct {
 	// BaseURL defaults to DefaultBaseURL.
 	BaseURL string
 	Key     string
-	// HTTP defaults to a client that waits up to 2 minutes: a rotation
-	// answers only once the new IP is live.
+	// HTTP defaults to defaultHTTP: 8 s to connect, 20 s per request, as
+	// the macOS app (curl --connect-timeout 8 --max-time 20).
 	HTTP *http.Client
 }
 
 func New(key string) *Client {
 	return &Client{Key: key}
+}
+
+var defaultHTTP = &http.Client{
+	Timeout: 20 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 8 * time.Second,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     90 * time.Second,
+	},
 }
 
 // Proxy is one proxy of the account, as GET /proxies lists it.
@@ -84,13 +97,19 @@ func (p Proxy) IP() string {
 	return p.LastIP
 }
 
-// Port is the SOCKS5 port: socks5_port where HTTP has a port of its own,
-// otherwise the one port both share.
+// Port is the SOCKS5 port as the macOS app takes it: port, then
+// socks5_port, then 1080.
 func (p Proxy) Port() int {
-	if p.Connection.SOCKS5Port > 0 {
-		return p.Connection.SOCKS5Port
+	return firstPort(p.Connection.Port, p.Connection.SOCKS5Port)
+}
+
+func firstPort(ports ...int) int {
+	for _, n := range ports {
+		if n > 0 {
+			return n
+		}
 	}
-	return p.Connection.Port
+	return 1080
 }
 
 // Place is "City, ST · Carrier" for showing where the proxy is.
@@ -122,9 +141,6 @@ type APIError struct {
 	Status  int
 	Code    string // e.g. cooldown, not_active, capability_unavailable
 	Message string
-	// RetryAfter is how long to wait before trying again, when the API
-	// says (a cooldown).
-	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -146,21 +162,27 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("ProxyPanel HTTP %d: %s", e.Status, msg)
 }
 
-// Definite reports whether err says the request was refused, as opposed to
-// a network error or a server error after which a rotation may still have
-// started.
-func Definite(err error) bool {
+// Refused reports whether err is a bad key (401, 403) or a proxy that is
+// not in the account (404): asking again changes nothing.
+func Refused(err error) bool {
 	var e *APIError
-	return errors.As(err, &e) && e.Status < 500
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		return true
+	}
+	return false
 }
 
-// IsCooldown reports whether err is the one-rotation-per-minute limit.
-func IsCooldown(err error) (time.Duration, bool) {
+// Final reports whether, after this error from a rotate call, waiting for
+// a new IP is pointless: no answer (network error or timeout) or Refused.
+// The macOS app stops there; after any other answer (409, 422, 429, 5xx)
+// it still waits for the new IP.
+func Final(err error) bool {
 	var e *APIError
-	if errors.As(err, &e) && e.Status == http.StatusConflict && (e.Code == "cooldown" || e.Code == "too_soon") {
-		return e.RetryAfter, true
-	}
-	return 0, false
+	return err != nil && (!errors.As(err, &e) || Refused(err))
 }
 
 // List returns the account's proxies.
@@ -268,13 +290,7 @@ func (c *Client) do(ctx context.Context, method, path string, payload []byte) ([
 	req.Header.Set("Accept", "application/json")
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{Timeout: 2 * time.Minute}
-	}
-	if _, ok := ctx.Deadline(); !ok && method == http.MethodGet {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		req = req.WithContext(ctx)
+		hc = defaultHTTP
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
@@ -294,11 +310,10 @@ func (c *Client) do(ctx context.Context, method, path string, payload []byte) ([
 func apiError(resp *http.Response, body []byte) error {
 	e := &APIError{Status: resp.StatusCode}
 	var raw struct {
-		Error      string          `json:"error"`
-		Code       string          `json:"code"`
-		Message    string          `json:"message"`
-		Hint       string          `json:"hint"`
-		RetryAfter json.RawMessage `json:"retry_after"`
+		Error   string `json:"error"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Hint    string `json:"hint"`
 	}
 	if json.Unmarshal(body, &raw) == nil {
 		e.Code = raw.Code
@@ -307,27 +322,20 @@ func apiError(resp *http.Response, body []byte) error {
 			e.Code = raw.Error
 		}
 		e.Message = firstNonEmpty(raw.Message, raw.Error, raw.Hint)
-		if sec, err := strconv.ParseFloat(strings.Trim(string(raw.RetryAfter), `"`), 64); err == nil && sec > 0 {
-			e.RetryAfter = time.Duration(sec * float64(time.Second))
-		}
 	} else {
 		e.Message = strings.TrimSpace(string(bytes.TrimSpace(body)))
 		if len(e.Message) > 200 {
 			e.Message = e.Message[:200]
 		}
 	}
-	if e.RetryAfter == 0 {
-		if sec, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && sec > 0 {
-			e.RetryAfter = time.Duration(sec) * time.Second
-		}
-	}
 	return e
 }
 
-// parseCredentials reads the credentials answer. Its field names are not
-// documented: it reads host/port/username/password (top level or under
-// "credentials"), and a socks5:// URL wherever one appears, which wins
-// for the parts it has.
+// parseCredentials reads the credentials answer as the macOS app does:
+// host (required), port, then socks5_port, then 1080, username and
+// password (empty: none set yet), at the top level. The same fields under
+// "credentials", "proxy", "data" or "connection", and a socks5:// URL,
+// only fill in what is missing.
 func parseCredentials(body []byte) (Credentials, error) {
 	var top map[string]any
 	if err := json.Unmarshal(body, &top); err != nil {
@@ -349,31 +357,32 @@ func parseCredentials(body []byte) (Credentials, error) {
 	}
 	var c Credentials
 	c.Host = str(obj["host"])
-	c.Port = num(obj["socks5_port"])
-	if c.Port == 0 {
-		c.Port = num(obj["port"])
+	port := num(obj["port"])
+	if port == 0 {
+		port = num(obj["socks5_port"])
 	}
 	c.Username = firstNonEmpty(str(obj["username"]), str(obj["user"]), str(obj["login"]))
 	c.Password = firstNonEmpty(str(obj["password"]), str(obj["pass"]))
 	if u := findSOCKS5URL(top); u != nil {
-		if h := u.Hostname(); h != "" {
-			c.Host = h
+		if c.Host == "" {
+			c.Host = u.Hostname()
 		}
-		if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
-			c.Port = p
+		if port == 0 {
+			port, _ = strconv.Atoi(u.Port())
 		}
 		if u.User != nil {
-			if name := u.User.Username(); name != "" {
-				c.Username = name
+			if c.Username == "" {
+				c.Username = u.User.Username()
 			}
-			if pass, ok := u.User.Password(); ok && pass != "" {
+			if pass, ok := u.User.Password(); ok && c.Password == "" {
 				c.Password = pass
 			}
 		}
 	}
-	if c.Host == "" || c.Port == 0 {
-		return Credentials{}, errors.New("ProxyPanel: thông tin đăng nhập proxy thiếu host hoặc cổng")
+	if c.Host == "" {
+		return Credentials{}, errors.New("ProxyPanel trả thiếu host")
 	}
+	c.Port = firstPort(port)
 	return c, nil
 }
 

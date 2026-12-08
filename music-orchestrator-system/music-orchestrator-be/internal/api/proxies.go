@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -23,6 +24,7 @@ func (h *Handler) ListProxies(w http.ResponseWriter, r *http.Request) {
 	if h.rotator != nil {
 		for i := range proxies {
 			proxies[i].Rotating = h.rotator.Busy(proxies[i].ID)
+			proxies[i].RotateWaitSec = int(math.Ceil(h.rotator.RotateWait(proxies[i].ID).Seconds()))
 		}
 	}
 	writeJSON(w, http.StatusOK, proxies)

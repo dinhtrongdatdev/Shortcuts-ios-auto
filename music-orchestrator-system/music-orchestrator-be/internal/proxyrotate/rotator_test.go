@@ -25,6 +25,7 @@ type fakePanel struct {
 	errs      []error // Rotate's answer per call; nil = accepted
 	gate      chan struct{}
 	current   string
+	last      string
 	next      string
 	reportNew bool
 	delay     int
@@ -32,6 +33,7 @@ type fakePanel struct {
 	polls     int
 	cred      proxypanel.Credentials
 	passSet   []string
+	passErr   error
 	blocked   string
 }
 
@@ -67,7 +69,7 @@ func (f *fakePanel) Get(ctx context.Context, id string, probe bool) (proxypanel.
 			f.current = f.next
 		}
 	}
-	return proxypanel.Proxy{ID: id, CurrentIP: f.current, RotationBlockedReason: f.blocked}, nil
+	return proxypanel.Proxy{ID: id, CurrentIP: f.current, LastIP: f.last, RotationBlockedReason: f.blocked}, nil
 }
 
 func (f *fakePanel) Credentials(ctx context.Context, id string) (proxypanel.Credentials, error) {
@@ -80,6 +82,9 @@ func (f *fakePanel) SetPassword(ctx context.Context, id, password string) error 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.passSet = append(f.passSet, password)
+	if f.passErr != nil {
+		return f.passErr
+	}
 	f.cred.Password = password
 	return nil
 }
@@ -197,13 +202,21 @@ func TestServerErrorStillLooksForTheNewIP(t *testing.T) {
 	}
 }
 
+// No answer, a bad key or a proxy not in the account: no wait for a new
+// IP, and no lock (the rotation did not start).
 func TestRefusalsFailAtOnce(t *testing.T) {
-	panel := newPanel()
-	panel.errs = []error{&proxypanel.APIError{Status: http.StatusNotFound}}
-	r, _ := setup(t, panel)
-	_, err := r.Rotate(context.Background(), "pp", "", "")
-	if err == nil || panel.polls != 0 {
-		t.Fatalf("err = %v after %d polls", err, panel.polls)
+	for _, refusal := range []error{
+		&proxypanel.APIError{Status: http.StatusNotFound},
+		&proxypanel.APIError{Status: http.StatusUnauthorized},
+		errors.New("ProxyPanel: dial tcp: i/o timeout"),
+	} {
+		panel := newPanel()
+		panel.errs = []error{refusal}
+		r, _ := setup(t, panel)
+		_, err := r.Rotate(context.Background(), "pp", "", "")
+		if err == nil || panel.polls != 0 || r.RotateWait("pp") != 0 {
+			t.Fatalf("%v: err = %v after %d polls, lock %v", refusal, err, panel.polls, r.RotateWait("pp"))
+		}
 	}
 
 	paused := newPanel()
@@ -252,15 +265,52 @@ func TestConcurrentCallsShareOneRotation(t *testing.T) {
 	}
 }
 
-func TestCooldownIsWaitedOut(t *testing.T) {
-	cool := &proxypanel.APIError{Status: http.StatusConflict, Code: "cooldown", RetryAfter: 5 * time.Second}
+// Any other answer (a cooldown here): as the macOS app, no second rotate
+// call, the new IP is waited for all the same.
+func TestOtherAnswersStillWaitForTheNewIP(t *testing.T) {
 	panel := newPanel()
-	panel.reportNew = true
-	panel.errs = []error{cool, cool}
+	panel.errs = []error{&proxypanel.APIError{Status: http.StatusConflict, Code: "cooldown"}}
+	panel.rotated = true // a rotation started by someone else
 	r, _ := setup(t, panel)
 	ip, err := r.Rotate(context.Background(), "pp", "", "")
-	if err != nil || ip != "203.0.113.5" || panel.calls.Load() != 3 {
+	if err != nil || ip != "203.0.113.5" || panel.calls.Load() != 1 {
 		t.Fatalf("Rotate = %q, %v after %d calls", ip, err, panel.calls.Load())
+	}
+}
+
+// A proxy rotates at most once every 3 minutes (RotateLockSec units).
+func TestLockAfterRotation(t *testing.T) {
+	panel := newPanel()
+	panel.reportNew = true
+	r, _ := setup(t, panel)
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var locked *LockedError
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); !errors.As(err, &locked) || locked.RetryAfter() <= 0 || r.RotateWait("pp") <= 0 {
+		t.Fatalf("second rotation: %v, wait %v", err, r.RotateWait("pp"))
+	}
+	if panel.calls.Load() != 1 {
+		t.Fatalf("%d rotate calls, want 1", panel.calls.Load())
+	}
+	time.Sleep(time.Duration(RotateLockSec+20) * time.Millisecond)
+	panel.next = "203.0.113.6"
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); err != nil || ip != "203.0.113.6" {
+		t.Fatalf("after the lock: %q, %v", ip, err)
+	}
+}
+
+// With no current_ip the old IP is last_ip: the same IP coming back is not
+// a new one.
+func TestOldIPFallsBackToLastIP(t *testing.T) {
+	panel := newPanel()
+	panel.current, panel.last = "", "203.0.113.5"
+	r, _ := setup(t, panel)
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); !errors.Is(err, ErrNoNewIP) {
+		t.Fatalf("Rotate = %q, %v; want ErrNoNewIP", ip, err)
+	}
+	if panel.polls != newIPPolls {
+		t.Fatalf("%d polls, want %d", panel.polls, newIPPolls)
 	}
 }
 
@@ -307,23 +357,58 @@ func TestCredentialsChangeAfterRotation(t *testing.T) {
 }
 
 func TestEndpointFor(t *testing.T) {
+	ForgetPasswordTries()
+	def := DefaultsFrom(models.SystemSettings{})
+	if def.Pass != BuiltinDefaultPass || def.User != "" {
+		t.Fatalf("defaults = %+v", def)
+	}
 	src := newPanel()
 	src.cred = proxypanel.Credentials{Host: "gw.example", Port: 1080} // no login, no password
 	pp := proxypanel.Proxy{ID: "pp9", Label: "Phoenix 9"}
 	pp.Location.City, pp.Location.StateCode, pp.Location.Carrier = "Phoenix", "AZ", "T-Mobile"
 
-	ep, setPass, err := EndpointFor(context.Background(), src, pp)
-	if err != nil || !setPass || len(src.passSet) != 1 || len(src.passSet[0]) != 20 {
-		t.Fatalf("EndpointFor: %+v %v %v, set %v", ep, setPass, err, src.passSet)
+	// No password: the default one, set on ProxyPanel.
+	ep, err := EndpointFor(context.Background(), src, pp, def)
+	if err != nil || !ep.PasswordSet || ep.PasswordErr != nil || len(src.passSet) != 1 || src.passSet[0] != BuiltinDefaultPass {
+		t.Fatalf("EndpointFor: %+v %v, set %v", ep, err, src.passSet)
 	}
-	if ep.Username != "pp9" || ep.Password != src.passSet[0] || ep.Name != "Phoenix 9" || ep.ProxyPanelID != "pp9" ||
+	if ep.Username != "pp9" || ep.Password != BuiltinDefaultPass || ep.Name != "Phoenix 9" || ep.ProxyPanelID != "pp9" ||
 		ep.Place != "Phoenix, AZ · T-Mobile" || ep.ID != "proxy_gw.example_1080_pp9" {
 		t.Fatalf("endpoint = %+v", ep)
 	}
-	// The list's username comes before the proxy ID.
+	// Once per proxy per run: no second try, the default all the same.
+	src.cred.Password = ""
+	if ep, _ := EndpointFor(context.Background(), src, pp, def); ep.PasswordSet || len(src.passSet) != 1 || ep.Password != BuiltinDefaultPass {
+		t.Fatalf("second time: %+v, set %v", ep, src.passSet)
+	}
+	// Username: the API's, else the list's, else the default, else the ID.
 	src.cred = proxypanel.Credentials{Host: "gw.example", Port: 1080, Password: "set"}
+	if ep, _ := EndpointFor(context.Background(), src, pp, Defaults{User: "team", Pass: "x"}); ep.Username != "team" || ep.Password != "set" {
+		t.Fatalf("default user: %+v", ep)
+	}
 	pp.Connection.Username = "pp9.group"
-	if ep, setPass, _ := EndpointFor(context.Background(), src, pp); ep.Username != "pp9.group" || setPass {
-		t.Fatalf("endpoint = %+v, set %v", ep, setPass)
+	if ep, _ := EndpointFor(context.Background(), src, pp, Defaults{User: "team"}); ep.Username != "pp9.group" || ep.PasswordSet {
+		t.Fatalf("list user: %+v", ep)
+	}
+	src.cred.Username = "api-user"
+	if ep, _ := EndpointFor(context.Background(), src, pp, Defaults{User: "team"}); ep.Username != "api-user" {
+		t.Fatalf("API user: %+v", ep)
+	}
+}
+
+// Setting the default password fails, or it is too short: the proxy is
+// still added with it, and the failure is told.
+func TestEndpointForPasswordFailures(t *testing.T) {
+	ForgetPasswordTries()
+	src := newPanel()
+	src.cred = proxypanel.Credentials{Host: "gw.example", Port: 1080}
+	src.passErr = &proxypanel.APIError{Status: http.StatusUnprocessableEntity}
+	ep, err := EndpointFor(context.Background(), src, proxypanel.Proxy{ID: "pp7"}, Defaults{Pass: "secret123"})
+	if err != nil || ep.PasswordSet || ep.PasswordErr == nil || ep.Password != "secret123" {
+		t.Fatalf("failed set: %+v, %v", ep, err)
+	}
+	ep, err = EndpointFor(context.Background(), src, proxypanel.Proxy{ID: "pp8"}, Defaults{Pass: "abc"})
+	if err != nil || ep.PasswordErr == nil || len(src.passSet) != 1 {
+		t.Fatalf("short default: %+v, %v, PUT %d times", ep, err, len(src.passSet))
 	}
 }
