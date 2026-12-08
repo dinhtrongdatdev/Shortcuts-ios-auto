@@ -3,6 +3,12 @@ options:
   bundleIdPrefix: com.musicbridge
   deploymentTarget:
     iOS: "16.0"
+# The app bundle ID. A build overrides it per team on the command line
+# (APP_ID=com.musicbridge.<team>.MusicBridgeApp) when the default belongs to
+# another team. The tunnel derives its own ID from it, so both stay in sync.
+settings:
+  base:
+    APP_ID: com.musicbridge.MusicBridgeApp
 targets:
   MusicBridgeApp:
     type: application
@@ -17,7 +23,7 @@ targets:
           - Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.musicbridge.MusicBridgeApp
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: Resources/Info.plist
         SWIFT_VERSION: "5.0"
@@ -27,3 +33,31 @@ targets:
         # Server the app talks to (Info.plist MBServerURL). Override per build:
         # xcodebuild … MB_SERVER_URL=http://<Mac IP>:8090
         MB_SERVER_URL: https://music.amz.pw
+    entitlements:
+      path: MusicBridgeApp.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.musicbridge.shared
+    dependencies:
+      - target: MusicBridgeTunnel
+
+  MusicBridgeTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../MusicBridgeTunnel
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).tunnel
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: ../MusicBridgeTunnel/Info.plist
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+    entitlements:
+      path: ../MusicBridgeTunnel/MusicBridgeTunnel.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.musicbridge.shared
+        com.apple.developer.networking.networkextension:
+          - packet-tunnel-provider

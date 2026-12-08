@@ -240,12 +240,13 @@ type XMLCatalog struct {
 }
 
 type CommandPayload struct {
-	TaskID      string     `json:"task_id"`
-	Action      ActionType `json:"action"`
-	Platform    Platform   `json:"platform,omitempty"`
-	URL         string     `json:"url,omitempty"`
-	NextPollSec int        `json:"next_poll_sec"`
-	Timestamp   int64      `json:"timestamp"`
+	TaskID      string       `json:"task_id"`
+	Action      ActionType   `json:"action"`
+	Platform    Platform     `json:"platform,omitempty"`
+	URL         string       `json:"url,omitempty"`
+	NextPollSec int          `json:"next_poll_sec"`
+	Timestamp   int64        `json:"timestamp"`
+	Proxy       *ProxyConfig `json:"proxy,omitempty"`
 }
 
 // ClientCaps is what the connected iOS app says it can do, from the "caps"
@@ -257,6 +258,8 @@ type ClientCaps struct {
 	Playback bool
 	// Identify: it shows the identify ping on screen (app v4.5+).
 	Identify bool
+	// Proxy: it can receive and apply SOCKS5 proxy config (app v4.7+).
+	Proxy bool
 }
 
 // The identify ping: the dashboard asks one phone (or every online phone) to
@@ -361,6 +364,14 @@ type Device struct {
 	// paused for a while (see platform_issues.go). Kept across restarts;
 	// replaced as a whole on each change, like DisabledPlatforms.
 	PlatformIssues []PlatformIssue `json:"platform_issues,omitempty"`
+	// SOCKS5 proxy assigned to this device.
+	ProxyID     string `json:"proxy_id,omitempty"`
+	ProxyStatus string `json:"proxy_status,omitempty"`
+	ProxyExitIP string `json:"proxy_exit_ip,omitempty"`
+	// Tunnel state reported by the iOS app.
+	TunnelState  string    `json:"tunnel_state,omitempty"`
+	TunnelExitIP string    `json:"tunnel_exit_ip,omitempty"`
+	TunnelStateAt time.Time `json:"tunnel_state_at"`
 }
 
 // PinAlwaysOn turns on the settings the dashboard no longer offers: every

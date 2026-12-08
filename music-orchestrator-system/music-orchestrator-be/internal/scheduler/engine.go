@@ -1324,6 +1324,31 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		}
 	}
 
+	if dev.ProxyID != "" && (dev.ProxyStatus != models.ProxyStatusLive || dev.TunnelState != models.TunnelConnected) {
+		reason := "proxy dead"
+		if dev.ProxyStatus == models.ProxyStatusLive {
+			reason = "tunnel " + dev.TunnelState
+		}
+		e.setState(deviceID, fmt.Sprintf("Tạm dừng: %s — chờ kết nối proxy", reason))
+		e.logEvent(deviceID, albumTask, item.Platform, "PROXY_GUARD", "BLOCKED",
+			fmt.Sprintf("Chặn open_url cho '%s': %s (proxy=%s)", item.Title, reason, dev.ProxyID))
+		for i := 0; i < 10; i++ {
+			if !e.sleep(ctx, 6) {
+				return albumStopped
+			}
+			dev, _ = e.store.GetDevice(deviceID)
+			if dev.ProxyID == "" || (dev.ProxyStatus == models.ProxyStatusLive && dev.TunnelState == models.TunnelConnected) {
+				break
+			}
+		}
+		dev, _ = e.store.GetDevice(deviceID)
+		if dev.ProxyID != "" && (dev.ProxyStatus != models.ProxyStatusLive || dev.TunnelState != models.TunnelConnected) {
+			e.logEvent(deviceID, albumTask, item.Platform, "PROXY_GUARD", "TIMEOUT",
+				fmt.Sprintf("Hết thời gian chờ proxy cho '%s': vẫn chưa sẵn sàng sau 60 giây", item.Title))
+			return albumFailed
+		}
+	}
+
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
 		d.CurrentTitle = item.Title
 		d.CurrentState = fmt.Sprintf("Đang gửi lệnh mở album (%s)", item.Platform)

@@ -13,7 +13,7 @@ final class WebSocketManager: ObservableObject {
     /// with "identify" messages (shown / seen / expired).
     /// "platform_status": it says which music apps are installed, and never
     /// hands Shortcuts a link of an app that is missing (see PlatformProbe).
-    static let capabilities = "ack,heartbeat,playback,autoplay,identify,platform_status"
+    static let capabilities = "ack,heartbeat,playback,autoplay,identify,platform_status,proxy"
 
     @Published private(set) var isConnected = false
     @Published private(set) var lastError: String?
@@ -29,6 +29,8 @@ final class WebSocketManager: ObservableObject {
     /// The dashboard's "📍 Ping" for this phone. Runs on URLSession's
     /// thread; never reaches the Shortcuts queue. Set before connect.
     var onIdentify: ((IdentifyRequest) -> Void)?
+    /// A set_proxy command from the backend. Set before connect.
+    var onProxyConfig: ((ProxyConfig) -> Void)?
 
     private let commandQueue: CommandQueue
     private let session = URLSession(configuration: .default)
@@ -222,6 +224,12 @@ final class WebSocketManager: ObservableObject {
         ], keepIfOffline: true)
     }
 
+    func sendProxyStatus(state: String, exitIP: String?) {
+        var msg: [String: String] = ["type": "proxy_status", "state": state]
+        if let ip = exitIP { msg["exit_ip"] = ip }
+        send(msg, keepIfOffline: true)
+    }
+
     /// Lets the backend know the Shortcuts loop is alive. Throttled to one
     /// message every 10 seconds.
     func sendHeartbeatIfDue() {
@@ -364,6 +372,10 @@ final class WebSocketManager: ObservableObject {
                    let ping = try? JSONDecoder().decode(IdentifyRequest.self, from: data),
                    ping.type == IdentifyRequest.messageType {
                     self.onIdentify?(ping)
+                } else if let data = data,
+                          let proxy = try? JSONDecoder().decode(ProxyPayload.self, from: data),
+                          proxy.action == "set_proxy", let cfg = proxy.proxy {
+                    self.onProxyConfig?(cfg)
                 } else if let data = data, let cmd = try? JSONDecoder().decode(ActionPayload.self, from: data) {
                     if cmd.action == "open_url", self.platformProbe.isMissing(cmd.platform) {
                         self.skipMissingApp(cmd)

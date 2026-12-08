@@ -9,6 +9,7 @@ let cachedDevices = [];
 let cachedCatalog = [];
 let cachedGroups = [];
 let cachedTelemetry = [];
+let cachedProxies = [];
 let cachedAlloc = null;
 let cachedListens = null;
 let defaultPollSec = 6;
@@ -177,6 +178,125 @@ function switchHtml(on, label, onclick, small = false) {
   return `<button class="sw${small ? " sm" : ""}" role="switch" aria-checked="${on ? "true" : "false"}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}" onclick="${onclick}"><span class="knob"></span></button>`;
 }
 
+// ---------- Proxies ----------
+
+async function loadProxies() {
+  const res = await apiFetch("/api/v1/admin/proxies");
+  if (!res.ok) return;
+  cachedProxies = await res.json();
+  renderProxies();
+  document.getElementById("proxyCount").innerText = `(${cachedProxies.length})`;
+}
+
+function proxyStatusDot(status) {
+  switch (status) {
+    case "live": return "var(--ok-dot)";
+    case "dead": return "var(--bad-dot)";
+    default: return "var(--off-dot)";
+  }
+}
+
+function proxyStatusLabel(status) {
+  switch (status) {
+    case "live": return "Live";
+    case "dead": return "Dead";
+    default: return "Chưa kiểm tra";
+  }
+}
+
+function proxyForDevice(deviceId) {
+  return cachedProxies.find(p => p.assigned_device_id === deviceId);
+}
+
+function renderProxies() {
+  const list = document.getElementById("proxyList");
+  if (cachedProxies.length === 0) {
+    setHtml(list, `<div class="empty">Chưa có proxy. Bấm <b>Thêm proxy</b> để thêm.</div>`);
+    return;
+  }
+  const deviceMap = new Map(cachedDevices.map(d => [d.id, d]));
+  setHtml(list, `<div class="proxy-table">${cachedProxies.map(p => {
+    const checked = secondsAgo(p.last_checked_at);
+    const checkedLabel = checked === null ? "Chưa check" : fmtAgo(checked);
+    const dev = p.assigned_device_id ? deviceMap.get(p.assigned_device_id) : null;
+    const devLabel = dev ? escapeHtml(deviceLabel(dev) || dev.id) : "";
+    return `<div class="proxy-row" data-proxy="${escapeHtml(p.id)}">
+      <span class="dot" style="background:${proxyStatusDot(p.status)}" title="${proxyStatusLabel(p.status)}"></span>
+      <span class="proxy-name"><b>${escapeHtml(p.name)}</b>${p.username ? `<small class="muted"> · ${escapeHtml(p.username)}</small>` : ""}</span>
+      <span class="proxy-info">
+        <span class="badge ${p.status === "live" ? "b-ok" : p.status === "dead" ? "b-bad" : "b-gray"}">${proxyStatusLabel(p.status)}</span>
+        ${p.exit_ip ? `<small class="muted" title="Exit IP">${escapeHtml(p.exit_ip)}</small>` : ""}
+        ${p.latency_ms > 0 ? `<small class="muted">${p.latency_ms}ms</small>` : ""}
+      </span>
+      <span class="proxy-dev">${devLabel ? `<i class="fas fa-mobile-alt" aria-hidden="true" style="font-size:11px"></i> ${devLabel}` : `<span class="muted">Chưa gán</span>`}</span>
+      <span class="proxy-check"><small class="muted">${checkedLabel}</small></span>
+      <span class="proxy-acts">
+        <button class="btn sm b-teal" onclick="checkProxy('${escapeHtml(p.id)}', this)" title="Kiểm tra kết nối"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check</button>
+        <button class="btn sm danger" onclick="deleteProxy('${escapeHtml(p.id)}')" title="Xoá proxy"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
+      </span>
+    </div>`;
+  }).join("")}</div>`);
+}
+
+function openProxyImport() {
+  document.getElementById("proxyImportRaw").value = "";
+  document.getElementById("proxyImportDialog").showModal();
+}
+
+async function importProxies() {
+  const raw = document.getElementById("proxyImportRaw").value.trim();
+  if (!raw) return showToast("Nhập ít nhất 1 proxy");
+  const [ok, data] = await api("/api/v1/admin/proxies", "POST", { raw }, "Không thêm được proxy");
+  if (!ok) return;
+  closeDialog("proxyImportDialog");
+  showToast(`Đã thêm ${data.added} proxy mới${data.updated ? `, cập nhật ${data.updated}` : ""}. Tổng: ${data.total}`);
+  loadProxies();
+}
+
+async function checkProxy(id, el) {
+  if (el) el.disabled = true;
+  try {
+    const [ok, data] = await api(`/api/v1/admin/proxies/${encodeURIComponent(id)}/check`, "POST", undefined, "Không check được");
+    if (ok) showToast(`${id}: ${data.status}${data.exit_ip ? " · " + data.exit_ip : ""}${data.error ? " · " + data.error : ""}`);
+  } finally {
+    if (el) el.disabled = false;
+    loadProxies();
+  }
+}
+
+async function checkAllProxies(el) {
+  if (el) el.disabled = true;
+  showToast("Đang kiểm tra tất cả proxy…");
+  try {
+    const [ok, data] = await api("/api/v1/admin/proxies/check-all", "POST", undefined, "Không check được");
+    if (ok) {
+      const live = data.filter(r => r.status === "live").length;
+      const dead = data.filter(r => r.status === "dead").length;
+      showToast(`Đã check ${data.length} proxy: ${live} live, ${dead} dead`);
+    }
+  } finally {
+    if (el) el.disabled = false;
+    loadProxies();
+  }
+}
+
+async function deleteProxy(id) {
+  const p = cachedProxies.find(x => x.id === id);
+  const name = p ? p.name : id;
+  if (!(await askConfirm({ title: `Xoá proxy ${name}?`, message: p && p.assigned_device_id ? "Proxy đang gán cho thiết bị. Xoá sẽ gỡ proxy khỏi máy đó." : "Proxy sẽ bị xoá vĩnh viễn.", ok: "Xoá", danger: true }))) return;
+  const [ok] = await api(`/api/v1/admin/proxies/${encodeURIComponent(id)}`, "DELETE", undefined, "Không xoá được");
+  if (ok) showToast(`Đã xoá proxy ${name}`);
+  loadProxies();
+  loadDevices();
+}
+
+async function assignDeviceProxy(deviceId, proxyId) {
+  const [ok] = await api(`/api/v1/admin/devices/${encodeURIComponent(deviceId)}/proxy`, "PUT", { proxy_id: proxyId }, "Không gán được proxy");
+  if (ok) showToast(proxyId ? "Đã gán proxy cho máy" : "Đã gỡ proxy khỏi máy");
+  loadProxies();
+  loadDevices();
+}
+
 // ---------- Settings panel ----------
 
 function toggleSettings(open) {
@@ -229,6 +349,7 @@ async function refreshAll() {
       loadTelemetry(),
       loadAllocation(),
       loadStats(),
+      loadProxies(),
     ]);
     renderDevices();
   } catch (e) {
@@ -478,6 +599,15 @@ function renderDevices() {
       const poll = secondsAgo(d.last_shortcut_poll_at);
       conn = `<span class="ok-text">Online</span><span class="muted">${poll === null ? "" : " · " + fmtAgo(poll)}</span>`;
     }
+    let proxyBadge = "";
+    if (d.proxy_id) {
+      const ts = d.tunnel_state || "disconnected";
+      const pc = ts === "connected" ? "ok-text" : ts === "connecting" ? "warn-text" : "bad-text";
+      const pl = ts === "connected" ? "Tunnel OK" : ts === "connecting" ? "Tunnel…" : "Tunnel ✗";
+      const pp = proxyForDevice(d.id);
+      const pn = pp ? pp.name : d.proxy_id;
+      proxyBadge = `<span class="proxy-badge" title="Proxy: ${escapeHtml(pn)} · ${pl}"><i class="fas fa-shield-alt" style="font-size:10px" aria-hidden="true"></i> <span class="${pc}">${pl}</span></span>`;
+    }
     const pingOk = d.online && d.supports_identify;
     const pingTitle = !d.online ? "Chỉ ping được máy đang online" : (!d.supports_identify ? "Cần app 4.5 trở lên" : "Hiện tên máy này trên chính iPhone đó");
     return `<div class="dev-row dev-cols" data-id="${escapeHtml(d.id)}">
@@ -486,7 +616,7 @@ function renderDevices() {
       ${switchHtml(on, (on ? "Tắt phát nhạc " : "Bật phát nhạc ") + label, "setDeviceEnabled(this.closest('[data-id]').dataset.id, this.getAttribute('aria-checked') !== 'true', this)", true)}
       <span class="dev-now">${now}</span>
       <span class="plats">${pills}</span>
-      <span class="conn">${conn}</span>
+      <span class="conn">${conn}${proxyBadge}</span>
       <span class="acts">
         <button class="btn sm b-blue" onclick="identifyDevice(this.closest('[data-id]').dataset.id, this)" ${pingOk ? "" : "disabled"} title="${escapeHtml(pingTitle)}"><i class="fas fa-map-marker-alt" aria-hidden="true"></i>Ping</button>
         <button class="btn sm b-amber" onclick="openRenameDialog(this.closest('[data-id]').dataset.id)"><i class="fas fa-pen" aria-hidden="true"></i>Đổi tên</button>
@@ -725,6 +855,26 @@ function renderDrawer() {
         <div><small>Shortcuts</small>${sc}</div>
         <div><small>Nhạc</small>${music}</div>
         <div><small>Lệnh gần nhất</small>${lastCmd}</div>
+      </div></div>
+      <div><div class="d-label">SOCKS5 Proxy</div><div class="kv">
+        ${(() => {
+          const dp = proxyForDevice(d.id);
+          const opts = cachedProxies.filter(p => !p.assigned_device_id || p.assigned_device_id === d.id);
+          const sel = '<select class="input sm" onchange="assignDeviceProxy(drawerId, this.value)" style="max-width:200px">'
+            + '<option value="">Không dùng proxy</option>'
+            + opts.map(p => '<option value="' + escapeHtml(p.id) + '"' + (d.proxy_id === p.id ? ' selected' : '') + '>' + escapeHtml(p.name) + (p.status === 'live' ? ' ✓' : p.status === 'dead' ? ' ✗' : ' ?') + '</option>').join('')
+            + '</select>';
+          let tunnelHtml = '';
+          if (d.proxy_id) {
+            const ts = d.tunnel_state || 'disconnected';
+            const tc = ts === 'connected' ? 'ok-text' : ts === 'connecting' ? 'warn-text' : 'bad-text';
+            const tl = ts === 'connected' ? 'Đã kết nối' : ts === 'connecting' ? 'Đang kết nối' : ts === 'error' ? 'Lỗi tunnel' : 'Chưa kết nối';
+            tunnelHtml = '<div><small>Tunnel</small><b class="' + tc + '">' + tl + '</b></div>';
+            if (d.tunnel_exit_ip) tunnelHtml += '<div><small>Exit IP (tunnel)</small><b>' + escapeHtml(d.tunnel_exit_ip) + '</b></div>';
+            if (dp && dp.exit_ip) tunnelHtml += '<div><small>Exit IP (proxy)</small><b>' + escapeHtml(dp.exit_ip) + '</b></div>';
+          }
+          return '<div><small>Proxy</small>' + sel + '</div>' + tunnelHtml;
+        })()}
       </div></div>
       ${notes.length ? `<div class="d-box warn-text small">${notes.map(escapeHtml).join("<br>")}</div>` : ""}
       <div class="row">

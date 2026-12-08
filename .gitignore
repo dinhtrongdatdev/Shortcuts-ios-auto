@@ -5,7 +5,11 @@ data/
 
 # iOS app: XcodeGen output and local build
 music-orchestrator-system/MusicBridgeApp/build/
+music-orchestrator-system/MusicBridgeApp/build-sim/
 music-orchestrator-system/MusicBridgeApp/MusicBridgeApp.xcodeproj/
+# Entitlements are generated from project.yml by XcodeGen
+music-orchestrator-system/MusicBridgeApp/MusicBridgeApp.entitlements
+music-orchestrator-system/MusicBridgeTunnel/MusicBridgeTunnel.entitlements
 
 # Mac installer app: XcodeGen output and local build
 music-orchestrator-system/MusicBridgeInstaller/build/

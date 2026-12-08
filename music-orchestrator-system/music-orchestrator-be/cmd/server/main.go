@@ -15,6 +15,7 @@ import (
 	"music-orchestrator-be/internal/auth"
 	"music-orchestrator-be/internal/config"
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/proxycheck"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/spotifylink"
 	"music-orchestrator-be/internal/store"
@@ -66,6 +67,16 @@ func main() {
 	// Network alerts: a Telegram bot reports phones that stay disconnected.
 	telegram := alert.Telegram{BaseURL: cfg.TelegramAPIURL}
 	go alert.NewMonitor(st, telegram).Run(context.Background())
+	// SOCKS5 proxy health monitor: checks assigned proxies every 60s.
+	proxyMon := proxycheck.NewMonitor(st, "")
+	go proxyMon.Run(context.Background(), func(proxyName, deviceLabel, status, message string) {
+		log.Printf("[ProxyMonitor] %s %s: %s", status, proxyName, message)
+		settings := st.GetSettings()
+		if settings.AlertEnabled {
+			t := alert.TargetFromSettings(settings)
+			_ = telegram.Send(context.Background(), t, message)
+		}
+	})
 	// Track totals of Apple Music albums, for track counts in percent:
 	// looked up now for albums that lack one, and after each import or edit.
 	tracks := trackcount.NewFiller(st, trackcount.Apple{})
@@ -126,6 +137,13 @@ func main() {
 
 	mux.HandleFunc("GET /api/v1/admin/telemetry", authMgr.RequireAdminAPI(h.ListTelemetry))
 	mux.HandleFunc("GET /api/v1/admin/telemetry/export.csv", authMgr.RequireAdminAPI(h.ExportTelemetryCSV))
+
+	mux.HandleFunc("GET /api/v1/admin/proxies", authMgr.RequireAdminAPI(h.ListProxies))
+	mux.HandleFunc("POST /api/v1/admin/proxies", authMgr.RequireAdminAPI(h.ImportProxies))
+	mux.HandleFunc("POST /api/v1/admin/proxies/{id}/check", authMgr.RequireAdminAPI(h.CheckProxy))
+	mux.HandleFunc("POST /api/v1/admin/proxies/check-all", authMgr.RequireAdminAPI(h.CheckAllProxies))
+	mux.HandleFunc("DELETE /api/v1/admin/proxies/{id}", authMgr.RequireAdminAPI(h.DeleteProxy))
+	mux.HandleFunc("PUT /api/v1/admin/devices/{id}/proxy", authMgr.RequireAdminAPI(h.AssignDeviceProxy))
 
 	// Admin UI Pages
 	mux.HandleFunc("GET /admin/login", func(w http.ResponseWriter, r *http.Request) {

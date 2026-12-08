@@ -12,6 +12,7 @@ struct StatusView: View {
     @StateObject private var networkAlert = NetworkAlert()
     @StateObject private var musicStarter: AppleMusicStarter
     @StateObject private var identifyAlert: IdentifyAlert
+    @StateObject private var proxyTunnel = ProxyTunnelManager()
     @Environment(\.scenePhase) private var scenePhase
 
     /// Fixed internal backend: the app is only used inside our own setup,
@@ -72,6 +73,20 @@ struct StatusView: View {
         alert.onState = { [weak socket] pingID, state in
             socket?.sendIdentifyState(pingID: pingID, state: state)
         }
+
+        // Proxy: apply config from backend, report tunnel state changes,
+        // and block open_url while the tunnel is not connected.
+        socket.onProxyConfig = { config in
+            DispatchQueue.main.async {
+                // proxyTunnel is a StateObject; wire it after init below
+                NotificationCenter.default.post(
+                    name: .proxyConfigReceived,
+                    object: nil,
+                    userInfo: ["config": config]
+                )
+            }
+        }
+        server.proxyReady = { true }
 
         _commandQueue = StateObject(wrappedValue: queue)
         _localServer = StateObject(wrappedValue: server)
@@ -197,6 +212,33 @@ struct StatusView: View {
                     }
                 }
 
+                if proxyTunnel.state != .disconnected || proxyTunnel.exitIP != nil {
+                    Section(header: Text("SOCKS5 Proxy")) {
+                        HStack {
+                            Text("Tunnel")
+                            Spacer()
+                            Text(proxyStateLabel)
+                                .foregroundColor(proxyStateColor)
+                                .bold()
+                        }
+                        if let error = proxyTunnel.lastError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                        }
+                        if let ip = proxyTunnel.exitIP {
+                            HStack {
+                                Text("Exit IP")
+                                Spacer()
+                                Text(ip)
+                                    .font(.caption.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+
                 Section(header: Text("Thiết bị")) {
                     HStack {
                         Text("Device ID")
@@ -225,6 +267,20 @@ struct StatusView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: identifyAlert.active?.pingId)
+        .onReceive(NotificationCenter.default.publisher(for: .proxyConfigReceived)) { note in
+            if let config = note.userInfo?["config"] as? ProxyConfig {
+                proxyTunnel.apply(config)
+            }
+        }
+        .onAppear {
+            proxyTunnel.onStateChange = { [weak wsManager] state, exitIP in
+                wsManager?.sendProxyStatus(state: state.rawValue, exitIP: exitIP)
+            }
+            localServer.proxyReady = { [weak proxyTunnel] in
+                guard let tunnel = proxyTunnel else { return true }
+                return tunnel.state == .disconnected || tunnel.state == .connected
+            }
+        }
         .onChange(of: scenePhase) { phase in
             // Opening the app (e.g. from the "Shortcuts stopped" notification)
             // relaunches a stalled runner right away.
@@ -366,6 +422,24 @@ extension StatusView {
             }
             .buttonStyle(.borderedProminent)
             .tint(.blue)
+        }
+    }
+
+    private var proxyStateLabel: String {
+        switch proxyTunnel.state {
+        case .connected: return "Connected"
+        case .connecting: return "Connecting…"
+        case .disconnected: return "Disconnected"
+        case .error: return "Error"
+        }
+    }
+
+    private var proxyStateColor: Color {
+        switch proxyTunnel.state {
+        case .connected: return .green
+        case .connecting: return .orange
+        case .disconnected: return .secondary
+        case .error: return .red
         }
     }
 
@@ -516,4 +590,8 @@ enum BackendConfig {
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }()
     static let token = "dev-token-2026-change-me"
+}
+
+extension Notification.Name {
+    static let proxyConfigReceived = Notification.Name("proxyConfigReceived")
 }

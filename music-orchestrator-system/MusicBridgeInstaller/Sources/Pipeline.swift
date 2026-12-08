@@ -123,7 +123,10 @@ final class Pipeline: @unchecked Sendable {
             args += ["-destination", "generic/platform=iOS"]
             log("▶︎ Build MusicBridgeApp (server \(cfg.serverURL))")
         }
-        args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "PRODUCT_BUNDLE_IDENTIFIER=\(cfg.bundleID)",
+        // APP_ID (not PRODUCT_BUNDLE_IDENTIFIER): the app uses it, the tunnel
+        // extension derives $(APP_ID).tunnel, so a global override cannot
+        // collapse both targets onto one bundle ID.
+        args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "APP_ID=\(cfg.bundleID)",
                  "MB_SERVER_URL=\(cfg.serverURL)", "build"]
 
         let lines = LineBuffer()

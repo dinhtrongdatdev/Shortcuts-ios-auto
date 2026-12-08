@@ -26,6 +26,8 @@ type PersistentData struct {
 	Telemetry []models.TelemetryLog `json:"telemetry"`
 	// Listens counts the tracks listened to today (see ListenStats).
 	Listens ListenStats `json:"listens"`
+	// SOCKS5 proxy endpoints managed by the admin.
+	Proxies []models.ProxyEndpoint `json:"proxies"`
 }
 
 // Store keeps everything in memory and persists it to one JSON file.

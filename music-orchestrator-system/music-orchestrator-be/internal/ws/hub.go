@@ -100,6 +100,8 @@ type clientMessage struct {
 	// Why a platform cannot play ("platform_status" messages, app v4.6+,
 	// with State "error"): only "not_installed" so far.
 	Reason string `json:"reason"`
+	// Proxy tunnel status ("proxy_status" messages, app v4.7+).
+	ExitIP string `json:"exit_ip"`
 	models.TelemetryLog
 }
 
@@ -213,6 +215,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 			caps.Playback = true
 		case "identify":
 			caps.Identify = true
+		case "proxy":
+			caps.Proxy = true
 		}
 	}
 
@@ -285,6 +289,17 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 
 	if h.OnDeviceConnected != nil {
 		go h.OnDeviceConnected(deviceID)
+	}
+
+	if cfg := h.store.ProxyConfigForDevice(deviceID); cfg != nil {
+		go func() {
+			_ = h.SendCommand(deviceID, models.CommandPayload{
+				TaskID:    fmt.Sprintf("proxy_reconnect_%d", time.Now().UnixMilli()),
+				Action:    models.ActionSetProxy,
+				Proxy:     cfg,
+				Timestamp: time.Now().UnixMilli(),
+			})
+		}()
 	}
 }
 
@@ -417,6 +432,9 @@ func (c *Client) handleMessage(raw []byte) {
 		return
 	case models.PlatformStatusType:
 		c.handlePlatformStatus(msg, now)
+		return
+	case "proxy_status":
+		c.hub.store.SetDeviceTunnelStatus(c.deviceID, msg.State, msg.ExitIP, now)
 		return
 	}
 	if msg.Action == "" {

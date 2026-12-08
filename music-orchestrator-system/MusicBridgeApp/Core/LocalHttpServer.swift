@@ -19,6 +19,10 @@ final class LocalHttpServer: ObservableObject {
     /// Called when Shortcuts is handed a Play/Pause toggle, with the state
     /// the music should end up in (any thread).
     var onToggle: ((Bool) -> Void)?
+    /// Whether the proxy tunnel is required and ready. Returns true if no
+    /// proxy is assigned, or the tunnel is connected. When false, open_url
+    /// commands are held (fail-closed).
+    var proxyReady: (() -> Bool)?
 
     private let commandQueue: CommandQueue
     private let port: NWEndpoint.Port
@@ -284,6 +288,17 @@ final class LocalHttpServer: ObservableObject {
             return
         }
         if let command = commandQueue.dequeueIfAvailable() {
+            if shouldHoldBack(command) {
+                commandQueue.putBack(command)
+                if Date() >= deadline {
+                    respond("wait", contentType: "text/plain", on: connection)
+                    return
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1) { [weak self] in
+                    self?.holdForCommand(rid: rid, until: deadline, held: held, on: connection)
+                }
+                return
+            }
             guard let line = shortcutLine(for: command) else {
                 // Nothing for Shortcuts to do (e.g. "pause" while already
                 // paused): report it done and keep holding for the next one.
@@ -316,6 +331,13 @@ final class LocalHttpServer: ObservableObject {
     /// to do. "play" and "pause" press the Play/Pause toggle only when the
     /// music is in the other state (or the state is unknown). "stop" only
     /// clears the queue, which CommandQueue already did.
+    /// Whether this command should be held back (put back in the queue)
+    /// rather than served or dispatched. True when open_url needs a proxy
+    /// tunnel that is not connected yet.
+    private func shouldHoldBack(_ command: ActionPayload) -> Bool {
+        command.action == "open_url" && proxyReady?() == false
+    }
+
     private func shortcutLine(for command: ActionPayload) -> String? {
         switch command.action {
         case "open_url":
@@ -376,6 +398,10 @@ final class LocalHttpServer: ObservableObject {
         }
         notePoll()
         while let cmd = commandQueue.dequeueIfAvailable() {
+            if shouldHoldBack(cmd) {
+                commandQueue.putBack(cmd)
+                return encode(ActionPayload.waitDefault(pollSec: commandQueue.pollSec))
+            }
             guard let line = shortcutLine(for: cmd) else {
                 dispatch(cmd)
                 continue
