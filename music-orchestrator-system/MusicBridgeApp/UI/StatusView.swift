@@ -288,6 +288,9 @@ struct StatusView: View {
             proxyTunnel.onStateChange = { [weak wsManager] state, exitIP in
                 wsManager?.sendProxyStatus(state: state.rawValue, exitIP: exitIP)
             }
+            proxyTunnel.serverLostSince = { [weak wsManager] in
+                wsManager?.disconnectedSince
+            }
             localServer.proxyReady = { [weak proxyTunnel] in
                 guard let tunnel = proxyTunnel else { return true }
                 return tunnel.state == .disconnected || tunnel.state == .connected

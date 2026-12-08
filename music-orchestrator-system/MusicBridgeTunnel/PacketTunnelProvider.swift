@@ -89,7 +89,16 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    /// {"fetch": url}: a GET from here, outside the tunnel. Under the kill
+    /// switch the app reaches the backend only through the proxy; with the
+    /// proxy dead it asks the backend this way which proxy to use now
+    /// (GET /api/v1/device/proxy). Answers {"status": code, "body": text},
+    /// status 0 when there was no answer. Anything else: the engine's stats.
     override func handleAppMessage(_ messageData: Data) async -> Data? {
+        if let request = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any],
+           let target = request["fetch"] as? String, let url = URL(string: target) {
+            return await Self.fetchOutsideTunnel(url)
+        }
         let isRunning = engineRunning
         var tx = 0, txBytes = 0, rx = 0, rxBytes = 0
         if isRunning { hev_socks5_tunnel_stats(&tx, &txBytes, &rx, &rxBytes) }
@@ -97,6 +106,29 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                      "tx_packets": tx, "tx_bytes": txBytes,
                      "rx_packets": rx, "rx_bytes": rxBytes]
         return try? JSONSerialization.data(withJSONObject: stats)
+    }
+
+    /// Connections this extension makes never enter its own tunnel, kill
+    /// switch or not: this leaves from the iPhone's own IP.
+    private static let directSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config)
+    }()
+
+    private static func fetchOutsideTunnel(_ url: URL) async -> Data? {
+        var status = 0
+        var body = ""
+        do {
+            let (data, response) = try await directSession.data(from: url)
+            status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            body = String(decoding: data.prefix(64 * 1024), as: UTF8.self)
+        } catch {
+            body = error.localizedDescription
+        }
+        return try? JSONSerialization.data(withJSONObject: ["status": status, "body": body])
     }
 
     // MARK: - Routes

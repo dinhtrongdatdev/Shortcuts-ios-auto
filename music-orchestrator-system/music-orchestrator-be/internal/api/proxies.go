@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/netutil"
 	"music-orchestrator-be/internal/proxycheck"
 	"music-orchestrator-be/internal/store"
 )
@@ -278,6 +279,38 @@ func proxyAssignMessage(dev *models.Device, proxyName string) string {
 		return fmt.Sprintf("Đã gỡ proxy khỏi máy '%s': traffic ra trực tiếp qua Wi-Fi.", dev.Label())
 	}
 	return fmt.Sprintf("Đã gán proxy '%s' cho máy '%s'.", proxyName, dev.Label())
+}
+
+// DeviceProxy tells a phone which proxy to use now, asked by its VPN
+// extension outside the tunnel (app 5.1+). Under the kill switch the app
+// reaches the server through its proxy, so a dead proxy cuts it off and
+// set_proxy cannot reach it: the extension asks here instead, and the app
+// moves to the proxy assigned meanwhile.
+//
+//	200 {"enabled": false}: no proxy, turn the VPN off.
+//	200 config:             the proxy to use.
+//	204:                    its proxy does not work now; keep the VPN (and
+//	                        the kill switch) as it is.
+//
+// The request comes from the phone's own IP, noted as its native one.
+func (h *Handler) DeviceProxy(w http.ResponseWriter, r *http.Request) {
+	deviceID := r.URL.Query().Get("device_id")
+	dev, ok := h.store.GetDevice(deviceID)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown device"})
+		return
+	}
+	h.store.UpsertDevice(deviceID, "", "", netutil.ClientIP(r))
+	if dev.ProxyID == "" {
+		writeJSON(w, http.StatusOK, models.ProxyConfig{Enabled: false})
+		return
+	}
+	cfg := h.store.ProxyConfigForDevice(deviceID)
+	if cfg == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, cfg)
 }
 
 func (h *Handler) pushProxyToDevice(deviceID string, enabled bool) {

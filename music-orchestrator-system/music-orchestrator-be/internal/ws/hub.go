@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -227,9 +228,17 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The app reaches the server outside its proxy tunnel, so this is the
-	// iPhone's own public address (its Wi-Fi's).
-	h.store.UpsertDevice(deviceID, deviceName, osVer, netutil.ClientIP(r))
+	// Up to app 5.0 the app reaches the server outside its proxy tunnel, so
+	// this is the iPhone's own public address (its Wi-Fi's). From 5.1 (kill
+	// switch) it comes through the proxy while the VPN is up: the own
+	// address is then the one the VPN extension asks from, outside the
+	// tunnel (api.DeviceProxy).
+	remoteIP := netutil.ClientIP(r)
+	if dev, ok := h.store.GetDevice(deviceID); ok && dev.ProxyID != "" &&
+		dev.TunnelState == models.TunnelConnected && viaProxy(appVer) {
+		remoteIP = ""
+	}
+	h.store.UpsertDevice(deviceID, deviceName, osVer, remoteIP)
 	h.store.SetDeviceClient(deviceID, appVer, caps)
 	client := &Client{
 		hub:      h,
@@ -484,4 +493,18 @@ func (c *Client) writePump() {
 			}
 		}
 	}
+}
+
+// viaProxy says whether an app of this version reaches the server through
+// its proxy while its VPN is up: 5.1 and later, whose VPN has a kill switch
+// that sends all traffic into the tunnel.
+func viaProxy(appVer string) bool {
+	major, rest, _ := strings.Cut(appVer, ".")
+	minor, _, _ := strings.Cut(rest, ".")
+	ma, err1 := strconv.Atoi(major)
+	mi, err2 := strconv.Atoi(minor)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return ma > 5 || ma == 5 && mi >= 1
 }

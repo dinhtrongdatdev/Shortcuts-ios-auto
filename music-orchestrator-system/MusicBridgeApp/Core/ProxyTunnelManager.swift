@@ -12,12 +12,13 @@ import NetworkExtension
 /// - On demand: iOS starts the tunnel again by itself after a failure, a
 ///   network change or a reboot, reading the proxy from providerConfiguration.
 /// - iOS ignores the tunnel's excluded routes then, so the app's link to the
-///   backend goes through the proxy too: a dead proxy takes the phone offline
-///   until the proxy works again (the backend holds it and alerts either way).
+///   backend goes through the proxy too: a dead proxy cuts it, and set_proxy
+///   can no longer come. Only the VPN extension's own connections stay
+///   outside the tunnel: while the backend is unreachable, the extension
+///   asks it which proxy to use (askServerOutsideTunnel), so a proxy
+///   assigned on the dashboard meanwhile, or none, still reaches the phone.
 ///   Local networks stay native (excludeLocalNetworks), so a backend on the
-///   LAN stays reachable. To rescue a phone stuck on a dead proxy, assign a
-///   working proxy on the dashboard, then turn the VPN off in Settings: the
-///   app reconnects and starts the VPN on the new proxy.
+///   LAN stays reachable.
 final class ProxyTunnelManager: ObservableObject {
     enum TunnelState: String {
         case disconnected
@@ -50,9 +51,11 @@ final class ProxyTunnelManager: ObservableObject {
 
     init() {
         loadManager()
+        startServerChecks()
     }
 
     deinit {
+        serverCheckTimer?.invalidate()
         if let obs = statusObserver {
             NotificationCenter.default.removeObserver(obs)
         }
@@ -251,13 +254,18 @@ final class ProxyTunnelManager: ObservableObject {
 
     // MARK: - Start / stop
 
-    private func startTunnel(_ config: ProxyConfig) {
-        let proxy: [String: NSObject] = [
+    /// The proxy as the extension reads it (options, providerConfiguration).
+    private static func proxySettings(_ config: ProxyConfig) -> [String: NSObject] {
+        [
             "host": (config.host ?? "") as NSString,
             "port": NSNumber(value: config.port ?? 0),
             "username": (config.username ?? "") as NSString,
             "password": (config.password ?? "") as NSString,
         ]
+    }
+
+    private func startTunnel(_ config: ProxyConfig) {
+        let proxy = Self.proxySettings(config)
         withManager(create: true) { [weak self] mgr in
             guard let self = self, let mgr = mgr else { return }
             let status = mgr.connection.status
@@ -358,7 +366,77 @@ final class ProxyTunnelManager: ObservableObject {
         }
         if changed {
             onStateChange?(newState, exitIP)
+            if newState == .connected {
+                // Lets the backend know the phone's own IP, which it no
+                // longer sees on the socket (through the proxy now).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    self?.askServerOutsideTunnel()
+                }
+            }
         }
+    }
+
+    // MARK: - The backend, outside the tunnel
+
+    /// Since when the backend has been unreachable; nil while connected or
+    /// when no connection is wanted. Set by StatusView (WebSocketManager).
+    var serverLostSince: (() -> Date?)?
+    /// How long the backend may be unreachable while the tunnel runs before
+    /// it is asked outside the tunnel, and how often after.
+    static let serverCheckSec: TimeInterval = 15
+    private var serverCheckTimer: Timer?
+    private var askingServer = false
+
+    private func startServerChecks() {
+        serverCheckTimer = Timer.scheduledTimer(withTimeInterval: Self.serverCheckSec, repeats: true) { [weak self] _ in
+            guard let self = self, let since = self.serverLostSince?(),
+                  Date().timeIntervalSince(since) >= Self.serverCheckSec else { return }
+            self.askServerOutsideTunnel()
+        }
+    }
+
+    /// Under the kill switch the app reaches the backend only through the
+    /// proxy, so with the proxy dead it can no longer receive set_proxy. The
+    /// VPN extension, whose own connections stay outside the tunnel, asks
+    /// the backend which proxy to use now (GET /api/v1/device/proxy); a new
+    /// one is applied as if set_proxy had come, and "none" turns the VPN off.
+    func askServerOutsideTunnel() {
+        guard !askingServer, let session = manager?.connection as? NETunnelProviderSession,
+              Self.isRunning(session.status),
+              var url = URLComponents(string: BackendConfig.url + "/api/v1/device/proxy") else { return }
+        url.queryItems = [
+            URLQueryItem(name: "device_id", value: DeviceIdentity.id),
+            URLQueryItem(name: "token", value: BackendConfig.token),
+        ]
+        guard let target = url.url?.absoluteString,
+              let message = try? JSONSerialization.data(withJSONObject: ["fetch": target]) else { return }
+        askingServer = true
+        do {
+            try session.sendProviderMessage(message) { [weak self] reply in
+                DispatchQueue.main.async {
+                    self?.askingServer = false
+                    self?.serverAnswered(reply)
+                }
+            }
+        } catch {
+            askingServer = false
+        }
+    }
+
+    private func serverAnswered(_ reply: Data?) {
+        // 204: the phone's proxy does not work now and none other is
+        // assigned: keep the tunnel and the kill switch as they are.
+        guard let reply = reply,
+              let answer = try? JSONSerialization.jsonObject(with: reply) as? [String: Any],
+              answer["status"] as? Int == 200,
+              let body = (answer["body"] as? String)?.data(using: .utf8),
+              let config = try? JSONDecoder().decode(ProxyConfig.self, from: body) else { return }
+        if config.enabled,
+           let saved = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
+           NSDictionary(dictionary: saved).isEqual(to: Self.proxySettings(config)) {
+            return // the proxy in use
+        }
+        apply(config)
     }
 
     // MARK: - Exit IP verification

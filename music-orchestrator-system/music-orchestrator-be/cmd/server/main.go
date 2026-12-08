@@ -121,6 +121,7 @@ func main() {
 	mux.HandleFunc("GET /ws", authMgr.RequireDeviceAPI(hub.ServeWS))
 	mux.HandleFunc("POST /api/v1/device/register", authMgr.RequireDeviceAPI(h.RegisterDevice))
 	mux.HandleFunc("POST /api/v1/device/telemetry", authMgr.RequireDeviceAPI(h.PostTelemetry))
+	mux.HandleFunc("GET /api/v1/device/proxy", authMgr.RequireDeviceAPI(h.DeviceProxy))
 
 	// Admin Protected APIs (Protected by Admin Session Cookie)
 	mux.HandleFunc("POST /api/v1/auth/logout", authMgr.RequireAdminAPI(h.Logout))
