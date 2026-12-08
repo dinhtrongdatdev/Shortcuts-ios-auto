@@ -65,15 +65,24 @@ enum CLI {
 
     private static var teamID: String {
         let saved = UserDefaults.standard.string(forKey: "teamID") ?? ""
-        return saved.isEmpty ? (Signing.xcodeTeams().first?.id ?? "") : saved
+        return saved.isEmpty ? (Signing.xcodeTeams().teams.first?.id ?? "") : saved
     }
 
     static func check() async {
         print("Thư mục app: \(appDir)")
         print("xcodegen: \(Tools.xcodegen ?? "không có")")
         print("pymobiledevice3: \(Tools.pymobiledevice3 ?? "không có")")
-        let teams = Signing.xcodeTeams()
-        print("Team trong Xcode: \(teams.count)" + (teams.isEmpty ? "" : " (" + teams.map { $0.isFree ? "miễn phí" : "trả phí" }.joined(separator: ", ") + ")"))
+        var list = Signing.xcodeTeams()
+        if list.accountsWithoutTeams > 0 || CommandLine.arguments.contains("--refresh-teams") {
+            print("Hỏi Apple danh sách team (\(list.accountsWithoutTeams) trong \(list.accounts.count) tài khoản chưa có team)…")
+            let started = Date()
+            if let problem = await Pipeline.refreshTeams(appDir) { print("  lỗi: \(problem)") }
+            print("  xong sau \(Int(Date().timeIntervalSince(started))) giây")
+            list = Signing.xcodeTeams()
+        }
+        let teams = list.teams
+        print("Tài khoản trong Xcode: \(list.accounts.count), chưa có team: \(list.accountsWithoutTeams)")
+        print("Team: \(teams.count)" + (teams.isEmpty ? "" : " (" + teams.map { $0.isFree ? "miễn phí" : "trả phí" }.joined(separator: ", ") + ")"))
         let (devices, problems) = await DeviceScanner.scan()
         print("iPhone đang cắm: \(devices.count)")
         for d in devices {

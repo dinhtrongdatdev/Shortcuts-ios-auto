@@ -116,8 +116,12 @@ final class Pipeline: @unchecked Sendable {
             var msg = "Build lỗi" + (r.timedOut ? " (quá 20 phút)" : "") + ". Log đầy đủ: \(logPath)"
             let errors = lines.all.filter { $0.contains("error:") }.suffix(6)
             if !errors.isEmpty { msg += "\n" + errors.joined(separator: "\n") }
-            if lines.all.contains(where: { $0.contains("No Accounts") || $0.contains("No account for team") }) {
-                msg += "\nXcode chưa đăng nhập tài khoản của team này: Xcode › Settings › Accounts."
+            let has = { (text: String) in lines.all.contains { $0.range(of: text, options: .caseInsensitive) != nil } }
+            if has("No Accounts") || has("No Account for Team") {
+                msg += "\nXcode chưa đăng nhập tài khoản của team này (hoặc phiên đăng nhập đã hết): Xcode › Settings › Accounts."
+            }
+            if has("cannot be registered to your development team") || has("is not available") {
+                msg += "\nBundle ID \(Signing.appBundleID) đã thuộc một team khác (ví dụ team miễn phí cũ), nên team này không đăng ký được."
             }
             if udid != nil, lines.all.contains(where: { $0.contains("Unable to find a destination") }) {
                 msg += "\nXcode chưa dùng được iPhone này: mở khoá máy, bấm Tin cậy, bật Developer Mode (Cài đặt › Quyền riêng tư & Bảo mật), rồi thử lại."
@@ -126,6 +130,37 @@ final class Pipeline: @unchecked Sendable {
         }
         log("   Build xong sau \(Int(Date().timeIntervalSince(started))) giây.")
         return try describe(cfg)
+    }
+
+    /// A team ID none of the Apple IDs has.
+    private static let noTeam = "0000000000"
+
+    /// Makes xcodebuild ask Apple for the teams of every Apple ID in Xcode
+    /// and keep them where Signing.xcodeTeams reads them. A build for a team
+    /// none of them has does that, then stops within seconds, before
+    /// compiling and without changing anything on the accounts. Returns nil
+    /// when it worked, else what went wrong.
+    static func refreshTeams(_ appDir: String) async -> String? {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: appDir + "/MusicBridgeApp.xcodeproj") {
+            guard fm.fileExists(atPath: appDir + "/project.yml"), let xcodegen = Tools.xcodegen else {
+                return "cần thư mục MusicBridgeApp (có project.yml) và xcodegen"
+            }
+            let gen = await Shell.run(xcodegen, ["generate", "--quiet"], cwd: appDir, timeout: 120)
+            guard gen.ok else { return "xcodegen lỗi: " + gen.tail(3) }
+        }
+        let derived = fm.temporaryDirectory.appendingPathComponent("mbi-teams-\(UUID().uuidString)").path
+        defer { try? fm.removeItem(atPath: derived) }
+        let r = await Shell.run(Tools.xcrun, [
+            "xcodebuild", "-project", "MusicBridgeApp.xcodeproj", "-scheme", "MusicBridgeApp",
+            "-configuration", "Debug", "-destination", "generic/platform=iOS", "-derivedDataPath", derived,
+            "-allowProvisioningUpdates", "DEVELOPMENT_TEAM=\(noTeam)", "build",
+        ], cwd: appDir, timeout: 180)
+        let text = r.out + "\n" + r.err
+        if text.range(of: "No Account for Team", options: .caseInsensitive) != nil { return nil }
+        if r.timedOut { return "xcodebuild chạy quá 3 phút" }
+        let errors = text.split(separator: "\n").filter { $0.contains("error:") }.suffix(3)
+        return errors.isEmpty ? "xcodebuild không trả lời như mọi khi:\n" + r.tail(3) : errors.joined(separator: "\n")
     }
 
     /// Reads the built app: bundle ID, server, version, profile.

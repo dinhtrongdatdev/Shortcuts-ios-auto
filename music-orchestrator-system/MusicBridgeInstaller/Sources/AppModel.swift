@@ -71,6 +71,12 @@ final class AppModel: ObservableObject {
     nonisolated static let productionURL = "https://music.amz.pw"
 
     @Published var teams: [Team] = []
+    /// Apple IDs signed in to Xcode, and how many of them have no teams
+    /// listed yet.
+    @Published var accountCount = 0
+    @Published var accountsWithoutTeams = 0
+    /// Asking Apple for the teams (Pipeline.refreshTeams).
+    @Published var loadingTeams = false
     @Published var teamID: String { didSet { save(); refreshProfile() } }
     @Published var serverChoice: ServerChoice { didSet { save() } }
     @Published var customServer: String { didSet { save() } }
@@ -92,6 +98,9 @@ final class AppModel: ObservableObject {
 
     private lazy var pipeline = Pipeline(log: { [weak self] line in self?.logFromAnyThread(line) })
     private var started = false
+    /// Sets of Apple IDs whose teams were asked for without the Tải lại
+    /// button, so switching back to this app does not ask again and again.
+    private var askedTeamsFor: Set<String> = []
 
     init() {
         let d = UserDefaults.standard
@@ -159,7 +168,7 @@ final class AppModel: ObservableObject {
 
     /// Whether the Cài buttons work: nothing running, a team and a usable
     /// server chosen.
-    var canInstall: Bool { !busy && !teamID.isEmpty && serverProblem == nil }
+    var canInstall: Bool { !busy && !loadingTeams && !teamID.isEmpty && serverProblem == nil }
 
     func chooseAppDir() {
         let panel = NSOpenPanel()
@@ -197,10 +206,46 @@ final class AppModel: ObservableObject {
         append("Thêm tài khoản: trong Xcode bấm Xcode › Settings… (⌘,) › Accounts › + › Apple ID, đăng nhập, rồi quay lại đây (danh sách tự tải lại).")
     }
 
-    func reloadTeams() {
-        teams = Signing.xcodeTeams()
+    /// Reads the teams Xcode and xcodebuild keep. With askApple (the Tải lại
+    /// button), or when an Apple ID in Xcode has no teams listed yet (just
+    /// added), also asks Apple for them.
+    func reloadTeams(askApple: Bool = false) {
+        let list = showTeams(Signing.xcodeTeams())
+        let accounts = list.accounts.sorted().joined(separator: ",")
+        if askApple || (list.accountsWithoutTeams > 0 && !askedTeamsFor.contains(accounts)) {
+            askedTeamsFor.insert(accounts)
+            Task { await fetchTeams() }
+        }
+    }
+
+    @discardableResult
+    private func showTeams(_ list: TeamList) -> TeamList {
+        teams = list.teams
+        accountCount = list.accounts.count
+        accountsWithoutTeams = list.accountsWithoutTeams
         if selectedTeam == nil { teamID = teams.first?.id ?? "" }
         refreshProfile()
+        return list
+    }
+
+    /// Asks Apple, through xcodebuild, for the teams of every Apple ID in
+    /// Xcode: an account just added in Xcode › Settings › Accounts has none
+    /// listed until then.
+    func fetchTeams() async {
+        guard !loadingTeams, !busy else { return }
+        loadingTeams = true
+        defer { loadingTeams = false }
+        let before = Set(teams.map(\.id))
+        append("▶︎ Hỏi Apple danh sách team của \(accountCount) tài khoản trong Xcode")
+        let problem = await Pipeline.refreshTeams(appDir)
+        let list = showTeams(Signing.xcodeTeams())
+        if let problem { append("   Không tải được danh sách team: \(problem)") }
+        let added = list.teams.filter { !before.contains($0.id) }
+        added.forEach { append("   Team mới: \($0.label)") }
+        if problem == nil && added.isEmpty { append("   Không có team mới (\(list.teams.count) team).") }
+        if list.accountsWithoutTeams > 0 {
+            append("   \(list.accountsWithoutTeams) tài khoản trong Xcode vẫn chưa có team: mở Xcode › Settings › Accounts xem tài khoản đó còn đăng nhập không.")
+        }
     }
 
     /// The newest profile of the team for MusicBridgeApp: the one in the last
