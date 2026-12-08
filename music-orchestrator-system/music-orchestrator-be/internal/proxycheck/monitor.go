@@ -31,6 +31,8 @@ func NewMonitor(st *store.Store, checkURL string) *Monitor {
 	}
 }
 
+// AlertFunc is told when an assigned proxy goes dead (status PROXY_DEAD)
+// or works again (PROXY_LIVE): once per change, not on every check.
 type AlertFunc func(proxyName, deviceLabel, status, message string)
 
 func (m *Monitor) Run(ctx context.Context, alertFn AlertFunc) {
@@ -54,14 +56,16 @@ func (m *Monitor) checkAssigned(ctx context.Context, alertFn AlertFunc) {
 		}
 		result := Check(ctx, p.Host, p.Port, p.Username, p.Password, m.checkURL)
 		now := time.Now()
+		// The status before this check: a change is reported once (the
+		// proxy may also have been marked dead by a phone's worker).
+		wasDead := p.Status == models.ProxyStatusDead
 		if result.Status == models.ProxyStatusLive {
-			wasDown := m.failures[p.ID] >= 2
 			m.failures[p.ID] = 0
 			m.store.UpdateProxyHealth(p.ID, result.Status, result.ExitIP, "", result.LatencyMs, now)
-			if wasDown && alertFn != nil {
+			if wasDead && alertFn != nil {
 				deviceLabel := m.deviceLabels(p.AssignedDeviceIDs)
 				alertFn(p.Name, deviceLabel, "PROXY_LIVE",
-					fmt.Sprintf("SOCKS5 proxy '%s' (%s:%d) trở lại live (IP: %s, %dms)", p.Name, p.Host, p.Port, result.ExitIP, result.LatencyMs))
+					fmt.Sprintf("Proxy '%s' (%s:%d) hoạt động lại (IP %s, %dms): các máy dùng nó chạy tiếp (%s).", p.Name, p.Host, p.Port, result.ExitIP, result.LatencyMs, deviceLabel))
 			}
 			continue
 		}
@@ -71,10 +75,10 @@ func (m *Monitor) checkAssigned(ctx context.Context, alertFn AlertFunc) {
 			continue
 		}
 		m.store.UpdateProxyHealth(p.ID, models.ProxyStatusDead, "", result.Error, result.LatencyMs, now)
-		if alertFn != nil {
+		if !wasDead && alertFn != nil {
 			deviceLabel := m.deviceLabels(p.AssignedDeviceIDs)
 			alertFn(p.Name, deviceLabel, "PROXY_DEAD",
-				fmt.Sprintf("SOCKS5 proxy '%s' (%s:%d) assigned to '%s' is dead: %s", p.Name, p.Host, p.Port, deviceLabel, result.Error))
+				fmt.Sprintf("Proxy '%s' (%s:%d) không kết nối được (%s): các máy dùng nó tạm dừng (%s).", p.Name, p.Host, p.Port, result.Error, deviceLabel))
 		}
 	}
 }

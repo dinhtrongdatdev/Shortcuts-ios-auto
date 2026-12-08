@@ -62,16 +62,20 @@ type Engine struct {
 	// rotator is nil until SetIPRotator: phones then open albums again
 	// from the IP they played them from (see freshIP).
 	rotator IPRotator
+	// checkProxy checks a phone's proxy when its music stopped on its own
+	// (proxyBroken). Tests replace it.
+	checkProxy ProxyChecker
 	// unit is the real length of one rule "second". Tests shrink it.
 	unit time.Duration
 }
 
 func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
 	e := &Engine{
-		workers: make(map[string]worker),
-		store:   st,
-		hub:     hub,
-		unit:    time.Second,
+		workers:    make(map[string]worker),
+		store:      st,
+		hub:        hub,
+		checkProxy: defaultProxyChecker,
+		unit:       time.Second,
 	}
 	return e
 }
@@ -542,6 +546,7 @@ const (
 	albumStopped                  // worker cancelled or device gone
 	albumPlatformOff              // its platform was turned off for the phone mid-play
 	albumGroupOff                 // its group was switched off mid-play
+	albumProxyDown                // the phone's proxy or VPN failed: hold (proxyhold.go)
 )
 
 func outcomeOf(res dispatchResult) albumOutcome {
@@ -690,6 +695,15 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		rule := item.Rule
 		rule.Normalize(item.Platform)
 
+		// A phone on a proxy that does not work, or whose VPN is not
+		// connected, holds: it never plays through its own IP.
+		if d, ok := e.store.GetDevice(deviceID); ok && proxyNotReady(d) != "" {
+			if !e.holdForProxy(ctx, deviceID, "") {
+				return
+			}
+			continue
+		}
+
 		if wait, ok := e.freshIP(ctx, deviceID, item, &rotateFailLogged); !ok {
 			if !e.sleep(ctx, wait) {
 				return
@@ -732,6 +746,12 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 			}
 		case albumGroupOff:
 			if !e.pauseGroupOff(ctx, deviceID, item) {
+				return
+			}
+		case albumProxyDown:
+			// Not the album's fault nor its platform's: hold, then open
+			// it again from the start.
+			if !e.holdForProxy(ctx, deviceID, item.Title) {
 				return
 			}
 		case albumFailed:
@@ -1125,7 +1145,8 @@ func (e *Engine) stoppedFor(deviceID string, run *albumRun) time.Duration {
 // albumStillWanted reports whether the album playing may go on, else why
 // not: albumChanged when it left the list, albumGroupOff when its group was
 // switched off, albumPlatformOff when its platform was turned off for the
-// phone on the dashboard or paused for errors.
+// phone on the dashboard or paused for errors, albumProxyDown when the
+// phone's proxy or VPN failed.
 func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome, bool) {
 	if !e.store.HasCatalogItem(run.item.ID) {
 		return albumChanged, false
@@ -1133,8 +1154,13 @@ func (e *Engine) albumStillWanted(deviceID string, run *albumRun) (albumOutcome,
 	if !e.store.GroupEnabled(run.item.GroupID) {
 		return albumGroupOff, false
 	}
-	if dev, ok := e.store.GetDevice(deviceID); ok && !dev.PlatformUsable(run.item.Platform, time.Now()) {
-		return albumPlatformOff, false
+	if dev, ok := e.store.GetDevice(deviceID); ok {
+		if !dev.PlatformUsable(run.item.Platform, time.Now()) {
+			return albumPlatformOff, false
+		}
+		if e.proxyLost(dev, time.Now()) != "" {
+			return albumProxyDown, false
+		}
 	}
 	return 0, true
 }
@@ -1289,6 +1315,10 @@ func (e *Engine) listen(ctx context.Context, deviceID string, run *albumRun, sec
 		if paused < e.secs(reopenAfterSec) {
 			continue
 		}
+		// Music stopped on its own: a proxy that does not work explains it.
+		if e.proxyBroken(ctx, deviceID) {
+			return albumProxyDown, false
+		}
 		if run.reopens >= maxReopens {
 			e.logEvent(deviceID, run.task, run.item.Platform, "MUSIC_STILL_STOPPED", "WARN",
 				fmt.Sprintf("Nhạc vẫn dừng sau %d lần mở lại album '%s': chuyển sang album kế tiếp và thử tiếp. Nếu cứ lặp lại, kiểm tra iPhone (app nhạc, tài khoản, mạng).",
@@ -1349,29 +1379,10 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		}
 	}
 
-	if dev.ProxyID != "" && (dev.ProxyStatus != models.ProxyStatusLive || dev.TunnelState != models.TunnelConnected) {
-		reason := "proxy dead"
-		if dev.ProxyStatus == models.ProxyStatusLive {
-			reason = "tunnel " + dev.TunnelState
-		}
-		e.setState(deviceID, fmt.Sprintf("Tạm dừng: %s — chờ kết nối proxy", reason))
-		e.logEvent(deviceID, albumTask, item.Platform, "PROXY_GUARD", "BLOCKED",
-			fmt.Sprintf("Chặn open_url cho '%s': %s (proxy=%s)", item.Title, reason, dev.ProxyID))
-		for i := 0; i < 10; i++ {
-			if !e.sleep(ctx, 6) {
-				return albumStopped
-			}
-			dev, _ = e.store.GetDevice(deviceID)
-			if dev.ProxyID == "" || (dev.ProxyStatus == models.ProxyStatusLive && dev.TunnelState == models.TunnelConnected) {
-				break
-			}
-		}
-		dev, _ = e.store.GetDevice(deviceID)
-		if dev.ProxyID != "" && (dev.ProxyStatus != models.ProxyStatusLive || dev.TunnelState != models.TunnelConnected) {
-			e.logEvent(deviceID, albumTask, item.Platform, "PROXY_GUARD", "TIMEOUT",
-				fmt.Sprintf("Hết thời gian chờ proxy cho '%s': vẫn chưa sẵn sàng sau 60 giây", item.Title))
-			return albumFailed
-		}
+	// The proxy or VPN may have failed since runLoop looked: hold
+	// (runLoop) rather than open the album through the phone's own IP.
+	if d, ok := e.store.GetDevice(deviceID); ok && proxyNotReady(d) != "" {
+		return albumProxyDown
 	}
 
 	e.store.UpdateDeviceProgress(deviceID, func(d *models.Device) {
@@ -1505,6 +1516,9 @@ func (e *Engine) playAlbum(ctx context.Context, rng *rand.Rand, deviceID string,
 		of = fmt.Sprintf("/%d", item.TotalTracks)
 	}
 	if e.neverPlayed(deviceID, run) {
+		if e.proxyBroken(ctx, deviceID) {
+			return albumProxyDown
+		}
 		e.logEvent(deviceID, albumTask, item.Platform, "ALBUM_NOT_PLAYED", "WARN",
 			fmt.Sprintf("Hết giờ nghe album '%s' (%d%s bài) mà nhạc chưa phát lần nào (iPhone báo nhạc dừng): tính là album không phát. Nếu cứ lặp lại, kiểm tra tài khoản %s trên iPhone.",
 				item.Title, tracks, of, models.PlatformLabel(item.Platform)))

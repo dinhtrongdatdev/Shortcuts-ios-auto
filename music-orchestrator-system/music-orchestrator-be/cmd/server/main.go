@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"embed"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"music-orchestrator-be/internal/alert"
 	"music-orchestrator-be/internal/api"
@@ -68,15 +70,22 @@ func main() {
 	// Network alerts: a Telegram bot reports phones that stay disconnected.
 	telegram := alert.Telegram{BaseURL: cfg.TelegramAPIURL}
 	go alert.NewMonitor(st, telegram).Run(context.Background())
-	// SOCKS5 proxy health monitor: checks assigned proxies every 60s.
+	// SOCKS5 proxy health monitor: checks assigned proxies every 60s. A
+	// change goes to the log; the Telegram alert comes from the alert
+	// monitor above (once per outage, with its phones).
 	proxyMon := proxycheck.NewMonitor(st, "")
 	go proxyMon.Run(context.Background(), func(proxyName, deviceLabel, status, message string) {
 		log.Printf("[ProxyMonitor] %s %s: %s", status, proxyName, message)
-		settings := st.GetSettings()
-		if settings.AlertEnabled {
-			t := alert.TargetFromSettings(settings)
-			_ = telegram.Send(context.Background(), t, message)
+		level := "OK"
+		if status == "PROXY_DEAD" {
+			level = "WARN"
 		}
+		st.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("proxymon_%d", time.Now().UnixNano()),
+			Action:  status,
+			Status:  level,
+			Message: message,
+		})
 	})
 	// Track totals of Apple Music albums, for track counts in percent:
 	// looked up now for albums that lack one, and after each import or edit.

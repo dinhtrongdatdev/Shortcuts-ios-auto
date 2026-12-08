@@ -25,7 +25,13 @@ const (
 	// the same platform playing there again.
 	EventPlatformPaused = "platform_paused"
 	EventPlatformBack   = "platform_back"
-	EventTest           = "test"
+	// A proxy that phones use stopped working, or works again; a phone's
+	// VPN down past the threshold, or connected again (proxy.go).
+	EventProxyDown  = "proxy_down"
+	EventProxyBack  = "proxy_back"
+	EventTunnelDown = "tunnel_down"
+	EventTunnelBack = "tunnel_back"
+	EventTest       = "test"
 )
 
 // Message is one Telegram message: what happened, to which phones, and the
@@ -289,6 +295,12 @@ type Monitor struct {
 	// Platforms paused on a phone that were reported (or already paused
 	// when the server started), by platformKey, until they play again.
 	platforms map[string]platformAlert
+	// Dead proxies with phones that were reported (or already dead when
+	// the server started), by proxy ID, until they work again.
+	proxies map[string]proxyOutage
+	// Phones whose VPN outage was reported, with its start, until the VPN
+	// is connected again.
+	tunnels map[string]time.Time
 
 	// Messages go out one at a time, in order, so a group never sees
 	// "back online" after the next "offline" for the same phone.
@@ -310,7 +322,15 @@ func NewMonitor(st *store.Store, tg Telegram) *Monitor {
 		startedAt:    time.Now(),
 		alerted:      make(map[string]time.Time),
 		platforms:    make(map[string]platformAlert),
+		proxies:      make(map[string]proxyOutage),
+		tunnels:      make(map[string]time.Time),
 		queue:        make(chan job, 100),
+	}
+	// Likewise proxies already dead: only their recovery is reported.
+	for _, p := range st.AssignedProxies() {
+		if p.Status == models.ProxyStatusDead {
+			m.proxies[p.ID] = proxyOutage{name: p.Name, since: p.LastCheckedAt}
+		}
 	}
 	// Pauses saved from before the start were reported by the server that
 	// was running then: not again. That they end is still reported.
@@ -399,6 +419,16 @@ func (m *Monitor) check(ctx context.Context, now time.Time) {
 	}
 	for _, msg := range platformPausedMessages(paused, now) {
 		m.enqueue(ctx, target, msg)
+	}
+	proxyBack, proxyDown := m.checkProxies(devs, enabled, st.AlertOnRecovery, now)
+	tunnelBack, tunnelDown := m.checkTunnels(devs, enabled, st.AlertOnRecovery, threshold, now)
+	for _, msgs := range [][]Message{
+		proxyBackMessages(proxyBack, now), tunnelBackMessages(tunnelBack, now),
+		proxyDownMessages(proxyDown, now), tunnelDownMessages(tunnelDown, now),
+	} {
+		for _, msg := range msgs {
+			m.enqueue(ctx, target, msg)
+		}
 	}
 }
 
