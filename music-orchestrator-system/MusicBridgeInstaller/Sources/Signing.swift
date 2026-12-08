@@ -7,7 +7,16 @@ struct Team: Identifiable, Hashable {
     /// Personal Team of a free Apple ID: profiles last 7 days.
     var isFree: Bool
 
-    var label: String { "\(name) — \(id)" + (isFree ? " · miễn phí, profile 7 ngày" : "") }
+    var label: String { "\(name) — \(id)" + (isFree ? " · miễn phí, profile 7 ngày" : " · trả phí, profile 1 năm") }
+}
+
+/// The teams of the Apple IDs in Xcode, and how many of those Apple IDs have
+/// none listed yet (just added: nobody has asked Apple for their teams).
+struct TeamList {
+    var teams: [Team] = []
+    /// Identifiers of the Apple IDs signed in to Xcode.
+    var accounts: [String] = []
+    var accountsWithoutTeams = 0
 }
 
 /// The provisioning profile MusicBridgeApp is signed with: which iPhones it
@@ -27,19 +36,49 @@ struct ProfileInfo: Equatable {
 enum Signing {
     static let appBundleID = "com.musicbridge.MusicBridgeApp"
 
+    /// Xcode keeps its list of teams per Apple ID in its own settings, and
+    /// xcodebuild keeps another in com.apple.dt.xcodebuild: an Apple ID just
+    /// added in Xcode › Settings › Accounts shows only in the second, once a
+    /// build with -allowProvisioningUpdates has run (Pipeline.refreshTeams).
+    static let teamDomains = ["com.apple.dt.Xcode", "com.apple.dt.xcodebuild"]
+
+    /// A value of another app's settings as they are now: Xcode changes them
+    /// while this app runs, so the copy this process holds is refreshed first.
+    private static func setting(_ key: String, in domain: String) -> Any? {
+        CFPreferencesAppSynchronize(domain as CFString)
+        return CFPreferencesCopyAppValue(key as CFString, domain as CFString)
+    }
+
+    /// Identifiers of the Apple IDs signed in to Xcode.
+    static func xcodeAccounts() -> [String] {
+        guard let lists = setting("DVTDeveloperAccountManagerAppleIDLists", in: "com.apple.dt.Xcode") as? [String: Any]
+        else { return [] }
+        var ids: [String] = []
+        for case let list as [[String: Any]] in lists.values {
+            for case let id as String in list.map({ $0["identifier"] }) where !ids.contains(id) { ids.append(id) }
+        }
+        return ids
+    }
+
     /// Teams of the Apple IDs signed in to Xcode, paid teams first.
-    static func xcodeTeams() -> [Team] {
-        guard let byAccount = UserDefaults(suiteName: "com.apple.dt.Xcode")?
-            .dictionary(forKey: "IDEProvisioningTeamByIdentifier") else { return [] }
-        var teams: [Team] = []
-        for case let list as [[String: Any]] in byAccount.values {
-            for item in list {
-                guard let id = item["teamID"] as? String, !teams.contains(where: { $0.id == id }) else { continue }
-                teams.append(Team(id: id, name: item["teamName"] as? String ?? id,
-                                  isFree: item["isFreeProvisioningTeam"] as? Bool ?? false))
+    static func xcodeTeams() -> TeamList {
+        var list = TeamList(accounts: xcodeAccounts())
+        var listed = Set<String>()
+        for domain in teamDomains {
+            guard let byAccount = setting("IDEProvisioningTeamByIdentifier", in: domain) as? [String: Any] else { continue }
+            for (account, value) in byAccount {
+                guard let items = value as? [[String: Any]], !items.isEmpty else { continue }
+                listed.insert(account)
+                for item in items {
+                    guard let id = item["teamID"] as? String, !list.teams.contains(where: { $0.id == id }) else { continue }
+                    list.teams.append(Team(id: id, name: item["teamName"] as? String ?? id,
+                                           isFree: item["isFreeProvisioningTeam"] as? Bool ?? false))
+                }
             }
         }
-        return teams.sorted { ($0.isFree ? 1 : 0, $0.name) < ($1.isFree ? 1 : 0, $1.name) }
+        list.teams.sort { ($0.isFree ? 1 : 0, $0.name) < ($1.isFree ? 1 : 0, $1.name) }
+        list.accountsWithoutTeams = list.accounts.filter { !listed.contains($0) }.count
+        return list
     }
 
     /// Reads a .mobileprovision: the plist inside the CMS envelope is plain

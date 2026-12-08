@@ -62,24 +62,29 @@ private struct SettingsSection: View {
     }
 
     @ViewBuilder private var team: some View {
-        if model.teams.isEmpty {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Xcode chưa đăng nhập Apple ID.")
-                    .foregroundStyle(.orange)
-                Button("Thêm tài khoản…") { model.openXcodeAccounts() }
-                Button("Tải lại") { model.reloadTeams() }
-            }
-        } else {
-            HStack {
-                Picker("", selection: $model.teamID) {
-                    ForEach(model.teams) { Text($0.label).tag($0.id) }
+                if model.teams.isEmpty {
+                    Text(model.loadingTeams ? "Đang hỏi Apple danh sách team…"
+                         : model.accountCount == 0 ? "Xcode chưa đăng nhập Apple ID." : "Chưa đọc được team nào.")
+                        .foregroundStyle(model.loadingTeams ? Color.secondary : Color.orange)
+                } else {
+                    Picker("", selection: $model.teamID) {
+                        ForEach(model.teams) { Text($0.label).tag($0.id) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 480)
                 }
-                .labelsHidden()
-                .frame(maxWidth: 480)
-                Button("Tải lại") { model.reloadTeams() }
-                    .help("Đọc lại các tài khoản đã đăng nhập trong Xcode")
+                Button("Tải lại") { model.reloadTeams(askApple: true) }
+                    .disabled(model.loadingTeams)
+                    .help("Hỏi Apple danh sách team của các tài khoản đã đăng nhập trong Xcode (vài giây)")
                 Button("Thêm tài khoản…") { model.openXcodeAccounts() }
                     .help("Mở Xcode › Settings › Accounts để đăng nhập thêm Apple ID")
+                if model.loadingTeams { ProgressView().controlSize(.small) }
+            }
+            if model.accountsWithoutTeams > 0 && !model.loadingTeams {
+                Text("\(model.accountsWithoutTeams) trong \(model.accountCount) tài khoản của Xcode chưa có team trong danh sách: bấm Tải lại.")
+                    .font(.caption).foregroundStyle(.orange)
             }
         }
     }
