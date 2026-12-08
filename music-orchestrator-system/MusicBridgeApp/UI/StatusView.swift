@@ -35,6 +35,7 @@ struct StatusView: View {
 
         // Report what really happens on the iPhone back to the backend.
         server.onPoll = { [weak socket] in
+            ShortcutSetup.markSeen()
             socket?.sendHeartbeatIfDue()
         }
         server.onDispatch = { [weak socket, weak starter] cmd in
@@ -105,6 +106,10 @@ struct StatusView: View {
                             .listRowInsets(EdgeInsets())
                             .listRowBackground(Color.clear)
                     }
+                }
+
+                if !ShortcutSetup.seen && localServer.lastPollAt == nil {
+                    shortcutSetupSection
                 }
 
                 Section(header: Text("Điều khiển")) {
@@ -250,6 +255,13 @@ struct StatusView: View {
                             .minimumScaleFactor(0.6)
                             .textSelection(.enabled)
                     }
+                    if ShortcutSetup.bundledFile != nil {
+                        // Also for a phone that has it: puts an updated
+                        // shortcut back after the app changed it.
+                        Button("Cài lại phím tắt \(ShortcutWatchdog.defaultShortcutName)") {
+                            ShortcutSetup.presentInstall()
+                        }
+                    }
                 }
             }
             .navigationTitle("MusicBridge Client")
@@ -364,6 +376,11 @@ final class ShortcutWatchdog: ObservableObject {
         stalled = Date().timeIntervalSince(lastPoll) > staleAfter(pollSec: server.pollIntervalSec)
         // Always on: an older build's "off" setting is ignored.
         guard stalled else { return }
+        // Never polled on this iPhone: it may not have the shortcut, and
+        // opening Shortcuts on one it lacks only shows an error (and would
+        // pull the user out of the share sheet that installs it). The app
+        // offers to install it instead; the first poll turns this on.
+        guard ShortcutSetup.seen else { return }
 
         if UIApplication.shared.applicationState == .active {
             // At most once a minute, so a shortcut that fails to start does
@@ -393,6 +410,33 @@ final class ShortcutWatchdog: ObservableObject {
         content.sound = .default
         let request = UNNotificationRequest(identifier: "shortcut-stalled", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
+    }
+}
+
+// MARK: - Shortcut setup
+
+extension StatusView {
+    /// Shown until the shortcut first polls this app.
+    private var shortcutSetupSection: some View {
+        Section(header: Text("Phím tắt")) {
+            Text("Chưa thấy phím tắt \(ShortcutWatchdog.defaultShortcutName) chạy trên máy này. Máy chưa có phím tắt: bấm Cài phím tắt, chọn Phím tắt (Shortcuts), rồi Thêm phím tắt. Máy đã có: bấm Mở Shortcuts.")
+                .font(.callout)
+            if ShortcutSetup.bundledFile != nil {
+                Button {
+                    ShortcutSetup.presentInstall()
+                } label: {
+                    ButtonLabel(title: "Cài phím tắt", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.purple)
+                .controlSize(.large)
+                .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+            } else {
+                Text("Bản app này không kèm phím tắt (Mac build app chưa ký được phím tắt): tạo tay theo shortcuts/SHORTCUT_SETUP_GUIDE.md.")
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+        }
     }
 }
 

@@ -33,6 +33,38 @@ targets:
         # Server the app talks to (Info.plist MBServerURL). Override per build:
         # xcodebuild … MB_SERVER_URL=http://<Mac IP>:8090
         MB_SERVER_URL: https://music.amz.pw
+        # The shortcut script below runs `shortcuts sign`, which needs the
+        # Mac's Shortcuts service and network.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # MusicBridgeRunner.shortcut, signed on this Mac, goes into the app so it
+    # can install the shortcut on an iPhone that lacks it (UI/ShortcutSetup).
+    # Signed once and kept in DerivedSources; signed again only when the
+    # generator changes. A Mac that cannot sign (no iCloud account, offline)
+    # still builds the app, without the file.
+    postBuildScripts:
+      - name: Bundle MusicBridgeRunner shortcut
+        inputFiles:
+          - $(SRCROOT)/../shortcuts/make_runner_shortcut.py
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MusicBridgeRunner.shortcut
+        script: |
+          GEN="$SRCROOT/../shortcuts/make_runner_shortcut.py"
+          UNSIGNED="$DERIVED_FILE_DIR/MusicBridgeRunner-unsigned.shortcut"
+          SIGNED="$DERIVED_FILE_DIR/MusicBridgeRunner.shortcut"
+          OUT="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/MusicBridgeRunner.shortcut"
+          mkdir -p "$DERIVED_FILE_DIR"
+          if [ ! -s "$SIGNED" ] || [ "$GEN" -nt "$SIGNED" ]; then
+            rm -f "$SIGNED"
+            /usr/bin/python3 "$GEN" "$UNSIGNED" --port 8080 >/dev/null &&
+              /usr/bin/shortcuts sign --mode anyone -i "$UNSIGNED" -o "$SIGNED"
+          fi
+          if [ -s "$SIGNED" ]; then
+            cp "$SIGNED" "$OUT"
+            chmod 644 "$OUT"
+          else
+            rm -f "$SIGNED" "$OUT"
+            echo "warning: MusicBridgeRunner.shortcut could not be signed (shortcuts sign needs an iCloud account on this Mac); the app will not offer to install the shortcut."
+          fi
     entitlements:
       path: MusicBridgeApp.entitlements
       properties:

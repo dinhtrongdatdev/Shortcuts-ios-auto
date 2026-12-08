@@ -177,6 +177,9 @@ final class Pipeline: @unchecked Sendable {
         }
         log("   Build xong sau \(Int(Date().timeIntervalSince(started))) giây.")
         try await verifySignature(Pipeline.productPath(cfg.appDir))
+        if !FileManager.default.fileExists(atPath: Pipeline.productPath(cfg.appDir) + "/MusicBridgeRunner.shortcut") {
+            log("   ⚠️ Bản build không kèm phím tắt MusicBridgeRunner (Mac chưa ký được phím tắt: cần đăng nhập iCloud): app sẽ không tự cài phím tắt cho iPhone.")
+        }
         return try describe(cfg)
     }
 

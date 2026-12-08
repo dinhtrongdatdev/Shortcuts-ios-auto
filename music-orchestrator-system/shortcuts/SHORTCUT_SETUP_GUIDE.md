@@ -19,6 +19,8 @@ Nếu thiếu Shortcuts, Web Dashboard sẽ hiện *"Shortcuts: chưa chạy"*, 
 
 ## Bước 1. Tạo phím tắt `MusicBridgeRunner` (8 hành động)
 
+**Cách nhanh (app từ bản 4.7):** khi phím tắt chưa từng chạy trên máy, app hiện mục **Phím tắt** với nút **Cài phím tắt**. Bấm nút, chọn **Phím tắt (Shortcuts)** trong bảng chia sẻ, rồi **Thêm phím tắt (Add Shortcut)**, sau đó bấm **Mở Shortcuts**. File phím tắt được tạo từ `make_runner_shortcut.py` và ký trên Mac lúc build app, nên Mac build app cần đăng nhập iCloud. Muốn cài lại (ví dụ khi phím tắt được cập nhật): mục **Thiết bị → Cài lại phím tắt MusicBridgeRunner**. Từ lúc phím tắt chạy lần đầu, mục này ẩn đi. iOS không cho app tự thêm phím tắt hay Automation, nên vẫn phải bấm Thêm và làm Bước 2, 3 bằng tay.
+
 Trong ứng dụng **Phím tắt (Shortcuts)**, tạo phím tắt mới, đặt tên **chính xác** là `MusicBridgeRunner`. Hướng dẫn viết theo giao diện tiếng Việt của iOS 16, kèm tên tiếng Anh. Script `make_runner_shortcut.py` tạo đúng 8 hành động này nếu bạn muốn nhập file thay vì tạo tay.
 
 App trả về **một dòng chữ** thay vì JSON: link album khi cần mở album, hoặc một trong các từ `play_pause`, `next`, `exit`, `wait`. Khi chưa có lệnh, app **tự giữ yêu cầu** tối đa một chu kỳ poll rồi mới trả `wait`. Vì vậy phím tắt không cần Từ điển, không cần đặt biến, không cần hành động Chờ.
