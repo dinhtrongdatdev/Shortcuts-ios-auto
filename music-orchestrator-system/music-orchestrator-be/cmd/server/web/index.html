@@ -246,8 +246,6 @@
     @media (max-width: 1280px) {
       .dev-cols { grid-template-columns: 12px minmax(90px, 140px) 48px minmax(100px, 1fr) minmax(320px, 400px) max-content; }
       .dev-cols .conn { display: none; }
-      .proxy-cols { grid-template-columns: 12px minmax(130px, 1fr) minmax(150px, 200px) minmax(160px, 1.2fr) max-content; }
-      .proxy-cols .proxy-check { display: none; }
     }
     @media (max-width: 1000px) {
       .row2 { grid-template-columns: minmax(0, 1fr); }
@@ -261,14 +259,25 @@
     }
 
     /* Pages (menu in the top bar) */
-    .nav { display: flex; gap: 4px; margin-left: 6px; }
-    .nav a { height: 36px; padding: 0 14px; border-radius: 8px; display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text2); white-space: nowrap; }
-    .nav a:hover { background: var(--off-soft); }
-    .nav a[aria-current="page"] { background: var(--primary-soft); color: var(--primary-dark); }
-    .nav a .n { font-size: 12px; font-weight: 700; color: var(--muted); }
+    /* Page menu, Cài đặt and Đăng xuất stay together on the right, also when the bar wraps. */
+    .top-acts { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+    /* A segmented switch next to Cài đặt: the page you are on is solid blue. */
+    .nav { display: inline-flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--primary-soft); border: 1px solid #C7D2FE; }
+    .nav a { height: 34px; padding: 0 16px; border-radius: 7px; display: inline-flex; align-items: center; gap: 7px; font-weight: 700; font-size: 15px; color: var(--primary-dark); white-space: nowrap; }
+    .nav a:hover { background: #E0E7FF; }
+    .nav a[aria-current="page"] { background: var(--primary); color: #fff; box-shadow: 0 1px 3px rgba(29,78,216,.4); }
+    .nav a .n { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: #C7D2FE; color: var(--primary-dark); }
+    .nav a .n:empty { display: none; }
+    .nav a[aria-current="page"] .n { background: rgba(255,255,255,.25); color: #fff; }
 
     /* Proxy page */
-    .proxy-cols { display: grid; grid-template-columns: 12px minmax(150px, 1fr) minmax(170px, 230px) minmax(200px, 1.4fr) 120px max-content; gap: 12px; align-items: center; padding: 8px 12px; }
+    /* Header and rows share one grid (rows are subgrids), so every column,
+       the buttons column included, is as wide in the header as in each row. */
+    .proxy-table { display: grid; grid-template-columns: max-content minmax(150px, 1fr) minmax(170px, 230px) minmax(200px, 1.4fr) 120px max-content; column-gap: 12px; }
+    #proxyList { display: contents; }
+    .proxy-table .empty { grid-column: 1 / -1; }
+    .proxy-cols { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; column-gap: 12px; align-items: center; padding: 8px 12px; }
+    .f-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .proxy-row { border-top: 1px solid var(--line2); }
     .proxy-name { font-size: 13px; display: flex; flex-direction: column; min-width: 0; }
     .proxy-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -296,10 +305,15 @@
     .pick-row input { width: 18px; height: 18px; flex-shrink: 0; }
     .pick-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
     .pick-row .who small { color: var(--muted); font-size: 12px; }
+    @media (max-width: 1280px) {
+      .proxy-table { grid-template-columns: max-content minmax(130px, 1fr) minmax(150px, 200px) minmax(160px, 1.2fr) max-content; }
+      .proxy-cols .proxy-check { display: none; }
+    }
     @media (max-width: 1000px) {
       .proxy-head { display: none; }
+      .proxy-table, #proxyList { display: block; }
       .proxy-cols { grid-template-columns: 12px minmax(0, 1fr) max-content; row-gap: 6px; }
-      .proxy-info, .proxy-devs, .proxy-check { grid-column: 2 / -1; }
+      .proxy-info, .proxy-devs, .proxy-check, .proxy-acts { grid-column: 2 / -1; }
     }
   </style>
 </head>
@@ -307,19 +321,20 @@
   <header class="topbar">
     <div class="topbar-in">
       <div class="brand"><span class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></span>Music Orchestrator</div>
-      <nav class="nav" aria-label="Trang">
-        <a href="#devices" data-page="devices"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Thiết bị</a>
-        <a href="#proxies" data-page="proxies"><i class="fas fa-shield-alt" aria-hidden="true"></i>Proxy <span class="n" id="navProxyCount"></span></a>
-      </nav>
       <div class="stats">
         <span class="stat"><b id="tOnline">0</b>/<span id="tTotal">0</span> online</span>
         <span class="stat ok"><b id="tPlaying">0</b> đang phát</span>
         <button class="stat" id="tIssuesTile" onclick="showIssues()"><b id="tIssues">0</b> cần xử lý</button>
         <span class="stat blue" id="tListensTile" title="Bài đã nghe hết thời gian nghe, tính từ 0 giờ (giờ server)"><b id="tListens">0</b> lượt nghe hôm nay</span>
       </div>
-      <span class="grow"></span>
-      <button class="btn sm b-purple" id="settingsToggle" onclick="toggleSettings()" aria-expanded="false" aria-controls="settingsPanel"><i class="fas fa-cog" aria-hidden="true"></i>Cài đặt</button>
-      <button class="icon-btn sm b-gray" onclick="logout()" aria-label="Đăng xuất" title="Đăng xuất"><i class="fas fa-sign-out-alt" aria-hidden="true"></i></button>
+      <div class="top-acts">
+        <nav class="nav" aria-label="Trang">
+          <a href="#devices" data-page="devices"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Thiết bị</a>
+          <a href="#proxies" data-page="proxies"><i class="fas fa-shield-alt" aria-hidden="true"></i>Proxy<span class="n" id="navProxyCount"></span></a>
+        </nav>
+        <button class="btn sm b-purple" id="settingsToggle" onclick="toggleSettings()" aria-expanded="false" aria-controls="settingsPanel"><i class="fas fa-cog" aria-hidden="true"></i>Cài đặt</button>
+        <button class="icon-btn sm b-gray" onclick="logout()" aria-label="Đăng xuất" title="Đăng xuất"><i class="fas fa-sign-out-alt" aria-hidden="true"></i></button>
+      </div>
     </div>
   </header>
   <div id="passBanner" class="banner" hidden>
@@ -441,16 +456,16 @@
       </div>
       <div class="pp-bar">
         <div class="pp-key">
-          <label class="field">API key ProxyPanel <span id="ppKeyState"></span>
+          <label class="field"><span class="f-label">API key ProxyPanel <span id="ppKeyState"></span></span>
             <input id="ppKey" type="password" autocomplete="off" spellcheck="false" placeholder="pt_live_…" aria-describedby="ppKeyState">
           </label>
           <button class="btn b-purple" type="button" onclick="importProxyPanel(this)" title="Lấy mọi proxy đang chạy của tài khoản ProxyPanel (kèm mật khẩu). Proxy đã có trong danh sách được cập nhật, giữ nguyên các máy đang dùng."><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Nhập từ ProxyPanel</button>
         </div>
         <div class="pp-login">
-          <label class="field">User mặc định
-            <input id="ppDefUser" autocomplete="off" spellcheck="false" placeholder="Trống = username ProxyPanel trả về / ID proxy">
+          <label class="field"><span class="f-label">User mặc định</span>
+            <input id="ppDefUser" type="text" autocomplete="off" spellcheck="false" placeholder="Trống = user ProxyPanel trả về" title="Để trống: dùng username ProxyPanel trả về, không có thì dùng ID proxy">
           </label>
-          <label class="field">Pass mặc định <span id="ppDefPassState"></span>
+          <label class="field"><span class="f-label">Pass mặc định <span id="ppDefPassState"></span></span>
             <input id="ppDefPass" type="password" autocomplete="new-password" spellcheck="false" placeholder="Trống = anhyeuem1" aria-describedby="ppDefPassState">
           </label>
           <button class="btn" type="button" onclick="saveProxyDefaults(this)" title="Dùng khi ProxyPanel không trả user hoặc mật khẩu (như app Mac). Proxy chưa có mật khẩu được đặt Pass mặc định lên ProxyPanel."><i class="fas fa-save" aria-hidden="true"></i>Lưu</button>
@@ -462,8 +477,10 @@
         </div>
       </div>
       <div class="proxy-sum" id="proxySummary"></div>
-      <div class="proxy-cols dev-head proxy-head"><span></span><span>Proxy</span><span>Trạng thái</span><span>Máy đang dùng</span><span>Kiểm tra</span><span>Thao tác</span></div>
-      <div id="proxyList"></div>
+      <div class="proxy-table">
+        <div class="proxy-cols dev-head proxy-head"><span></span><span>Proxy</span><span>Trạng thái</span><span>Máy đang dùng</span><span class="proxy-check">Kiểm tra</span><span>Thao tác</span></div>
+        <div id="proxyList"></div>
+      </div>
     </section>
   </main>
 
