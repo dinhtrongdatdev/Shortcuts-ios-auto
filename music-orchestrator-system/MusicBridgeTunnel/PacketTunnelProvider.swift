@@ -23,8 +23,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private static let dnsServers = ["1.1.1.1", "1.0.0.1"]
     private static let dnsURL = URL(string: "https://cloudflare-dns.com/dns-query")
 
-    /// Set while hev runs; cleared by stopTunnel before it asks hev to quit,
-    /// so the engine thread can tell a requested stop from a failure.
+    /// Set while hev runs; cleared before hev is asked to quit (stopTunnel,
+    /// restartEngine), so the engine thread can tell a requested stop from a
+    /// failure.
     private let running = NSLock()
     private var _engineRunning = false
     private var engineRunning: Bool {
@@ -32,6 +33,36 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         set { running.lock(); _engineRunning = newValue; running.unlock() }
     }
     private let engineDone = DispatchSemaphore(value: 0)
+
+    /// Stopping and restarting hev happen here, one at a time; the fields
+    /// below belong to it.
+    private let engineQueue = DispatchQueue(label: "com.musicbridge.tunnel.engine")
+    private var engineConfigText: String?
+    private var tunnelFD: Int32 = -1
+    private var stopRequested = false
+    private var memoryTimer: DispatchSourceTimer?
+    private var lastEngineRestart = Date.distantPast
+    private var lastMemoryRestart = Date.distantPast
+    private var lastMemoryLog = Date.distantPast
+
+    /// iOS kills a packet tunnel extension that uses more than 50 MB, and
+    /// the kill switch then holds all traffic until the tunnel is started
+    /// again. Before that, hev is restarted in place: its sessions and their
+    /// memory go, the tunnel and the kill switch stay. Open connections drop
+    /// once (apps connect again at once). Checked every memoryCheckSec.
+    private static let memoryCheckSec = 5
+    /// Restart when iOS would kill the extension within this much more.
+    private static let restartBelowLeftMB = 12.0
+    /// When iOS does not say how much is left: restart above this.
+    private static let restartAboveMB = 38.0
+    /// At most one restart for memory per this many seconds.
+    private static let memoryRestartCooldown: TimeInterval = 60
+    /// Short of memory again this soon after a restart for memory: the
+    /// restart did not help, the tunnel ends instead (a fresh process).
+    private static let memoryRestartUseless: TimeInterval = 300
+    /// How often the memory use goes to the system log (kept, unlike hev's
+    /// info lines), to see how it grows.
+    private static let memoryLogEvery: TimeInterval = 600
 
     override func startTunnel(options: [String: NSObject]? = nil) async throws {
         // The app saves the proxy in providerConfiguration before it starts
@@ -69,21 +100,26 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             logger.error("Tunnel interface not found")
             throw NEVPNError(.connectionFailed)
         }
-        startEngine(config: Self.engineConfig(proxyIP: proxyIP, port: port,
-                                              username: username, password: password),
-                    fd: fd)
+        let config = Self.engineConfig(proxyIP: proxyIP, port: port,
+                                       username: username, password: password)
+        engineQueue.sync {
+            engineConfigText = config
+            tunnelFD = fd
+            stopRequested = false
+            startEngine(config: config, fd: fd)
+            startMemoryWatch()
+        }
     }
 
     override func stopTunnel(with reason: NEProviderStopReason) async {
         logger.info("Stopping tunnel: \(String(describing: reason), privacy: .public)")
-        guard engineRunning else { return }
-        engineRunning = false
-        hev_socks5_tunnel_quit()
         // Let hev close its sessions before the extension goes away.
-        let done = engineDone
         await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
-                _ = done.wait(timeout: .now() + 3)
+            engineQueue.async {
+                self.stopRequested = true
+                self.memoryTimer?.cancel()
+                self.memoryTimer = nil
+                _ = self.stopEngine()
                 finished.resume()
             }
         }
@@ -93,19 +129,115 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     /// switch the app reaches the backend only through the proxy; with the
     /// proxy dead it asks the backend this way which proxy to use now
     /// (GET /api/v1/device/proxy). Answers {"status": code, "body": text},
-    /// status 0 when there was no answer. Anything else: the engine's stats.
+    /// status 0 when there was no answer.
+    /// {"restart_engine": why}: restart hev in place (the proxy got a new
+    /// IP: its sessions are dead anyway). Answers once it runs again.
+    /// Anything else: the engine's stats and memory use.
     override func handleAppMessage(_ messageData: Data) async -> Data? {
-        if let request = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any],
-           let target = request["fetch"] as? String, let url = URL(string: target) {
+        let request = try? JSONSerialization.jsonObject(with: messageData) as? [String: Any]
+        if let target = request?["fetch"] as? String, let url = URL(string: target) {
             return await Self.fetchOutsideTunnel(url)
+        }
+        if let why = request?["restart_engine"] as? String {
+            await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+                engineQueue.async {
+                    self.restartEngine(reason: why)
+                    finished.resume()
+                }
+            }
         }
         let isRunning = engineRunning
         var tx = 0, txBytes = 0, rx = 0, rxBytes = 0
         if isRunning { hev_socks5_tunnel_stats(&tx, &txBytes, &rx, &rxBytes) }
-        let stats = ["running": isRunning ? 1 : 0,
-                     "tx_packets": tx, "tx_bytes": txBytes,
-                     "rx_packets": rx, "rx_bytes": rxBytes]
+        let stats: [String: Any] = ["running": isRunning ? 1 : 0,
+                                    "tx_packets": tx, "tx_bytes": txBytes,
+                                    "rx_packets": rx, "rx_bytes": rxBytes,
+                                    "memory_mb": Self.footprintMB()]
         return try? JSONSerialization.data(withJSONObject: stats)
+    }
+
+    // MARK: - Engine restarts and memory
+
+    /// Asks hev to quit and waits for it (3 s at most). False if it did not
+    /// stop. On engineQueue.
+    private func stopEngine() -> Bool {
+        guard engineRunning else { return true }
+        engineRunning = false
+        hev_socks5_tunnel_quit()
+        return engineDone.wait(timeout: .now() + 3) == .success
+    }
+
+    /// Restarts hev on the same tunnel interface: every session ends and its
+    /// memory is freed; the tunnel, its routes and the kill switch stay.
+    /// hev never closes an interface it was given. On engineQueue.
+    private func restartEngine(reason: String) {
+        guard !stopRequested, engineRunning, let config = engineConfigText, tunnelFD >= 0 else { return }
+        lastEngineRestart = Date()
+        let before = Self.footprintMB()
+        guard stopEngine() else {
+            // A fresh extension process instead: the app starts the tunnel
+            // again (the kill switch holds traffic meanwhile).
+            logger.error("hev-socks5-tunnel did not stop for a restart (\(reason, privacy: .public)): ending the tunnel")
+            cancelTunnelWithError(NEVPNError(.connectionFailed))
+            return
+        }
+        startEngine(config: config, fd: tunnelFD)
+        let line = String(format: "Restarted hev-socks5-tunnel (%@): memory %.1f MB before, %.1f MB after",
+                          reason, before, Self.footprintMB())
+        logger.notice("\(line, privacy: .public)")
+    }
+
+    private func startMemoryWatch() {
+        memoryTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: engineQueue)
+        timer.schedule(deadline: .now() + .seconds(Self.memoryCheckSec),
+                       repeating: .seconds(Self.memoryCheckSec))
+        timer.setEventHandler { [weak self] in self?.checkMemory() }
+        timer.resume()
+        memoryTimer = timer
+    }
+
+    /// On engineQueue.
+    private func checkMemory() {
+        guard engineRunning, !stopRequested else { return }
+        let used = Self.footprintMB()
+        // What iOS still allows before it kills the extension; 0 if unknown.
+        let leftBytes = os_proc_available_memory()
+        let left = leftBytes > 0 ? Double(leftBytes) / 1_048_576 : nil
+        let now = Date()
+        if now.timeIntervalSince(lastMemoryLog) >= Self.memoryLogEvery {
+            lastMemoryLog = now
+            let line = String(format: "Memory: %.1f MB used, %@ left", used,
+                              left.map { String(format: "%.1f MB", $0) } ?? "unknown")
+            logger.notice("\(line, privacy: .public)")
+        }
+        let high = left.map { $0 < Self.restartBelowLeftMB } ?? (used > Self.restartAboveMB)
+        guard high, now.timeIntervalSince(lastEngineRestart) >= Self.memoryRestartCooldown else { return }
+        let reason = String(format: "memory %.1f MB used, %@ left", used,
+                            left.map { String(format: "%.1f MB", $0) } ?? "unknown")
+        if now.timeIntervalSince(lastMemoryRestart) < Self.memoryRestartUseless {
+            // The last restart did not free enough (the allocator may keep
+            // what hev freed): a fresh extension process does. The app
+            // starts the tunnel again; the kill switch holds traffic.
+            logger.error("Restarting hev did not free enough (\(reason, privacy: .public)): ending the tunnel")
+            stopRequested = true
+            cancelTunnelWithError(NEVPNError(.connectionFailed))
+            return
+        }
+        lastMemoryRestart = now
+        restartEngine(reason: reason)
+    }
+
+    /// The extension's memory use as iOS counts it against the limit, in MB.
+    private static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : 0
     }
 
     /// Connections this extension makes never enter its own tunnel, kill
@@ -168,11 +300,14 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - hev-socks5-tunnel
 
-    /// Memory settings follow hev's advice for iOS: a packet tunnel
-    /// extension is killed past ~50 MB. udp-address: UDP goes to the proxy's
-    /// own address, keeping the relay port it names. Many proxies answer
-    /// UDP ASSOCIATE with 0.0.0.0 or an internal address, where datagrams
-    /// would be lost.
+    /// Memory settings are hev's README advice for iOS ("Low memory usage"),
+    /// where a packet tunnel extension is killed past 50 MB: a 4 KB TCP
+    /// buffer, and a task stack of 20 KB plus that buffer, per session.
+    /// (5.4 and older had a 16 KB buffer and a 36 KB stack, and were killed
+    /// after about an hour.) udp-address: UDP goes to the proxy's own
+    /// address, keeping the relay port it names. Many proxies answer UDP
+    /// ASSOCIATE with 0.0.0.0 or an internal address, where datagrams would
+    /// be lost.
     private static func engineConfig(proxyIP: String, port: Int, username: String, password: String) -> String {
         var config = """
         tunnel:
@@ -194,8 +329,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         config += """
         misc:
-          task-stack-size: 36864
-          tcp-buffer-size: 16384
+          task-stack-size: 24576
+          tcp-buffer-size: 4096
           max-session-count: 512
           connect-timeout: 10000
           log-file: stderr
@@ -206,7 +341,9 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     /// hev logs to stderr, which an extension throws away: send it to the
     /// system log instead (category "hev"), where `log show` or Console can
-    /// read how each connection through the proxy went.
+    /// read how each connection through the proxy went. iOS keeps info lines
+    /// only a few minutes; errors, warnings and the proxy refusing a
+    /// connection (isRefusal) stay as long as the rest of the log.
     private static let engineLogForwarding: Void = {
         let logger = Logger(subsystem: "com.musicbridge.tunnel", category: "hev")
         var fds: [Int32] = [0, 0]
@@ -223,7 +360,7 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
                 while let newline = pending.firstIndex(of: 0x0A) {
                     let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
                     pending.removeSubrange(pending.startIndex...newline)
-                    if line.contains("] [E] ") || line.contains("] [W] ") {
+                    if line.contains("] [E] ") || line.contains("] [W] ") || PacketTunnelProvider.isRefusal(line) {
                         logger.error("\(line, privacy: .public)")
                     } else {
                         logger.info("\(line, privacy: .public)")
@@ -234,6 +371,15 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         thread.name = "hev-log"
         thread.start()
     }()
+
+    /// "… socks5 client res.rep N" with N other than 0 (granted) and 7
+    /// (command not supported: how a proxy without UDP answers every UDP
+    /// flow, many a minute): the proxy refused a connection.
+    private static func isRefusal(_ line: String) -> Bool {
+        guard let mark = line.range(of: "res.rep ") else { return false }
+        let code = line[mark.upperBound...].prefix(while: { $0.isNumber })
+        return !code.isEmpty && code != "0" && code != "7"
+    }
 
     private static func yamlQuoted(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "''") + "'"
@@ -246,12 +392,20 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         let thread = Thread { [weak self] in
             let bytes = Array(config.utf8)
             let result = hev_socks5_tunnel_main_from_str(bytes, UInt32(bytes.count), fd)
+            // Whether it was asked to stop is read before done is signalled:
+            // a restart waiting on done sets engineRunning again at once.
+            var failed = false
+            if let self {
+                self.running.lock()
+                failed = self._engineRunning
+                self._engineRunning = false
+                self.running.unlock()
+            }
             done.signal()
-            guard let self, self.engineRunning else { return }
+            guard failed, let self else { return }
             // hev only returns on its own when it failed to start or the
             // tunnel interface broke: end the tunnel so the app sees it.
             logger.error("hev-socks5-tunnel exited (\(result))")
-            self.engineRunning = false
             self.cancelTunnelWithError(NEVPNError(.connectionFailed))
         }
         thread.name = "hev-socks5-tunnel"
@@ -300,3 +454,6 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
         return ips
     }
 }
+
+/// Its state is guarded: engineRunning by a lock, the rest by engineQueue.
+extension PacketTunnelProvider: @unchecked Sendable {}

@@ -7,6 +7,10 @@ struct ProxyConfig: Codable {
     let username: String?
     let password: String?
     let exitIP: String?
+    /// When the backend last gave the proxy a new IP (Unix seconds); nil
+    /// from a backend that does not say. A later one than the tunnel's
+    /// means the sessions through the proxy are dead.
+    let rotatedAt: Int64?
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -15,6 +19,7 @@ struct ProxyConfig: Codable {
         case username
         case password
         case exitIP = "exit_ip"
+        case rotatedAt = "rotated_at"
     }
 
     var isValid: Bool {

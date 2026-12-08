@@ -58,6 +58,10 @@ type ProxyConfig struct {
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
 	ExitIP   string `json:"exit_ip,omitempty"`
+	// RotatedAt is when this server last gave the proxy a new IP (Unix
+	// seconds; 0 never). An app from 5.5 that sees a later one than its
+	// tunnel's restarts the tunnel's engine: the old IP's sessions are dead.
+	RotatedAt int64 `json:"rotated_at,omitempty"`
 }
 
 const (

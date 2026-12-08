@@ -11,6 +11,10 @@ import NetworkExtension
 ///   turns off lets traffic out again.
 /// - On demand: iOS starts the tunnel again by itself after a failure, a
 ///   network change or a reboot, reading the proxy from providerConfiguration.
+///   Not always after the extension died, so the app does it too
+///   (reviveIfStoppedByIOS).
+/// - The proxy getting a new IP (rotated_at) restarts the extension's
+///   engine in place, freeing the dead sessions (restartEngine).
 /// - iOS ignores the tunnel's excluded routes then, so the app's link to the
 ///   backend goes through the proxy too: a dead proxy cuts it, and set_proxy
 ///   can no longer come. Only the VPN extension's own connections stay
@@ -40,6 +44,19 @@ final class ProxyTunnelManager: ObservableObject {
     /// starts again on this proxy once down.
     private var restartWith: [String: NSObject]?
     private var restartID = 0
+
+    /// A VPN iOS stopped by itself, with an error (the extension crashed,
+    /// or was killed past its 50 MB): started again after reviveDelays, as
+    /// on demand does not always do it (2026-12-09: still down 6 minutes
+    /// after "Plugin failed", every connection blocked by the kill switch).
+    /// A VPN stopped on purpose (by the app, or in Settings) has no error
+    /// and stays off.
+    private static let reviveDelays: [TimeInterval] = [2, 5, 15, 30, 60]
+    private var reviveAttempt = 0
+    private var reviving = false
+    /// The delays start over once the tunnel has stayed up this long.
+    private static let reviveResetAfter: TimeInterval = 120
+    private var connectedSince: Date?
 
     static let vpnName = "MusicBridge Proxy"
 
@@ -250,6 +267,9 @@ final class ProxyTunnelManager: ObservableObject {
         }
         switch mgr.connection.status {
         case .connected:
+            if connectedSince == nil {
+                connectedSince = Date()
+            }
             updateState(.connected)
         case .connecting, .reasserting:
             updateState(.connecting)
@@ -257,8 +277,42 @@ final class ProxyTunnelManager: ObservableObject {
             if state == .connecting || state == .connected {
                 updateState(.disconnected)
             }
+            if mgr.connection.status == .disconnected {
+                reviveIfStoppedByIOS(mgr)
+            }
         @unknown default:
             break
+        }
+    }
+
+    /// Starts the VPN again when iOS stopped it with an error and the
+    /// backend still wants a proxy (see reviveDelays).
+    private func reviveIfStoppedByIOS(_ mgr: NETunnelProviderManager) {
+        guard !reviving, savedConfig()?.isValid == true else { return }
+        reviving = true
+        mgr.connection.fetchLastDisconnectError { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard let error = error, self.manager === mgr, mgr.connection.status == .disconnected else {
+                    self.reviving = false
+                    return
+                }
+                if let since = self.connectedSince, Date().timeIntervalSince(since) >= Self.reviveResetAfter {
+                    self.reviveAttempt = 0
+                }
+                self.connectedSince = nil
+                let delay = Self.reviveDelays[min(self.reviveAttempt, Self.reviveDelays.count - 1)]
+                self.reviveAttempt += 1
+                self.lastError = "iOS tắt VPN (\(error.localizedDescription)): bật lại sau \(Int(delay))s"
+                self.updateState(.error)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self = self else { return }
+                    self.reviving = false
+                    guard self.manager === mgr, mgr.connection.status == .disconnected,
+                          let config = self.savedConfig(), config.isValid else { return }
+                    self.start(mgr, proxy: Self.proxySettings(config))
+                }
+            }
         }
     }
 
@@ -280,11 +334,20 @@ final class ProxyTunnelManager: ObservableObject {
             updateState(.error)
             return
         }
+        // The proxy got a new IP since the config the tunnel runs on.
+        let previous = savedConfig()
+        let newIP = previous != nil && (config.rotatedAt ?? 0) > (previous?.rotatedAt ?? 0)
         if let data = try? JSONEncoder().encode(config) {
             defaults.set(data, forKey: Self.configKey)
         }
         exitIP = config.exitIP
-        startTunnel(config)
+        startTunnel(config, newIP: newIP)
+    }
+
+    /// The proxy config last applied, as saved in the App Group.
+    private func savedConfig() -> ProxyConfig? {
+        guard let data = UserDefaults(suiteName: Self.appGroupID)?.data(forKey: Self.configKey) else { return nil }
+        return try? JSONDecoder().decode(ProxyConfig.self, from: data)
     }
 
     func clear() {
@@ -307,7 +370,9 @@ final class ProxyTunnelManager: ObservableObject {
         ]
     }
 
-    private func startTunnel(_ config: ProxyConfig) {
+    /// newIP: the proxy got a new IP since the tunnel's config (a running
+    /// tunnel on the same proxy restarts its engine).
+    private func startTunnel(_ config: ProxyConfig, newIP: Bool = false) {
         let proxy = Self.proxySettings(config)
         withManager(create: true) { [weak self] mgr in
             guard let self = self, let mgr = mgr else { return }
@@ -318,6 +383,9 @@ final class ProxyTunnelManager: ObservableObject {
             // .invalid: never saved, or removed in Settings.
             guard changed || status == .invalid else {
                 if running {
+                    if newIP {
+                        self.restartEngine(mgr)
+                    }
                     // The backend sends the proxy again on every reconnect:
                     // the tunnel runs on it already. Say where it stands.
                     self.syncState()
@@ -369,6 +437,17 @@ final class ProxyTunnelManager: ObservableObject {
             lastError = "Lỗi khởi động tunnel: \(error.localizedDescription)"
             updateState(.error)
         }
+    }
+
+    /// The proxy got a new IP: every connection through it is dead, and
+    /// sessions the tunnel engine still holds for them only use memory
+    /// (iOS kills the extension past 50 MB). The extension restarts its
+    /// engine in place: the tunnel and the kill switch stay.
+    private func restartEngine(_ mgr: NETunnelProviderManager) {
+        guard let session = mgr.connection as? NETunnelProviderSession, session.status == .connected,
+              let message = try? JSONSerialization.data(withJSONObject: ["restart_engine": "the proxy got a new IP"])
+        else { return }
+        try? session.sendProviderMessage(message) { _ in }
     }
 
     /// A running tunnel moves to a new proxy: stopped, then started on it
@@ -483,7 +562,11 @@ final class ProxyTunnelManager: ObservableObject {
         if config.enabled,
            let saved = (manager?.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
            NSDictionary(dictionary: saved).isEqual(to: Self.proxySettings(config)) {
-            return // the proxy in use
+            // The proxy in use; with a new IP since, its engine restarts.
+            if (config.rotatedAt ?? 0) > (savedConfig()?.rotatedAt ?? 0) {
+                apply(config)
+            }
+            return
         }
         apply(config)
     }

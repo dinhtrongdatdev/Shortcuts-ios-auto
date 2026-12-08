@@ -99,9 +99,10 @@ type Rotator struct {
 	// Probe returns the proxy's exit IP, seen by connecting through it
 	// ("" if that fails). Tests replace it.
 	Probe func(ctx context.Context, p models.ProxyEndpoint) string
-	// OnCredentialsChanged is called after a proxy's connection details
-	// changed, so its phones get them (set before use).
-	OnCredentialsChanged func(proxyID string)
+	// OnProxyChanged is called after a proxy's connection details changed,
+	// and after every new IP, so its phones get them (set before use). On
+	// a new IP, apps from 5.5 restart their tunnel's engine (rotated_at).
+	OnProxyChanged func(proxyID string)
 	// unit is the real length of one second of waiting. Tests shrink it.
 	unit time.Duration
 
@@ -292,9 +293,14 @@ func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) 
 		return "", e
 	}
 	r.store.ProxyRotated(proxyID, newIP, time.Now())
-	// Connection details can change with the IP.
-	if changed, err := r.refreshCredentials(ctx, panel, proxyID); err == nil && changed && r.OnCredentialsChanged != nil {
-		r.OnCredentialsChanged(proxyID)
+	// Connection details can change with the IP. The phones are told
+	// either way: the sessions their tunnels hold through the old IP are
+	// dead.
+	if _, err := r.refreshCredentials(ctx, panel, proxyID); err != nil {
+		log.Printf("[ProxyRotate] %s: connection details after the new IP: %v", p.Name, err)
+	}
+	if r.OnProxyChanged != nil {
+		r.OnProxyChanged(proxyID)
 	}
 
 	msg := fmt.Sprintf("Đã đổi IP proxy '%s': %s → %s, sau %ds.", p.Name, oldIP, newIP, int(time.Since(started).Seconds()))
@@ -378,15 +384,15 @@ func (s ipSet) first() string {
 }
 
 // RefreshCredentials reads the proxy's connection details from ProxyPanel
-// again and saves them if they changed (then OnCredentialsChanged runs).
+// again and saves them if they changed (then OnProxyChanged runs).
 func (r *Rotator) RefreshCredentials(ctx context.Context, proxyID string) (bool, error) {
 	_, panel, err := r.panelFor(proxyID)
 	if err != nil {
 		return false, err
 	}
 	changed, err := r.refreshCredentials(ctx, panel, proxyID)
-	if err == nil && changed && r.OnCredentialsChanged != nil {
-		r.OnCredentialsChanged(proxyID)
+	if err == nil && changed && r.OnProxyChanged != nil {
+		r.OnProxyChanged(proxyID)
 	}
 	return changed, err
 }

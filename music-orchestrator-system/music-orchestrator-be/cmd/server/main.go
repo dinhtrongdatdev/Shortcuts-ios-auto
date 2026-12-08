@@ -99,7 +99,9 @@ func main() {
 	h.SetRotator(rotator)
 	// ProxyPanel can change a proxy's connection details: phones on it get
 	// the new ones (read again after each rotation and every 5 minutes).
-	rotator.OnCredentialsChanged = h.PushProxyToUsers
+	// They are told of every new IP too (apps from 5.5 then free the old
+	// IP's sessions).
+	rotator.OnProxyChanged = h.PushProxyToUsers
 	go rotator.RunCredentialWatch(context.Background())
 
 	subFS, err := fs.Sub(webAssets, "web")

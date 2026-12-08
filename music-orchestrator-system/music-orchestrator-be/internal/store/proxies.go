@@ -326,7 +326,7 @@ func (s *Store) ProxyConfigForDevice(deviceID string) *models.ProxyConfig {
 	}
 	for _, p := range s.data.Proxies {
 		if p.ID == dev.ProxyID && p.Status == models.ProxyStatusLive {
-			return &models.ProxyConfig{
+			cfg := &models.ProxyConfig{
 				Enabled:  true,
 				Host:     p.Host,
 				Port:     p.Port,
@@ -334,6 +334,10 @@ func (s *Store) ProxyConfigForDevice(deviceID string) *models.ProxyConfig {
 				Password: p.Password,
 				ExitIP:   p.ExitIP,
 			}
+			if !p.LastRotatedAt.IsZero() {
+				cfg.RotatedAt = p.LastRotatedAt.Unix()
+			}
+			return cfg
 		}
 	}
 	return nil

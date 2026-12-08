@@ -140,7 +140,7 @@ func TestRotateRecordsTheNewIP(t *testing.T) {
 	panel.reportNew = true
 	r, st := setup(t, panel)
 	pushed := 0
-	r.OnCredentialsChanged = func(string) { pushed++ }
+	r.OnProxyChanged = func(string) { pushed++ }
 	ip, err := r.Rotate(context.Background(), "pp", "test", "a")
 	if err != nil || ip != "203.0.113.5" {
 		t.Fatalf("Rotate = %q, %v", ip, err)
@@ -158,8 +158,13 @@ func TestRotateRecordsTheNewIP(t *testing.T) {
 	if logs := st.ListTelemetry(10); len(logs) == 0 || logs[0].Action != "PROXY_ROTATED" {
 		t.Fatalf("no PROXY_ROTATED log: %+v", logs)
 	}
-	if pushed != 0 {
-		t.Fatal("phones were sent unchanged details")
+	// The phones are told of the new IP, with when it came, so their
+	// tunnels drop the old IP's sessions.
+	if pushed != 1 {
+		t.Fatalf("phones told %d times, want 1", pushed)
+	}
+	if cfg := st.ProxyConfigForDevice("a"); cfg == nil || cfg.RotatedAt != p.LastRotatedAt.Unix() || cfg.ExitIP != "203.0.113.5" {
+		t.Fatalf("config sent to phones = %+v, want rotated_at %d", cfg, p.LastRotatedAt.Unix())
 	}
 }
 
@@ -436,7 +441,7 @@ func TestCredentialsChangeAfterRotation(t *testing.T) {
 	panel.cred.Port = 2080
 	r, st := setup(t, panel)
 	var pushed []string
-	r.OnCredentialsChanged = func(id string) { pushed = append(pushed, id) }
+	r.OnProxyChanged = func(id string) { pushed = append(pushed, id) }
 	if _, err := r.Rotate(context.Background(), "pp", "", ""); err != nil {
 		t.Fatal(err)
 	}
