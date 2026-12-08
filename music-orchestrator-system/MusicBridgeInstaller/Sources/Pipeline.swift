@@ -178,6 +178,11 @@ final class Pipeline: @unchecked Sendable {
                     continue
                 }
                 if e.kind == .noDevices && udid == nil, let d = firstDevice {
+                    guard d.viaDevicectl else {
+                        var notUsable = PipelineError(Pipeline.notUsable(d), kind: .deviceNotUsable)
+                        notUsable.bundleID = cfg.bundleID
+                        throw notUsable
+                    }
                     udid = d.udid
                     log("   Team này chưa có iPhone nào đăng ký: build cho \(d.name) để Xcode đăng ký máy.")
                     continue
@@ -186,6 +191,14 @@ final class Pipeline: @unchecked Sendable {
                 throw e
             }
         }
+    }
+
+    /// Xcode builds only for iPhones CoreDevice (devicectl) reaches, so it
+    /// can register no other: for them xcodebuild waits a minute, then
+    /// fails with "Unable to find a device matching". With Xcode 27 that is
+    /// every iPhone on iOS 16 and older.
+    static func notUsable(_ d: PhoneDevice) -> String {
+        "Xcode không thấy \(d.name) (iOS \(d.iosVersion)) nên không tự đăng ký máy này vào team được. Thêm khoá App Store Connect API (mục Khoá API) để app tự đăng ký, hoặc đăng ký bằng tay trên developer.apple.com (Devices › +), rồi bấm Cài lại."
     }
 
     /// A team ID none of the Apple IDs has.
