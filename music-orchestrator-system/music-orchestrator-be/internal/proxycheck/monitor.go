@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"music-orchestrator-be/internal/models"
@@ -58,10 +59,7 @@ func (m *Monitor) checkAssigned(ctx context.Context, alertFn AlertFunc) {
 			m.failures[p.ID] = 0
 			m.store.UpdateProxyHealth(p.ID, result.Status, result.ExitIP, "", result.LatencyMs, now)
 			if wasDown && alertFn != nil {
-				deviceLabel := p.AssignedDeviceID
-				if dev, ok := m.store.GetDevice(p.AssignedDeviceID); ok {
-					deviceLabel = dev.Label()
-				}
+				deviceLabel := m.deviceLabels(p.AssignedDeviceIDs)
 				alertFn(p.Name, deviceLabel, "PROXY_LIVE",
 					fmt.Sprintf("SOCKS5 proxy '%s' (%s:%d) trở lại live (IP: %s, %dms)", p.Name, p.Host, p.Port, result.ExitIP, result.LatencyMs))
 			}
@@ -74,14 +72,24 @@ func (m *Monitor) checkAssigned(ctx context.Context, alertFn AlertFunc) {
 		}
 		m.store.UpdateProxyHealth(p.ID, models.ProxyStatusDead, "", result.Error, result.LatencyMs, now)
 		if alertFn != nil {
-			deviceLabel := p.AssignedDeviceID
-			if dev, ok := m.store.GetDevice(p.AssignedDeviceID); ok {
-				deviceLabel = dev.Label()
-			}
+			deviceLabel := m.deviceLabels(p.AssignedDeviceIDs)
 			alertFn(p.Name, deviceLabel, "PROXY_DEAD",
 				fmt.Sprintf("SOCKS5 proxy '%s' (%s:%d) assigned to '%s' is dead: %s", p.Name, p.Host, p.Port, deviceLabel, result.Error))
 		}
 	}
+}
+
+// deviceLabels names the devices on a proxy for an alert: "Máy 01, Máy 02".
+func (m *Monitor) deviceLabels(ids []string) string {
+	labels := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if dev, ok := m.store.GetDevice(id); ok {
+			labels = append(labels, dev.Label())
+		} else {
+			labels = append(labels, id)
+		}
+	}
+	return strings.Join(labels, ", ")
 }
 
 // CheckAll checks every proxy, not just assigned ones.

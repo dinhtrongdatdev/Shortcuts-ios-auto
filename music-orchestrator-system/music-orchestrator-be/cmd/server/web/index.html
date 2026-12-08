@@ -165,7 +165,10 @@
     .pill.no { border-color: transparent; background: #FEE2E2; color: #B91C1C; }
     .pill.no .pi { background: #fff; color: var(--pc); }
     .pill:hover:not(:disabled) { filter: brightness(.96); }
-    .conn { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .conn { font-size: 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .conn-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .conn-line i.fas { font-size: 10px; }
+    .vpn-ico { font-size: 11px; margin-left: 4px; }
     .acts { display: flex; gap: 4px; white-space: nowrap; }
     #devSec { overflow-x: auto; }
     .ellip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -243,6 +246,8 @@
     @media (max-width: 1280px) {
       .dev-cols { grid-template-columns: 12px minmax(90px, 140px) 48px minmax(100px, 1fr) minmax(320px, 400px) max-content; }
       .dev-cols .conn { display: none; }
+      .proxy-cols { grid-template-columns: 12px minmax(130px, 1fr) minmax(150px, 200px) minmax(160px, 1.2fr) max-content; }
+      .proxy-cols .proxy-check { display: none; }
     }
     @media (max-width: 1000px) {
       .row2 { grid-template-columns: minmax(0, 1fr); }
@@ -255,19 +260,37 @@
       .share-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
-    /* Proxy management */
-    .proxy-table { display: flex; flex-direction: column; }
-    .proxy-row { display: grid; grid-template-columns: 12px minmax(120px, 1fr) minmax(100px, auto) minmax(80px, 140px) 80px max-content; gap: 10px; align-items: center; padding: 7px 12px; border-top: 1px solid var(--line2); }
-    .proxy-row:first-child { border-top: none; }
+    /* Pages (menu in the top bar) */
+    .nav { display: flex; gap: 4px; margin-left: 6px; }
+    .nav a { height: 36px; padding: 0 14px; border-radius: 8px; display: inline-flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text2); white-space: nowrap; }
+    .nav a:hover { background: var(--off-soft); }
+    .nav a[aria-current="page"] { background: var(--primary-soft); color: var(--primary-dark); }
+    .nav a .n { font-size: 12px; font-weight: 700; color: var(--muted); }
+
+    /* Proxy page */
+    .proxy-cols { display: grid; grid-template-columns: 12px minmax(150px, 1fr) minmax(170px, 230px) minmax(200px, 1.4fr) 100px max-content; gap: 12px; align-items: center; padding: 8px 12px; }
+    .proxy-row { border-top: 1px solid var(--line2); }
     .proxy-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .proxy-info { display: flex; gap: 6px; align-items: center; font-size: 12px; }
-    .proxy-dev { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proxy-info { display: flex; gap: 6px; align-items: center; font-size: 12px; flex-wrap: wrap; }
+    .proxy-devs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; min-width: 0; }
+    .dev-chip { border: 0; border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .dev-chip.ok { background: var(--ok-soft); color: var(--ok); }
+    .dev-chip.warn { background: var(--warn-soft); color: var(--warn); }
+    .dev-chip.bad { background: var(--bad-soft); color: var(--bad); }
     .proxy-check { font-size: 12px; white-space: nowrap; }
     .proxy-acts { display: flex; gap: 4px; white-space: nowrap; }
-    .proxy-badge { font-size: 11px; display: inline-flex; gap: 3px; align-items: center; margin-left: 4px; }
+    .proxy-sum { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    .pick-list { max-height: min(52vh, 460px); overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
+    .pick-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line2); cursor: pointer; }
+    .pick-row:first-child { border-top: 0; }
+    .pick-row:hover { background: #FAFBFC; }
+    .pick-row input { width: 18px; height: 18px; flex-shrink: 0; }
+    .pick-row .who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .pick-row .who small { color: var(--muted); font-size: 12px; }
     @media (max-width: 1000px) {
-      .proxy-row { grid-template-columns: 12px minmax(0, 1fr) max-content; row-gap: 4px; }
-      .proxy-info, .proxy-dev, .proxy-check { grid-column: 2 / -1; }
+      .proxy-head { display: none; }
+      .proxy-cols { grid-template-columns: 12px minmax(0, 1fr) max-content; row-gap: 6px; }
+      .proxy-info, .proxy-devs, .proxy-check { grid-column: 2 / -1; }
     }
   </style>
 </head>
@@ -275,6 +298,10 @@
   <header class="topbar">
     <div class="topbar-in">
       <div class="brand"><span class="logo"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg></span>Music Orchestrator</div>
+      <nav class="nav" aria-label="Trang">
+        <a href="#devices" data-page="devices"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Thiết bị</a>
+        <a href="#proxies" data-page="proxies"><i class="fas fa-shield-alt" aria-hidden="true"></i>Proxy <span class="n" id="navProxyCount"></span></a>
+      </nav>
       <div class="stats">
         <span class="stat"><b id="tOnline">0</b>/<span id="tTotal">0</span> online</span>
         <span class="stat ok"><b id="tPlaying">0</b> đang phát</span>
@@ -324,7 +351,8 @@
     </div>
   </div>
 
-  <main class="wrap">
+  <!-- TRANG THIẾT BỊ (#devices) -->
+  <main class="wrap" id="pageDevices">
     <!-- 1. THIẾT BỊ -->
     <section class="card" id="devSec" aria-label="Thiết bị">
       <div class="sec-head">
@@ -378,29 +406,7 @@
       </section>
     </div>
 
-    <!-- 5. SOCKS5 PROXY -->
-    <section class="card" id="proxySec" aria-label="SOCKS5 Proxy">
-      <div class="sec-head">
-        <h2>SOCKS5 Proxy <small id="proxyCount"></small></h2>
-        <span class="info" title="Proxy SOCKS5 cho egress riêng từng máy. Gán proxy cho máy để traffic của máy đó đi qua proxy.">i</span>
-        <span class="grow"></span>
-        <button class="btn sm b-teal" onclick="checkAllProxies(this)"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check tất cả</button>
-        <button class="btn sm b-green" onclick="openProxyImport()"><i class="fas fa-plus" aria-hidden="true"></i>Thêm proxy</button>
-      </div>
-      <div id="proxyList"></div>
-    </section>
-
-    <!-- PROXY IMPORT DIALOG -->
-    <dialog id="proxyImportDialog" class="modal narrow">
-      <div class="m-head"><h2>Thêm SOCKS5 proxy</h2><button class="icon-btn ghost" type="button" onclick="closeDialog('proxyImportDialog')" aria-label="Đóng"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="m-body">
-        <div class="muted small">Mỗi dòng 1 proxy. Hỗ trợ: <code>host:port</code>, <code>host:port:user:pass</code>, <code>socks5://user:pass@host:port</code></div>
-        <textarea id="proxyImportRaw" rows="6" placeholder="1.2.3.4:1080&#10;5.6.7.8:1080:user:pass&#10;socks5://user:pass@9.10.11.12:1080" spellcheck="false" wrap="off" style="font-family:ui-monospace, Menlo, Consolas, monospace; font-size:12px"></textarea>
-      </div>
-      <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('proxyImportDialog')"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="button" onclick="importProxies()"><i class="fas fa-save" aria-hidden="true"></i>Thêm</button></div>
-    </dialog>
-
-    <!-- 6. NHẬT KÝ -->
+    <!-- 5. NHẬT KÝ -->
     <section class="card log-sec" id="logSec" aria-label="Nhật ký">
       <div class="sec-head">
         <h2>Nhật ký</h2><span class="live">● trực tiếp</span>
@@ -413,6 +419,48 @@
       <div class="pager" id="logPager"></div>
     </section>
   </main>
+
+  <!-- TRANG PROXY (#proxies) -->
+  <main class="wrap" id="pageProxies" hidden>
+    <section class="card" id="proxySec" aria-label="SOCKS5 Proxy">
+      <div class="sec-head">
+        <h2>SOCKS5 Proxy <small id="proxyCount"></small></h2>
+        <span class="info" title="Gán proxy cho iPhone: nhạc và web của máy đi qua proxy (VPN trên máy), còn kết nối tới máy chủ này vẫn đi mạng gốc. Một proxy dùng được cho nhiều máy.">i</span>
+        <span class="grow"></span>
+        <button class="btn sm b-teal" onclick="checkAllProxies(this)"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check tất cả</button>
+        <button class="btn sm b-green" onclick="openProxyImport()"><i class="fas fa-plus" aria-hidden="true"></i>Thêm proxy</button>
+      </div>
+      <div class="proxy-sum" id="proxySummary"></div>
+      <div class="proxy-cols dev-head proxy-head"><span></span><span>Proxy</span><span>Trạng thái</span><span>Máy đang dùng</span><span>Kiểm tra</span><span>Thao tác</span></div>
+      <div id="proxyList"></div>
+    </section>
+  </main>
+
+  <!-- Thêm proxy -->
+  <dialog id="proxyImportDialog" class="modal narrow">
+    <div class="m-head"><h2>Thêm SOCKS5 proxy</h2><button class="icon-btn ghost" type="button" onclick="closeDialog('proxyImportDialog')" aria-label="Đóng"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="m-body">
+      <div class="muted small">Mỗi dòng 1 proxy. Hỗ trợ: <code>host:port</code>, <code>host:port:user:pass</code>, <code>socks5://user:pass@host:port</code></div>
+      <textarea id="proxyImportRaw" rows="6" placeholder="1.2.3.4:1080&#10;5.6.7.8:1080:user:pass&#10;socks5://user:pass@9.10.11.12:1080" spellcheck="false" wrap="off" style="font-family:ui-monospace, Menlo, Consolas, monospace; font-size:12px"></textarea>
+    </div>
+    <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('proxyImportDialog')"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="button" onclick="importProxies()"><i class="fas fa-save" aria-hidden="true"></i>Thêm</button></div>
+  </dialog>
+
+  <!-- Gán máy cho một proxy -->
+  <dialog id="proxyAssignDialog" class="modal" aria-labelledby="assignTitle">
+    <div class="m-head"><h2 id="assignTitle">Gán máy</h2><button class="icon-btn ghost" type="button" onclick="closeDialog('proxyAssignDialog')" aria-label="Đóng"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+    <div class="m-body">
+      <div class="muted small">Chọn các iPhone dùng proxy này. Máy đang dùng proxy khác sẽ chuyển sang proxy này; bỏ chọn thì máy thôi dùng proxy (ra mạng trực tiếp).</div>
+      <div class="row">
+        <label class="search grow"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input id="assignSearch" type="search" placeholder="Tìm máy" aria-label="Tìm máy" oninput="renderAssignList()" style="width:100%"></label>
+        <button class="btn sm b-gray" type="button" onclick="assignPickShown(true)">Chọn hết</button>
+        <button class="btn sm b-gray" type="button" onclick="assignPickShown(false)">Bỏ hết</button>
+      </div>
+      <div class="pick-list" id="assignList"></div>
+      <div class="small" id="assignCount" style="color:var(--text2)"></div>
+    </div>
+    <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('proxyAssignDialog')"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="button" id="assignSave" onclick="saveProxyAssign(this)"><i class="fas fa-save" aria-hidden="true"></i>Lưu</button></div>
+  </dialog>
 
   <!-- Bảng chi tiết một máy -->
   <div id="drawerBackdrop" class="backdrop" hidden onclick="closeDrawer()"></div>

@@ -12,6 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/netutil"
 	"music-orchestrator-be/internal/store"
 )
 
@@ -226,7 +227,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.store.UpsertDevice(deviceID, deviceName, osVer, r.RemoteAddr)
+	// The app reaches the server outside its proxy tunnel, so this is the
+	// iPhone's own public address (its Wi-Fi's).
+	h.store.UpsertDevice(deviceID, deviceName, osVer, netutil.ClientIP(r))
 	h.store.SetDeviceClient(deviceID, appVer, caps)
 	client := &Client{
 		hub:      h,

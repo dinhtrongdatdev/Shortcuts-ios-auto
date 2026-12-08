@@ -14,8 +14,10 @@ type ProxyEndpoint struct {
 	LatencyMs     int       `json:"latency_ms"`
 	LastCheckedAt time.Time `json:"last_checked_at"`
 	LastError     string    `json:"last_error"`
-	// Which device this proxy is assigned to; empty if unassigned.
-	AssignedDeviceID string `json:"assigned_device_id"`
+	// The devices using this proxy; one proxy can serve many. Each device's
+	// ProxyID is the record of the assignment: the store fills this in when
+	// it hands proxies out and never saves it.
+	AssignedDeviceIDs []string `json:"assigned_device_ids,omitempty"`
 }
 
 const (

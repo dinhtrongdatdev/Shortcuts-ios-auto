@@ -135,19 +135,92 @@ func (h *Handler) CheckAllProxies(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) DeleteProxy(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	released, err := h.store.DeleteProxy(id)
+	if err == store.ErrProxyNotFound {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy proxy"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	for _, devID := range released {
+		h.pushProxyToDevice(devID, false)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "released": len(released)})
+}
+
+// SetProxyDevices makes the listed devices the ones using the proxy: listed
+// devices move onto it, devices on it that are not listed come off it.
+// Only the devices that changed are told; the others keep their tunnel.
+func (h *Handler) SetProxyDevices(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		DeviceIDs []string `json:"device_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Dữ liệu không hợp lệ"})
+		return
+	}
 	p, ok := h.store.GetProxy(id)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy proxy"})
 		return
 	}
-	if p.AssignedDeviceID != "" {
-		h.pushProxyToDevice(p.AssignedDeviceID, false)
+	if len(req.DeviceIDs) > 0 {
+		p = h.checkIfUnchecked(r.Context(), p)
 	}
-	if err := h.store.DeleteProxy(id); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	assigned, released, err := h.store.SetProxyDevices(id, req.DeviceIDs)
+	switch {
+	case err == store.ErrProxyDead:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Proxy đang dead, không thể gán"})
+		return
+	case err != nil:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+	for _, devID := range released {
+		h.pushProxyToDevice(devID, false)
+		h.logProxyChange(devID, "")
+	}
+	for _, devID := range assigned {
+		h.pushProxyToDevice(devID, true)
+		h.logProxyChange(devID, p.Name)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"assigned": len(assigned),
+		"released": len(released),
+		"total":    len(req.DeviceIDs),
+	})
+}
+
+// checkIfUnchecked checks a proxy nobody has checked yet and returns it
+// with the result. Devices are sent only live proxies, so without the check
+// a device put on a new proxy would get nothing until it reconnected.
+func (h *Handler) checkIfUnchecked(ctx context.Context, p models.ProxyEndpoint) models.ProxyEndpoint {
+	if p.Status != models.ProxyStatusUnknown && p.Status != "" {
+		return p
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	result := proxycheck.CheckOne(ctx, p, proxycheck.DefaultCheckURL)
+	h.store.UpdateProxyHealth(p.ID, result.Status, result.ExitIP, result.Error, result.LatencyMs, time.Now())
+	p.Status, p.ExitIP = result.Status, result.ExitIP
+	return p
+}
+
+func (h *Handler) logProxyChange(deviceID, proxyName string) {
+	dev, ok := h.store.GetDevice(deviceID)
+	if !ok {
+		return
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:       fmt.Sprintf("proxy_%d", time.Now().UnixNano()),
+		DeviceID: deviceID,
+		Action:   "PROXY_ASSIGNED",
+		Status:   "OK",
+		Message:  proxyAssignMessage(dev, proxyName),
+	})
 }
 
 func (h *Handler) AssignDeviceProxy(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +243,7 @@ func (h *Handler) AssignDeviceProxy(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy proxy"})
 			return
 		}
-		if p.Status == models.ProxyStatusDead {
+		if p = h.checkIfUnchecked(r.Context(), p); p.Status == models.ProxyStatusDead {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Proxy đang dead, không thể gán"})
 			return
 		}
@@ -184,22 +257,20 @@ func (h *Handler) AssignDeviceProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.pushProxyToDevice(deviceID, req.ProxyID != "")
+	proxyName := ""
+	if p, ok := h.store.GetProxy(req.ProxyID); ok {
+		proxyName = p.Name
+	}
+	h.logProxyChange(deviceID, proxyName)
 	dev, _ := h.store.GetDevice(deviceID)
-	h.store.AddTelemetry(models.TelemetryLog{
-		ID:       fmt.Sprintf("proxy_%d", time.Now().UnixNano()),
-		DeviceID: deviceID,
-		Action:   "PROXY_ASSIGNED",
-		Status:   "OK",
-		Message:  proxyAssignMessage(dev, req.ProxyID),
-	})
 	writeJSON(w, http.StatusOK, dev)
 }
 
-func proxyAssignMessage(dev *models.Device, proxyID string) string {
-	if proxyID == "" {
+func proxyAssignMessage(dev *models.Device, proxyName string) string {
+	if proxyName == "" {
 		return fmt.Sprintf("Đã gỡ proxy khỏi máy '%s': traffic ra trực tiếp qua Wi-Fi.", dev.Label())
 	}
-	return fmt.Sprintf("Đã gán proxy '%s' cho máy '%s'.", proxyID, dev.Label())
+	return fmt.Sprintf("Đã gán proxy '%s' cho máy '%s'.", proxyName, dev.Label())
 }
 
 func (h *Handler) pushProxyToDevice(deviceID string, enabled bool) {

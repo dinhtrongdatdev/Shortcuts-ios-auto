@@ -16,6 +16,7 @@ import (
 	"music-orchestrator-be/internal/alert"
 	"music-orchestrator-be/internal/auth"
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/netutil"
 	"music-orchestrator-be/internal/parser"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/store"
@@ -314,7 +315,7 @@ func (h *Handler) RegisterDevice(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "device_id is required"})
 		return
 	}
-	dev := h.store.UpsertDevice(req.DeviceID, req.Name, req.OSVersion, r.RemoteAddr)
+	dev := h.store.UpsertDevice(req.DeviceID, req.Name, req.OSVersion, netutil.ClientIP(r))
 	writeJSON(w, http.StatusOK, dev)
 }
 

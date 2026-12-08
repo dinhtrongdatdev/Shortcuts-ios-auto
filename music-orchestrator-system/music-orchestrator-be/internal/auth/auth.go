@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/netutil"
 	"music-orchestrator-be/internal/store"
 )
 
@@ -50,15 +50,7 @@ func generateRandomHex(numBytes int) (string, error) {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return netutil.ClientIP(r)
 }
 
 func (m *Manager) CheckRateLimit(r *http.Request) bool {
