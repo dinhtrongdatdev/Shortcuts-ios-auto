@@ -126,7 +126,10 @@ private struct SettingsSection: View {
                 HStack {
                     Text("App Store Connect API · Key \(key.keyID)")
                     if model.appleDevicesProblem == nil {
-                        Text("· \(model.appleDevices.count) iPhone đã đăng ký trên Apple").foregroundStyle(.secondary)
+                        let waiting = model.appleDevices.filter(\.isWaiting).count
+                        Text("· \(model.appleDevices.count) iPhone đã đăng ký trên Apple"
+                             + (waiting > 0 ? " (\(waiting) máy Apple đang xử lý, 24–72 giờ)" : ""))
+                            .foregroundStyle(.secondary)
                     }
                     Button("Xoá khoá") { confirmRemoveKey(key) }
                 }

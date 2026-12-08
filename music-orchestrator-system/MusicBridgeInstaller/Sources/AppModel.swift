@@ -463,31 +463,42 @@ final class AppModel: ObservableObject {
 
     /// Registers to the team, with its API key, the iPhones of targets the
     /// profile lacks: Xcode registers only the iPhones it can build for.
-    /// Returns the UDIDs (upper-cased) registered and enabled on Apple.
-    private func registerWithApple(_ targets: [PhoneDevice], key: APIKey) async throws -> Set<String> {
+    /// Returns the UDIDs (upper-cased) registered and enabled on Apple, and
+    /// those registered that Apple is still processing (no profile can have
+    /// them yet).
+    private func registerWithApple(_ targets: [PhoneDevice], key: APIKey) async throws
+        -> (ready: Set<String>, waiting: Set<String>) {
         let missing = targets.filter { !(profile?.has($0.udid) ?? false) }
-        guard !missing.isEmpty else { return [] }
+        guard !missing.isEmpty else { return ([], []) }
         append("▶︎ Đăng ký iPhone vào team trên Apple (App Store Connect API)")
         var list = try await AppStoreConnect.devices(key)
-        var ready = Set<String>()
+        var ready = Set<String>(), waiting = Set<String>()
         for d in missing {
             status[d.udid] = "Đang đăng ký máy vào team…"
+            var device: AppleDevice
             if let found = list.first(where: { $0.udid.uppercased() == d.udid.uppercased() }) {
-                if found.status != "ENABLED" {
+                device = found
+                if found.isDisabled {
                     try await AppStoreConnect.enable(key, found)
+                    device.status = "ENABLED"
                     append("   \(d.name): đã có trên Apple (\(found.name)) nhưng đang tắt, đã bật lại.")
                 } else {
                     append("   \(d.name): đã có trên Apple (\(found.name)).")
                 }
             } else {
-                let added = try await AppStoreConnect.register(key, name: appleName(for: d), udid: Fmt.udid(d.udid))
-                list.append(added)
-                append("   ✅ Đã đăng ký \(d.name) vào team với tên \"\(added.name)\".")
+                device = try await AppStoreConnect.register(key, name: appleName(for: d), udid: Fmt.udid(d.udid))
+                list.append(device)
+                append("   ✅ Đã đăng ký \(d.name) vào team với tên \"\(device.name)\".")
             }
-            ready.insert(d.udid.uppercased())
+            if device.isWaiting {
+                waiting.insert(d.udid.uppercased())
+                append("   ⏳ Apple đang xử lý \(d.name) (\(device.status)). " + AppleDevice.waitingHint)
+            } else {
+                ready.insert(d.udid.uppercased())
+            }
         }
         appleDevices = list
-        return ready
+        return (ready, waiting)
     }
 
     /// The name an iPhone gets on Apple: the one given here, else the
@@ -501,15 +512,21 @@ final class AppModel: ObservableObject {
     private func runInstall(_ targets: [PhoneDevice]) async {
         var cfg = BuildConfig(appDir: appDir, teamID: teamID, serverURL: serverURL, bundleID: bundleID)
         append("━━ Cài MusicBridgeApp lên \(targets.map(\.name).joined(separator: ", ")) · server \(Fmt.server(cfg.serverURL))")
-        var onApple = Set<String>()
+        var onApple = Set<String>(), waiting = Set<String>()
         if let key = apiKey {
             do {
-                onApple = try await registerWithApple(targets, key: key)
+                (onApple, waiting) = try await registerWithApple(targets, key: key)
             } catch {
                 for d in targets { status[d.udid] = "❌ " + Self.firstLine(error) }
                 append("❌ " + error.localizedDescription)
                 return
             }
+        }
+        let waitingStatus = "⏳ Apple đang xử lý máy này (24–72 giờ): cài lại sau"
+        if !waiting.isEmpty && targets.allSatisfy({ waiting.contains($0.udid.uppercased()) }) {
+            // No profile can have them yet: a build would change nothing.
+            for d in targets { status[d.udid] = waitingStatus }
+            return
         }
         var app: BuiltApp
         do {
@@ -527,6 +544,11 @@ final class AppModel: ObservableObject {
         app.gitCommit = commit
         for (i, d) in targets.enumerated() {
             do {
+                if !app.covers(d.udid) && waiting.contains(d.udid.uppercased()) {
+                    status[d.udid] = waitingStatus
+                    append("   ⏳ Bỏ qua \(d.name): Apple chưa xử lý xong máy này. " + AppleDevice.waitingHint)
+                    continue
+                }
                 if !app.covers(d.udid) && onApple.contains(d.udid.uppercased()) {
                     // Registered on Apple after Xcode made the profiles it
                     // keeps: drop them (the app's and the tunnel's) so Xcode
@@ -542,7 +564,8 @@ final class AppModel: ObservableObject {
                 if !app.covers(d.udid) {
                     guard d.viaDevicectl else {
                         throw PipelineError(onApple.contains(d.udid.uppercased())
-                            ? "\(d.name) đã đăng ký trên Apple nhưng profile mới vẫn chưa có máy này: thử lại sau ít phút."
+                            ? "\(d.name) đã đăng ký trên Apple nhưng profile mới vẫn chưa có máy này: "
+                                + (appleDevices.count > 10 ? AppleDevice.waitingHint : "thử lại sau ít phút.")
                             : Pipeline.notUsable(d), kind: apiKey == nil ? .deviceNotUsable : .other)
                     }
                     status[d.udid] = "Đang đăng ký máy vào tài khoản…"

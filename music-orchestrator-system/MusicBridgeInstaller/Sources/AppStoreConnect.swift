@@ -27,8 +27,18 @@ struct AppleDevice: Hashable {
     var id: String
     var name: String
     var udid: String
-    /// "ENABLED" or "DISABLED".
+    /// "ENABLED", "DISABLED", or "PROCESSING": once a team has more than 10
+    /// iPhones, Apple takes 24 to 72 hours to process a new one, and until
+    /// then no profile has it. A processing device cannot be enabled (the
+    /// PATCH answers 409 "A device with number '<id>' already exists").
     var status: String
+
+    var isDisabled: Bool { status == "DISABLED" }
+    /// Registered, but not in profiles yet: Apple is still processing it.
+    var isWaiting: Bool { status != "ENABLED" && status != "DISABLED" }
+
+    /// What Apple's processing of a new iPhone means here.
+    static let waitingHint = "Team đã có hơn 10 iPhone nên Apple cần 24–72 giờ xử lý máy mới rồi mới cho vào profile (xem ở developer.apple.com › Devices: hết \"Processing\" là cài được)."
 }
 
 enum AppStoreConnect {
