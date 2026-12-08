@@ -118,14 +118,32 @@ enum Signing {
             devices: (plist["ProvisionedDevices"] as? [String] ?? []).map { $0.uppercased() })
     }
 
+    /// Deletes the profiles Xcode keeps for MusicBridgeApp of team, so the
+    /// next build with -allowProvisioningUpdates fetches a new one from
+    /// Apple, with the iPhones registered since. Returns how many.
+    @discardableResult
+    static func removeKeptProfiles(teamID: String, bundleID: String) -> Int {
+        let fm = FileManager.default
+        var removed = 0
+        for dir in profileDirs {
+            for file in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".mobileprovision") {
+                guard readProfile(at: dir + "/" + file)?.appID == "\(teamID).\(bundleID)" else { continue }
+                if (try? fm.removeItem(atPath: dir + "/" + file)) != nil { removed += 1 }
+            }
+        }
+        return removed
+    }
+
+    private static var profileDirs: [String] {
+        [Shell.home + "/Library/Developer/Xcode/UserData/Provisioning Profiles",
+         Shell.home + "/Library/MobileDevice/Provisioning Profiles"]
+    }
+
     /// The newest profile Xcode keeps for MusicBridgeApp of team.
     static func latestProfile(teamID: String, bundleID: String) -> ProfileInfo? {
-        let home = Shell.home
-        let dirs = [home + "/Library/Developer/Xcode/UserData/Provisioning Profiles",
-                    home + "/Library/MobileDevice/Provisioning Profiles"]
         let fm = FileManager.default
         var best: ProfileInfo?
-        for dir in dirs {
+        for dir in profileDirs {
             for file in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where file.hasSuffix(".mobileprovision") {
                 guard let p = readProfile(at: dir + "/" + file), p.appID == "\(teamID).\(bundleID)" else { continue }
                 if best == nil || p.created > best!.created { best = p }

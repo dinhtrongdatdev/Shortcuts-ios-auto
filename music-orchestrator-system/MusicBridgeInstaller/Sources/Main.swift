@@ -109,6 +109,20 @@ enum CLI {
                 }
             }
         }
+        if let key = AppModel.loadAPIKeys()[team], FileManager.default.fileExists(atPath: key.file.path) {
+            do {
+                let onApple = try await AppStoreConnect.devices(key)
+                print("Khoá App Store Connect API \(key.keyID): \(onApple.count) iPhone đăng ký trên Apple")
+                for d in devices {
+                    let found = onApple.first { $0.udid.uppercased() == d.udid.uppercased() }
+                    print("  \(d.name): " + (found.map { "có (\($0.name), \($0.status))" } ?? "chưa đăng ký"))
+                }
+            } catch {
+                print("Khoá App Store Connect API \(key.keyID): lỗi \(error.localizedDescription)")
+            }
+        } else if !team.isEmpty {
+            print("Khoá App Store Connect API: chưa có cho team này")
+        }
         let history = Storage.loadHistory()
         print("Lịch sử cài: \(history.count) lần, \(Set(history.map(\.udid)).count) máy (\(Storage.historyURL.path))")
         for r in history.suffix(5) {

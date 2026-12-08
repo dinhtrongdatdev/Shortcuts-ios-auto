@@ -38,6 +38,12 @@ private struct SettingsSection: View {
                     Text("Bundle ID").foregroundStyle(.secondary)
                     bundle
                 }
+                if model.selectedTeam?.isFree == false {
+                    GridRow {
+                        Text("Khoá API").foregroundStyle(.secondary)
+                        apiKey
+                    }
+                }
                 GridRow {
                     Text("Server").foregroundStyle(.secondary)
                     server
@@ -110,6 +116,82 @@ private struct SettingsSection: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// The team's App Store Connect API key: lets the app register iPhones
+    /// Xcode cannot see (iOS 16 and older with Xcode 27).
+    @ViewBuilder private var apiKey: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let key = model.apiKey {
+                HStack {
+                    Text("App Store Connect API · Key \(key.keyID)")
+                    if model.appleDevicesProblem == nil {
+                        Text("· \(model.appleDevices.count) iPhone đã đăng ký trên Apple").foregroundStyle(.secondary)
+                    }
+                    Button("Xoá khoá") { confirmRemoveKey(key) }
+                }
+                if let problem = model.appleDevicesProblem {
+                    Text(problem).font(.caption).foregroundStyle(.red)
+                }
+            } else {
+                HStack {
+                    Text("Chưa có").foregroundStyle(.orange)
+                    Button("Thêm khoá…") { askAPIKey() }
+                    Button("Mở App Store Connect") {
+                        if let url = URL(string: "https://appstoreconnect.apple.com/access/integrations/api") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                }
+                Text("Để app tự đăng ký iPhone vào team, kể cả iPhone iOS 16 mà Xcode không thấy. Tạo ở App Store Connect › Users and Access › Integrations › App Store Connect API › Team Keys (quyền Admin), tải file .p8.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// Asks for the .p8 file, then its Issuer ID and Key ID.
+    private func askAPIKey() {
+        let panel = NSOpenPanel()
+        panel.message = "Chọn file AuthKey_XXXXXXXXXX.p8 tải từ App Store Connect"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let file = panel.url else { return }
+        let stem = file.deletingPathExtension().lastPathComponent
+        let issuer = NSTextField(frame: NSRect(x: 0, y: 32, width: 340, height: 24))
+        issuer.placeholderString = "Issuer ID (8-4-4-4-12 ký tự)"
+        let keyID = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        keyID.placeholderString = "Key ID (10 ký tự)"
+        keyID.stringValue = stem.hasPrefix("AuthKey_") ? String(stem.dropFirst("AuthKey_".count)) : ""
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: 56))
+        box.addSubview(issuer)
+        box.addSubview(keyID)
+        let alert = NSAlert()
+        alert.messageText = "Khoá App Store Connect API cho team \(model.selectedTeam?.name ?? model.teamID)"
+        alert.informativeText = "Issuer ID ở đầu trang Team Keys của App Store Connect; Key ID ở cột Key ID của khoá (\(file.lastPathComponent))."
+        alert.accessoryView = box
+        alert.addButton(withTitle: "Kiểm tra và lưu")
+        alert.addButton(withTitle: "Huỷ")
+        alert.window.initialFirstResponder = issuer
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            if let problem = await model.addAPIKey(file: file, issuerID: issuer.stringValue, keyID: keyID.stringValue) {
+                let failed = NSAlert()
+                failed.alertStyle = .warning
+                failed.messageText = "Chưa lưu được khoá"
+                failed.informativeText = problem
+                failed.runModal()
+            }
+        }
+    }
+
+    private func confirmRemoveKey(_ key: APIKey) {
+        let alert = NSAlert()
+        alert.messageText = "Xoá khoá \(key.keyID) khỏi Mac này?"
+        alert.informativeText = "App sẽ không tự đăng ký iPhone được nữa. Khoá vẫn còn hiệu lực trên App Store Connect cho tới khi bạn thu hồi (Revoke) ở đó."
+        alert.addButton(withTitle: "Xoá")
+        alert.addButton(withTitle: "Huỷ")
+        if alert.runModal() == .alertFirstButtonReturn { model.removeAPIKey() }
     }
 
     private var server: some View {

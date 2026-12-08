@@ -47,6 +47,14 @@ enum Storage {
 
     static var knownURL: URL { dir.appendingPathComponent("known-devices.json") }
 
+    /// App Store Connect API keys (.p8), readable by this user only.
+    static let keysDir: URL = {
+        let keys = dir.appendingPathComponent("keys", isDirectory: true)
+        try? FileManager.default.createDirectory(at: keys, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return keys
+    }()
+
     static func loadKnown() -> [String: KnownDevice] {
         guard let data = try? Data(contentsOf: knownURL) else { return [:] }
         return (try? JSONDecoder().decode([String: KnownDevice].self, from: data)) ?? [:]

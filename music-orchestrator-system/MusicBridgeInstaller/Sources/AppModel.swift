@@ -77,7 +77,13 @@ final class AppModel: ObservableObject {
     @Published var accountsWithoutTeams = 0
     /// Asking Apple for the teams (Pipeline.refreshTeams).
     @Published var loadingTeams = false
-    @Published var teamID: String { didSet { save(); refreshProfile() } }
+    @Published var teamID: String {
+        didSet {
+            save()
+            refreshProfile()
+            if teamID != oldValue { Task { await loadAppleDevices() } }
+        }
+    }
     @Published var serverChoice: ServerChoice { didSet { save() } }
     @Published var customServer: String { didSet { save() } }
     @Published var macPort: String { didSet { save() } }
@@ -98,6 +104,12 @@ final class AppModel: ObservableObject {
     /// Names of iPhones by UDID (upper case): seen plugged in, or named by hand.
     @Published var known: [String: KnownDevice] = [:]
     @Published var profile: ProfileInfo?
+    /// App Store Connect API key per team (AppStoreConnect.swift).
+    @Published var apiKeys: [String: APIKey] { didSet { save() } }
+    /// The iPhones registered to the selected team on Apple's side, read
+    /// with its API key; what went wrong reading them.
+    @Published var appleDevices: [AppleDevice] = []
+    @Published var appleDevicesProblem: String?
 
     private lazy var pipeline = Pipeline(log: { [weak self] line in self?.logFromAnyThread(line) })
     private var started = false
@@ -113,6 +125,7 @@ final class AppModel: ObservableObject {
         macPort = d.string(forKey: "macPort") ?? "8090"
         appDir = d.string(forKey: "appDir") ?? AppModel.defaultAppDir()
         bundleIDs = d.dictionary(forKey: "bundleIDs") as? [String: String] ?? [:]
+        apiKeys = Self.loadAPIKeys()
         history = Storage.loadHistory()
         known = Storage.loadKnown()
     }
@@ -125,6 +138,7 @@ final class AppModel: ObservableObject {
         d.set(macPort, forKey: "macPort")
         d.set(appDir, forKey: "appDir")
         d.set(bundleIDs, forKey: "bundleIDs")
+        d.set(try? JSONEncoder().encode(apiKeys), forKey: "apiKeys")
     }
 
     /// The MusicBridgeApp folder next to this app's source, else the usual one.
@@ -207,6 +221,7 @@ final class AppModel: ObservableObject {
         started = true
         reloadTeams()
         macIP = await Self.findMacIP()
+        await loadAppleDevices()
         await scan()
         Task { [weak self] in
             while true {
@@ -366,9 +381,126 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: App Store Connect API
+
+    nonisolated static func loadAPIKeys() -> [String: APIKey] {
+        guard let data = UserDefaults.standard.data(forKey: "apiKeys") else { return [:] }
+        return (try? JSONDecoder().decode([String: APIKey].self, from: data)) ?? [:]
+    }
+
+    /// The selected team's API key, if its .p8 is still there.
+    var apiKey: APIKey? {
+        guard let k = apiKeys[teamID], FileManager.default.fileExists(atPath: k.file.path) else { return nil }
+        return k
+    }
+
+    func loadAppleDevices() async {
+        guard let key = apiKey else {
+            appleDevices = []
+            appleDevicesProblem = nil
+            return
+        }
+        do {
+            let list = try await AppStoreConnect.devices(key)
+            guard apiKey == key else { return }
+            appleDevices = list
+            appleDevicesProblem = nil
+        } catch {
+            appleDevicesProblem = error.localizedDescription
+        }
+    }
+
+    /// Checks a key with Apple (it reads the team's iPhones, and it belongs
+    /// to the selected team), then keeps it for the team: the .p8 copied to
+    /// Storage.keysDir, readable by this user only. Returns what is wrong.
+    func addAPIKey(file: URL, issuerID: String, keyID: String) async -> String? {
+        let issuerID = issuerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let keyID = keyID.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !teamID.isEmpty, selectedTeam?.isFree == false else {
+            return "Tài khoản miễn phí không có App Store Connect API: chọn team trả phí trước."
+        }
+        guard APIKey.isValidIssuerID(issuerID) else { return "Issuer ID có dạng 8-4-4-4-12 ký tự, ví dụ 57246542-96fe-1a63-e053-0824d011072a." }
+        guard APIKey.isValidKeyID(keyID) else { return "Key ID gồm 10 chữ hoa và số." }
+        guard let pem = try? String(contentsOf: file, encoding: .utf8) else { return "Không đọc được \(file.lastPathComponent)." }
+        let key = APIKey(issuerID: issuerID, keyID: keyID, teamID: teamID)
+        do {
+            let list = try await AppStoreConnect.devices(key, pem: pem)
+            if let owner = try await AppStoreConnect.teamOf(bundleID: bundleID, key: key, pem: pem), owner != teamID {
+                return "Khoá này thuộc team \(owner), không phải team đang chọn (\(teamID))."
+            }
+            try FileManager.default.createDirectory(at: Storage.keysDir, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: key.file)
+            try pem.write(to: key.file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: key.file.path)
+            apiKeys[teamID] = key
+            appleDevices = list
+            appleDevicesProblem = nil
+            append("Đã thêm khoá App Store Connect API \(keyID) cho team \(selectedTeam?.name ?? teamID): \(list.count) iPhone đã đăng ký trên Apple.")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func removeAPIKey() {
+        guard let key = apiKeys[teamID] else { return }
+        try? FileManager.default.removeItem(at: key.file)
+        apiKeys[teamID] = nil
+        appleDevices = []
+        appleDevicesProblem = nil
+        append("Đã xoá khoá App Store Connect API \(key.keyID) khỏi Mac này (khoá vẫn còn trên App Store Connect cho tới khi thu hồi ở đó).")
+    }
+
+    /// Registers to the team, with its API key, the iPhones of targets the
+    /// profile lacks: Xcode registers only the iPhones it can build for.
+    /// Returns the UDIDs (upper-cased) registered and enabled on Apple.
+    private func registerWithApple(_ targets: [PhoneDevice], key: APIKey) async throws -> Set<String> {
+        let missing = targets.filter { !(profile?.has($0.udid) ?? false) }
+        guard !missing.isEmpty else { return [] }
+        append("▶︎ Đăng ký iPhone vào team trên Apple (App Store Connect API)")
+        var list = try await AppStoreConnect.devices(key)
+        var ready = Set<String>()
+        for d in missing {
+            status[d.udid] = "Đang đăng ký máy vào team…"
+            if let found = list.first(where: { $0.udid.uppercased() == d.udid.uppercased() }) {
+                if found.status != "ENABLED" {
+                    try await AppStoreConnect.enable(key, found)
+                    append("   \(d.name): đã có trên Apple (\(found.name)) nhưng đang tắt, đã bật lại.")
+                } else {
+                    append("   \(d.name): đã có trên Apple (\(found.name)).")
+                }
+            } else {
+                let added = try await AppStoreConnect.register(key, name: appleName(for: d), udid: Fmt.udid(d.udid))
+                list.append(added)
+                append("   ✅ Đã đăng ký \(d.name) vào team với tên \"\(added.name)\".")
+            }
+            ready.insert(d.udid.uppercased())
+        }
+        appleDevices = list
+        return ready
+    }
+
+    /// The name an iPhone gets on Apple: the one given here, else the
+    /// iPhone's own name and its model.
+    private func appleName(for d: PhoneDevice) -> String {
+        let k = known[d.udid.uppercased()]
+        let name = k?.custom == true ? k!.name : (d.name == d.model ? d.name : "\(d.name) (\(d.model))")
+        return String(name.prefix(50))
+    }
+
     private func runInstall(_ targets: [PhoneDevice]) async {
         var cfg = BuildConfig(appDir: appDir, teamID: teamID, serverURL: serverURL, bundleID: bundleID)
         append("━━ Cài MusicBridgeApp lên \(targets.map(\.name).joined(separator: ", ")) · server \(Fmt.server(cfg.serverURL))")
+        var onApple = Set<String>()
+        if let key = apiKey {
+            do {
+                onApple = try await registerWithApple(targets, key: key)
+            } catch {
+                for d in targets { status[d.udid] = "❌ " + Self.firstLine(error) }
+                append("❌ " + error.localizedDescription)
+                return
+            }
+        }
         var app: BuiltApp
         do {
             for d in targets { status[d.udid] = "Đang build…" }
@@ -376,7 +508,7 @@ final class AppModel: ObservableObject {
             keep(bundleID: cfg.bundleID, of: cfg.teamID)
         } catch {
             keep(bundleID: (error as? PipelineError)?.bundleID, of: cfg.teamID)
-            if (error as? PipelineError)?.kind == .deviceNotUsable { registerByHand(targets[0]) }
+            if (error as? PipelineError)?.kind == .deviceNotUsable && apiKey == nil { registerByHand(targets[0]) }
             for d in targets { status[d.udid] = "❌ " + Self.firstLine(error) }
             append("❌ " + error.localizedDescription)
             return
@@ -385,7 +517,21 @@ final class AppModel: ObservableObject {
         app.gitCommit = commit
         for (i, d) in targets.enumerated() {
             do {
+                if !(app.profile?.has(d.udid) ?? false) && onApple.contains(d.udid.uppercased()) {
+                    // Registered on Apple after Xcode made the profile it
+                    // keeps: drop that one so Xcode fetches a new profile.
+                    status[d.udid] = "Đang làm mới profile…"
+                    append("   \(d.name) đã đăng ký trên Apple nhưng profile Xcode giữ chưa có máy này: xoá profile cũ, build lại để lấy profile mới.")
+                    Signing.removeKeptProfiles(teamID: cfg.teamID, bundleID: cfg.bundleID)
+                    app = try await pipeline.build(cfg)
+                    app.gitCommit = commit
+                }
                 if !(app.profile?.has(d.udid) ?? false) {
+                    guard d.viaDevicectl else {
+                        throw PipelineError(onApple.contains(d.udid.uppercased())
+                            ? "\(d.name) đã đăng ký trên Apple nhưng profile mới vẫn chưa có máy này: thử lại sau ít phút."
+                            : Pipeline.notUsable(d), kind: apiKey == nil ? .deviceNotUsable : .other)
+                    }
                     status[d.udid] = "Đang đăng ký máy vào tài khoản…"
                     append("   \(d.name) chưa có trong provisioning profile: build riêng cho máy này để Xcode đăng ký nó.")
                     app = try await pipeline.build(cfg, registering: d.udid)
@@ -400,7 +546,7 @@ final class AppModel: ObservableObject {
                 status[d.udid] = "✅ Đã cài \(app.appVersion) lúc \(Fmt.time(Date()))"
                 append("✅ Đã cài MusicBridgeApp \(app.appVersion) lên \(d.name) (server \(Fmt.server(app.serverURL))).")
             } catch {
-                if (error as? PipelineError)?.kind == .deviceNotUsable { registerByHand(d) }
+                if (error as? PipelineError)?.kind == .deviceNotUsable && apiKey == nil { registerByHand(d) }
                 status[d.udid] = "❌ " + Self.firstLine(error)
                 append("❌ " + error.localizedDescription)
                 if pipeline.isCancelled {
@@ -463,7 +609,8 @@ final class AppModel: ObservableObject {
         if let p = profile { keys.formUnion(p.devices) }
         return keys.map { k in
             let c = connected[k], l = latest[k], n = known[k]
-            let name = (n?.custom == true ? n?.name : nil) ?? c?.name ?? n?.name ?? l?.name
+            let onApple = appleDevices.first { $0.udid.uppercased() == k }?.name
+            let name = (n?.custom == true ? n?.name : nil) ?? c?.name ?? n?.name ?? l?.name ?? onApple
             return InstalledRow(udid: k, name: (name ?? "").isEmpty ? "—" : name!,
                                 model: c?.model ?? n?.model ?? l?.model ?? "",
                                 ios: c?.iosVersion ?? n?.iosVersion ?? l?.iosVersion ?? "", last: l,
