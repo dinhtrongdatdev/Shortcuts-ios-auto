@@ -18,6 +18,22 @@ type ProxyEndpoint struct {
 	// ProxyID is the record of the assignment: the store fills this in when
 	// it hands proxies out and never saves it.
 	AssignedDeviceIDs []string `json:"assigned_device_ids,omitempty"`
+	// ProxyPanelID is the proxy's ID at ProxyPanel (proxypanel.io), set by
+	// the import from ProxyPanel: such a proxy can be given a new IP.
+	ProxyPanelID string `json:"proxypanel_id,omitempty"`
+	// Place is where ProxyPanel says the proxy is: "City, ST · Carrier".
+	Place string `json:"place,omitempty"`
+	// LastRotatedAt is when the proxy last got a new IP from this server.
+	LastRotatedAt time.Time `json:"last_rotated_at"`
+	// Rotating is true while the proxy is getting a new IP. Filled in for
+	// the dashboard; never saved.
+	Rotating bool `json:"rotating,omitempty"`
+}
+
+// CanRotate reports whether the proxy can be given a new IP (through
+// ProxyPanel).
+func (p ProxyEndpoint) CanRotate() bool {
+	return p.ProxyPanelID != ""
 }
 
 const (

@@ -1,0 +1,329 @@
+package proxyrotate
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"music-orchestrator-be/internal/config"
+	"music-orchestrator-be/internal/models"
+	"music-orchestrator-be/internal/proxypanel"
+	"music-orchestrator-be/internal/store"
+)
+
+// fakePanel plays ProxyPanel for one proxy whose IP is current. A rotation
+// moves it to next: at once in the answer when reportNew, otherwise after
+// delay probed reads (an async rotation, answered 202).
+type fakePanel struct {
+	mu        sync.Mutex
+	calls     atomic.Int32
+	errs      []error // Rotate's answer per call; nil = accepted
+	gate      chan struct{}
+	current   string
+	next      string
+	reportNew bool
+	delay     int
+	rotated   bool
+	polls     int
+	cred      proxypanel.Credentials
+	passSet   []string
+	blocked   string
+}
+
+func (f *fakePanel) Rotate(ctx context.Context, id string) (string, error) {
+	n := int(f.calls.Add(1)) - 1
+	if f.gate != nil {
+		<-f.gate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n < len(f.errs) && f.errs[n] != nil {
+		err := f.errs[n]
+		var e *proxypanel.APIError
+		if errors.As(err, &e) && e.Status >= 500 {
+			f.rotated = true // failed answer, rotation under way
+		}
+		return "", err
+	}
+	f.rotated, f.polls = true, 0
+	if f.reportNew {
+		f.current = f.next
+		return f.next, nil
+	}
+	return "", nil
+}
+
+func (f *fakePanel) Get(ctx context.Context, id string, probe bool) (proxypanel.Proxy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.rotated && probe {
+		f.polls++
+		if f.polls > f.delay && f.next != "" {
+			f.current = f.next
+		}
+	}
+	return proxypanel.Proxy{ID: id, CurrentIP: f.current, RotationBlockedReason: f.blocked}, nil
+}
+
+func (f *fakePanel) Credentials(ctx context.Context, id string) (proxypanel.Credentials, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cred, nil
+}
+
+func (f *fakePanel) SetPassword(ctx context.Context, id, password string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.passSet = append(f.passSet, password)
+	f.cred.Password = password
+	return nil
+}
+
+func newPanel() *fakePanel {
+	return &fakePanel{current: "198.51.100.1", next: "203.0.113.5",
+		cred: proxypanel.Credentials{Host: "gw.example", Port: 1080, Username: "pp1", Password: "pw"}}
+}
+
+func setup(t *testing.T, panel *fakePanel) (*Rotator, *store.Store) {
+	t.Helper()
+	st, err := store.New(&config.Config{DefaultDeviceTok: "tok", DefaultAdminUser: "admin", DefaultAdminPass: "admin123",
+		DataFile: filepath.Join(t.TempDir(), "state.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	st.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelAPIKey = "pt_live_test" })
+	st.UpsertProxies([]models.ProxyEndpoint{
+		{ID: "pp", Name: "pp", Host: "gw.example", Port: 1080, Username: "pp1", Password: "pw", Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp1"},
+		{ID: "plain", Name: "plain", Host: "10.0.0.1", Port: 1080, Status: models.ProxyStatusLive},
+	})
+	for _, id := range []string{"a", "b"} {
+		st.UpsertDevice(id, "iPhone "+id, "iOS 17", "")
+		if err := st.AssignDeviceProxy(id, "pp"); err != nil {
+			t.Fatal(err)
+		}
+		st.SetDeviceTunnelStatus(id, models.TunnelConnected, "198.51.100.1", time.Now())
+	}
+	r := New(st)
+	r.NewPanel = func(string) Panel { return panel }
+	r.Probe = nil
+	r.SetUnit(time.Millisecond)
+	return r, st
+}
+
+func TestRotateRecordsTheNewIP(t *testing.T) {
+	panel := newPanel()
+	panel.reportNew = true
+	r, st := setup(t, panel)
+	pushed := 0
+	r.OnCredentialsChanged = func(string) { pushed++ }
+	ip, err := r.Rotate(context.Background(), "pp", "test", "a")
+	if err != nil || ip != "203.0.113.5" {
+		t.Fatalf("Rotate = %q, %v", ip, err)
+	}
+	p, _ := st.GetProxy("pp")
+	if p.ExitIP != "203.0.113.5" || p.LastRotatedAt.IsZero() {
+		t.Fatalf("proxy after rotation: %+v", p)
+	}
+	for _, id := range []string{"a", "b"} {
+		dev, _ := st.GetDevice(id)
+		if dev.ProxyExitIP != "203.0.113.5" || dev.TunnelExitIP != "203.0.113.5" {
+			t.Fatalf("device %s: proxy IP %q, tunnel IP %q", id, dev.ProxyExitIP, dev.TunnelExitIP)
+		}
+	}
+	if logs := st.ListTelemetry(10); len(logs) == 0 || logs[0].Action != "PROXY_ROTATED" {
+		t.Fatalf("no PROXY_ROTATED log: %+v", logs)
+	}
+	if pushed != 0 {
+		t.Fatal("phones were sent unchanged details")
+	}
+}
+
+// POST /rotate answers at once (202); the new IP is the first probed
+// current_ip that differs from the old one.
+func TestAsyncRotationWaitsForTheNewIP(t *testing.T) {
+	panel := newPanel()
+	panel.delay = 3
+	r, _ := setup(t, panel)
+	ip, err := r.Rotate(context.Background(), "pp", "", "")
+	if err != nil || ip != "203.0.113.5" || panel.polls != 4 {
+		t.Fatalf("Rotate = %q, %v after %d polls", ip, err, panel.polls)
+	}
+}
+
+// ProxyPanel slow to show it: the IP seen through the proxy counts.
+func TestProbeSeesTheNewIPFirst(t *testing.T) {
+	panel := newPanel()
+	panel.delay = 1000
+	r, _ := setup(t, panel)
+	probes := 0
+	r.Probe = func(ctx context.Context, p models.ProxyEndpoint) string {
+		probes++
+		if probes < 3 {
+			return "198.51.100.1" // still the old one
+		}
+		return "203.0.113.8"
+	}
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); err != nil || ip != "203.0.113.8" {
+		t.Fatalf("Rotate = %q, %v", ip, err)
+	}
+}
+
+func TestNoNewIPIsAnError(t *testing.T) {
+	panel := newPanel()
+	panel.next = ""
+	r, st := setup(t, panel)
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); !errors.Is(err, ErrNoNewIP) {
+		t.Fatalf("err = %v, want ErrNoNewIP", err)
+	}
+	if p, _ := st.GetProxy("pp"); p.ExitIP != "198.51.100.1" || !p.LastRotatedAt.IsZero() {
+		t.Fatalf("proxy changed: %+v", p)
+	}
+}
+
+// A server error after the request: the rotation may have started, so the
+// new IP is looked for all the same.
+func TestServerErrorStillLooksForTheNewIP(t *testing.T) {
+	panel := newPanel()
+	panel.errs = []error{&proxypanel.APIError{Status: http.StatusBadGateway}}
+	r, _ := setup(t, panel)
+	if ip, err := r.Rotate(context.Background(), "pp", "", ""); err != nil || ip != "203.0.113.5" {
+		t.Fatalf("Rotate = %q, %v", ip, err)
+	}
+}
+
+func TestRefusalsFailAtOnce(t *testing.T) {
+	panel := newPanel()
+	panel.errs = []error{&proxypanel.APIError{Status: http.StatusNotFound}}
+	r, _ := setup(t, panel)
+	_, err := r.Rotate(context.Background(), "pp", "", "")
+	if err == nil || panel.polls != 0 {
+		t.Fatalf("err = %v after %d polls", err, panel.polls)
+	}
+
+	paused := newPanel()
+	paused.blocked = "not_active"
+	r2, _ := setup(t, paused)
+	if _, err := r2.Rotate(context.Background(), "pp", "", ""); err == nil || paused.calls.Load() != 0 {
+		t.Fatalf("paused proxy: err = %v, %d rotate calls", err, paused.calls.Load())
+	}
+}
+
+// Phones sharing a proxy that ask at the same time share one rotation.
+func TestConcurrentCallsShareOneRotation(t *testing.T) {
+	panel := newPanel()
+	panel.reportNew = true
+	panel.gate = make(chan struct{})
+	r, _ := setup(t, panel)
+	var wg sync.WaitGroup
+	ips := make([]string, 3)
+	for i := range ips {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ips[i], _ = r.Rotate(context.Background(), "pp", "", "")
+		}(i)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for panel.calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !r.Busy("pp") {
+		t.Fatal("Busy is false during a rotation")
+	}
+	time.Sleep(20 * time.Millisecond) // let the other callers join
+	close(panel.gate)
+	wg.Wait()
+	if n := panel.calls.Load(); n != 1 {
+		t.Fatalf("%d rotations, want 1", n)
+	}
+	for _, ip := range ips {
+		if ip != "203.0.113.5" {
+			t.Fatalf("callers got %v", ips)
+		}
+	}
+	if r.Busy("pp") {
+		t.Fatal("still busy after the rotation")
+	}
+}
+
+func TestCooldownIsWaitedOut(t *testing.T) {
+	cool := &proxypanel.APIError{Status: http.StatusConflict, Code: "cooldown", RetryAfter: 5 * time.Second}
+	panel := newPanel()
+	panel.reportNew = true
+	panel.errs = []error{cool, cool}
+	r, _ := setup(t, panel)
+	ip, err := r.Rotate(context.Background(), "pp", "", "")
+	if err != nil || ip != "203.0.113.5" || panel.calls.Load() != 3 {
+		t.Fatalf("Rotate = %q, %v after %d calls", ip, err, panel.calls.Load())
+	}
+}
+
+func TestRotateRefusesWithoutProxyPanel(t *testing.T) {
+	panel := newPanel()
+	r, st := setup(t, panel)
+	if _, err := r.Rotate(context.Background(), "plain", "", ""); !errors.Is(err, ErrNotProxyPanel) {
+		t.Fatalf("plain proxy: err = %v", err)
+	}
+	if _, err := r.Rotate(context.Background(), "gone", "", ""); !errors.Is(err, store.ErrProxyNotFound) {
+		t.Fatalf("unknown proxy: err = %v", err)
+	}
+	st.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelAPIKey = "" })
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("no key: err = %v", err)
+	}
+	if panel.calls.Load() != 0 {
+		t.Fatal("the API was called")
+	}
+}
+
+// New connection details after a rotation are saved and sent to phones.
+func TestCredentialsChangeAfterRotation(t *testing.T) {
+	panel := newPanel()
+	panel.reportNew = true
+	panel.cred.Port = 2080
+	r, st := setup(t, panel)
+	var pushed []string
+	r.OnCredentialsChanged = func(id string) { pushed = append(pushed, id) }
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := st.GetProxy("pp")
+	if p.Port != 2080 || p.ID != "pp" || len(p.AssignedDeviceIDs) != 2 || p.Status != models.ProxyStatusLive {
+		t.Fatalf("proxy = %+v", p)
+	}
+	if len(pushed) != 1 || pushed[0] != "pp" {
+		t.Fatalf("pushed = %v", pushed)
+	}
+	// Reading them again with nothing new changes nothing.
+	if changed, err := r.RefreshCredentials(context.Background(), "pp"); err != nil || changed || len(pushed) != 1 {
+		t.Fatalf("refresh: changed=%v err=%v pushed=%v", changed, err, pushed)
+	}
+}
+
+func TestEndpointFor(t *testing.T) {
+	src := newPanel()
+	src.cred = proxypanel.Credentials{Host: "gw.example", Port: 1080} // no login, no password
+	pp := proxypanel.Proxy{ID: "pp9", Label: "Phoenix 9"}
+	pp.Location.City, pp.Location.StateCode, pp.Location.Carrier = "Phoenix", "AZ", "T-Mobile"
+
+	ep, setPass, err := EndpointFor(context.Background(), src, pp)
+	if err != nil || !setPass || len(src.passSet) != 1 || len(src.passSet[0]) != 20 {
+		t.Fatalf("EndpointFor: %+v %v %v, set %v", ep, setPass, err, src.passSet)
+	}
+	if ep.Username != "pp9" || ep.Password != src.passSet[0] || ep.Name != "Phoenix 9" || ep.ProxyPanelID != "pp9" ||
+		ep.Place != "Phoenix, AZ · T-Mobile" || ep.ID != "proxy_gw.example_1080_pp9" {
+		t.Fatalf("endpoint = %+v", ep)
+	}
+	// The list's username comes before the proxy ID.
+	src.cred = proxypanel.Credentials{Host: "gw.example", Port: 1080, Password: "set"}
+	pp.Connection.Username = "pp9.group"
+	if ep, setPass, _ := EndpointFor(context.Background(), src, pp); ep.Username != "pp9.group" || setPass {
+		t.Fatalf("endpoint = %+v, set %v", ep, setPass)
+	}
+}

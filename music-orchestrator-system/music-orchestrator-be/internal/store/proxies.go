@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"music-orchestrator-be/internal/models"
@@ -18,32 +19,73 @@ var (
 // record of which proxy it uses; ProxyEndpoint.AssignedDeviceIDs is worked
 // out from it whenever proxies are handed out.
 
+// UpsertProxies adds proxies, or updates the ones already in the list: the
+// same ID, or the same host, port and username (so a proxy pasted by hand
+// and the same one imported from ProxyPanel are one proxy). An updated
+// proxy keeps its ID, which phones refer to, and its health while its
+// endpoint and password stay the same.
 func (s *Store) UpsertProxies(items []models.ProxyEndpoint) (added, updated int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing := make(map[string]int, len(s.data.Proxies))
-	for i, p := range s.data.Proxies {
-		existing[p.ID] = i
-	}
 	for _, item := range items {
 		item.AssignedDeviceIDs = nil
-		if idx, ok := existing[item.ID]; ok {
-			old := s.data.Proxies[idx]
-			if item.Status == "" {
-				item.Status = old.Status
-			}
-			s.data.Proxies[idx] = item
-			updated++
-		} else {
+		item.Rotating = false
+		idx := s.matchProxyLocked(item)
+		if idx < 0 {
 			if item.Status == "" {
 				item.Status = models.ProxyStatusUnknown
 			}
 			s.data.Proxies = append(s.data.Proxies, item)
 			added++
+			continue
 		}
+		old := s.data.Proxies[idx]
+		item.ID = old.ID
+		if item.ProxyPanelID == "" {
+			item.ProxyPanelID, item.Place = old.ProxyPanelID, old.Place
+		}
+		// A name typed for it (or its ProxyPanel label) beats the
+		// host:port a pasted line gets.
+		if item.Name == "" || item.Name == fmt.Sprintf("%s:%d", item.Host, item.Port) && old.Name != "" {
+			item.Name = old.Name
+		}
+		item.LastRotatedAt = old.LastRotatedAt
+		if old.Password == item.Password {
+			item.Status, item.ExitIP, item.LatencyMs = old.Status, old.ExitIP, old.LatencyMs
+			item.LastCheckedAt, item.LastError = old.LastCheckedAt, old.LastError
+		} else {
+			item.Status, item.ExitIP, item.LastError = models.ProxyStatusUnknown, "", ""
+			s.syncDeviceHealthLocked(item)
+		}
+		s.data.Proxies[idx] = item
+		updated++
 	}
 	_ = s.saveLocked()
 	return added, updated
+}
+
+// matchProxyLocked finds the proxy item is in the list as: the same ID, or
+// the same host, port and username. -1 if none.
+func (s *Store) matchProxyLocked(item models.ProxyEndpoint) int {
+	if idx := s.proxyIndexLocked(item.ID); idx >= 0 {
+		return idx
+	}
+	for i, p := range s.data.Proxies {
+		if strings.EqualFold(p.Host, item.Host) && p.Port == item.Port && p.Username == item.Username {
+			return i
+		}
+	}
+	return -1
+}
+
+// syncDeviceHealthLocked shows the proxy's health on every device using it.
+func (s *Store) syncDeviceHealthLocked(p models.ProxyEndpoint) {
+	for _, dev := range s.data.Devices {
+		if dev.ProxyID == p.ID {
+			dev.ProxyStatus = p.Status
+			dev.ProxyExitIP = p.ExitIP
+		}
+	}
 }
 
 // proxyUsersLocked maps each proxy ID to the IDs of the devices using it,
@@ -214,13 +256,52 @@ func (s *Store) UpdateProxyHealth(id, status, exitIP, errMsg string, latencyMs i
 	p.LatencyMs = latencyMs
 	p.LastCheckedAt = checkedAt
 	// Every device on the proxy shows its health too.
+	s.syncDeviceHealthLocked(*p)
+	s.markDirtyLocked()
+}
+
+// UpdateProxyConnection saves new connection details for the proxy (read
+// again from ProxyPanel) and reports whether they changed. Its ID, phones
+// and health stay.
+func (s *Store) UpdateProxyConnection(id, host string, port int, username, password string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.proxyIndexLocked(id)
+	if idx < 0 {
+		return false
+	}
+	p := &s.data.Proxies[idx]
+	if p.Host == host && p.Port == port && p.Username == username && p.Password == password {
+		return false
+	}
+	p.Host, p.Port, p.Username, p.Password = host, port, username, password
+	_ = s.saveLocked()
+	return true
+}
+
+// ProxyRotated records that the proxy got a new IP (newIP; "" when it is
+// not known yet). The proxy is live, and the phones on it go out through
+// the new IP: their tunnels stay up, so what they reported last is stale.
+func (s *Store) ProxyRotated(id, newIP string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := s.proxyIndexLocked(id)
+	if idx < 0 {
+		return
+	}
+	p := &s.data.Proxies[idx]
+	p.Status = models.ProxyStatusLive
+	p.ExitIP = newIP
+	p.LastError = ""
+	p.LastCheckedAt = at
+	p.LastRotatedAt = at
+	s.syncDeviceHealthLocked(*p)
 	for _, dev := range s.data.Devices {
-		if dev.ProxyID == id {
-			dev.ProxyStatus = status
-			dev.ProxyExitIP = exitIP
+		if dev.ProxyID == id && dev.TunnelState == models.TunnelConnected {
+			dev.TunnelExitIP = newIP
 		}
 	}
-	s.markDirtyLocked()
+	_ = s.saveLocked()
 }
 
 func (s *Store) SetDeviceTunnelStatus(deviceID, state, exitIP string, at time.Time) {

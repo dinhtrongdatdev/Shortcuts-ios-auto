@@ -28,6 +28,9 @@ type PersistentData struct {
 	Listens ListenStats `json:"listens"`
 	// SOCKS5 proxy endpoints managed by the admin.
 	Proxies []models.ProxyEndpoint `json:"proxies"`
+	// AlbumIPs are the IPs each phone opened each album from: deviceID →
+	// album key → IPs, most recent last (see album_ips.go).
+	AlbumIPs map[string]map[string][]string `json:"album_ips,omitempty"`
 }
 
 // Store keeps everything in memory and persists it to one JSON file.
@@ -644,6 +647,7 @@ func (s *Store) DeleteDevice(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.data.Devices, id)
+	delete(s.data.AlbumIPs, id)
 	for _, p := range models.AllPlatforms {
 		delete(s.hints, id+"|"+string(p))
 	}

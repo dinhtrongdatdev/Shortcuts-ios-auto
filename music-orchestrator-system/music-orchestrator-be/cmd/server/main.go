@@ -16,6 +16,7 @@ import (
 	"music-orchestrator-be/internal/config"
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/proxycheck"
+	"music-orchestrator-be/internal/proxyrotate"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/spotifylink"
 	"music-orchestrator-be/internal/store"
@@ -82,6 +83,15 @@ func main() {
 	tracks := trackcount.NewFiller(st, trackcount.Apple{})
 	tracks.Kick()
 	h := api.NewHandler(st, authMgr, hub, engine, tracks, telegram)
+	// ProxyPanel proxies get a new IP before a phone opens an album again
+	// from an IP it played it from, and from the dashboard's Đổi IP.
+	rotator := proxyrotate.New(st)
+	engine.SetIPRotator(rotator)
+	h.SetRotator(rotator)
+	// ProxyPanel can change a proxy's connection details: phones on it get
+	// the new ones (read again after each rotation and every 5 minutes).
+	rotator.OnCredentialsChanged = h.PushProxyToUsers
+	go rotator.RunCredentialWatch(context.Background())
 
 	subFS, err := fs.Sub(webAssets, "web")
 	if err != nil {
@@ -144,6 +154,8 @@ func main() {
 	mux.HandleFunc("POST /api/v1/admin/proxies/check-all", authMgr.RequireAdminAPI(h.CheckAllProxies))
 	mux.HandleFunc("DELETE /api/v1/admin/proxies/{id}", authMgr.RequireAdminAPI(h.DeleteProxy))
 	mux.HandleFunc("PUT /api/v1/admin/proxies/{id}/devices", authMgr.RequireAdminAPI(h.SetProxyDevices))
+	mux.HandleFunc("POST /api/v1/admin/proxies/{id}/rotate", authMgr.RequireAdminAPI(h.RotateProxy))
+	mux.HandleFunc("POST /api/v1/admin/proxypanel/import", authMgr.RequireAdminAPI(h.ImportProxyPanel))
 	mux.HandleFunc("PUT /api/v1/admin/devices/{id}/proxy", authMgr.RequireAdminAPI(h.AssignDeviceProxy))
 
 	// Admin UI Pages

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -139,5 +140,60 @@ func TestDeleteProxyReleasesAllDevices(t *testing.T) {
 	}
 	if _, err := st.DeleteProxy("p1"); err != store.ErrProxyNotFound {
 		t.Fatalf("second delete err = %v, want ErrProxyNotFound", err)
+	}
+}
+
+// A proxy pasted by hand and the same one imported from ProxyPanel (same
+// host, port and login) are one proxy: it keeps its ID, phones and health.
+// Another login on the same gateway is another proxy.
+func TestUpsertMatchesByEndpoint(t *testing.T) {
+	st := newProxyStore(t)
+	st.UpsertProxies([]models.ProxyEndpoint{{ID: "proxy_gw_1080", Name: "gw:1080", Host: "gw", Port: 1080, Username: "u1", Password: "pw"}})
+	st.UpdateProxyHealth("proxy_gw_1080", models.ProxyStatusLive, "1.2.3.4", "", 40, time.Now())
+	_ = st.AssignDeviceProxy("a", "proxy_gw_1080")
+
+	added, updated := st.UpsertProxies([]models.ProxyEndpoint{
+		{ID: "proxy_gw_1080_u1", Name: "Proxy A", Host: "GW", Port: 1080, Username: "u1", Password: "pw", ProxyPanelID: "pp1", Place: "Phoenix, AZ"},
+		{ID: "proxy_gw_1080_u2", Name: "Proxy B", Host: "gw", Port: 1080, Username: "u2", Password: "pw2", ProxyPanelID: "pp2"},
+	})
+	if added != 1 || updated != 1 {
+		t.Fatalf("added=%d updated=%d, want 1 1", added, updated)
+	}
+	p, ok := st.GetProxy("proxy_gw_1080")
+	if !ok || p.ProxyPanelID != "pp1" || p.Name != "Proxy A" || p.Status != models.ProxyStatusLive || p.ExitIP != "1.2.3.4" ||
+		!slices.Equal(p.AssignedDeviceIDs, []string{"a"}) {
+		t.Fatalf("matched proxy = %+v", p)
+	}
+	// Pasting it again by hand keeps the ProxyPanel link and name.
+	st.UpsertProxies([]models.ProxyEndpoint{{ID: "proxy_gw_1080_u1", Name: "gw:1080", Host: "gw", Port: 1080, Username: "u1", Password: "pw", Status: models.ProxyStatusUnknown}})
+	if p, _ := st.GetProxy("proxy_gw_1080"); p.ProxyPanelID != "pp1" || p.Name != "Proxy A" || p.Status != models.ProxyStatusLive {
+		t.Fatalf("after pasting again = %+v", p)
+	}
+	// A new password means its health is unknown again.
+	st.UpsertProxies([]models.ProxyEndpoint{{ID: "proxy_gw_1080_u1", Host: "gw", Port: 1080, Username: "u1", Password: "new"}})
+	if p, _ := st.GetProxy("proxy_gw_1080"); p.Status != models.ProxyStatusUnknown || p.ExitIP != "" {
+		t.Fatalf("after a new password = %+v", p)
+	}
+	if dev, _ := st.GetDevice("a"); dev.ProxyStatus != models.ProxyStatusUnknown {
+		t.Fatalf("device still shows %q", dev.ProxyStatus)
+	}
+}
+
+func TestAlbumIPs(t *testing.T) {
+	st := newProxyStore(t)
+	st.RecordAlbumIP("a", "album", "1.1.1.1")
+	if !st.AlbumPlayedFromIP("a", "album", "1.1.1.1") || st.AlbumPlayedFromIP("b", "album", "1.1.1.1") ||
+		st.AlbumPlayedFromIP("a", "other", "1.1.1.1") {
+		t.Fatal("history mixed up between phones or albums")
+	}
+	for i := 0; i < 40; i++ {
+		st.RecordAlbumIP("a", "album", fmt.Sprintf("10.0.0.%d", i))
+	}
+	if st.AlbumPlayedFromIP("a", "album", "1.1.1.1") || !st.AlbumPlayedFromIP("a", "album", "10.0.0.39") {
+		t.Fatal("history not bounded to the most recent IPs")
+	}
+	st.DeleteDevice("a")
+	if st.AlbumPlayedFromIP("a", "album", "10.0.0.39") {
+		t.Fatal("history kept after the phone was deleted")
 	}
 }

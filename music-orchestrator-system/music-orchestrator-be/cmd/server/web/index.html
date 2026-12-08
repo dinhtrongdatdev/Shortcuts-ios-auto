@@ -268,16 +268,23 @@
     .nav a .n { font-size: 12px; font-weight: 700; color: var(--muted); }
 
     /* Proxy page */
-    .proxy-cols { display: grid; grid-template-columns: 12px minmax(150px, 1fr) minmax(170px, 230px) minmax(200px, 1.4fr) 100px max-content; gap: 12px; align-items: center; padding: 8px 12px; }
+    .proxy-cols { display: grid; grid-template-columns: 12px minmax(150px, 1fr) minmax(170px, 230px) minmax(200px, 1.4fr) 120px max-content; gap: 12px; align-items: center; padding: 8px 12px; }
     .proxy-row { border-top: 1px solid var(--line2); }
-    .proxy-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proxy-name { font-size: 13px; display: flex; flex-direction: column; min-width: 0; }
+    .proxy-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pp-tag { font-size: 10px; padding: 1px 5px; margin-left: 4px; vertical-align: 1px; }
     .proxy-info { display: flex; gap: 6px; align-items: center; font-size: 12px; flex-wrap: wrap; }
     .proxy-devs { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; min-width: 0; }
     .dev-chip { border: 0; border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .dev-chip.ok { background: var(--ok-soft); color: var(--ok); }
     .dev-chip.warn { background: var(--warn-soft); color: var(--warn); }
     .dev-chip.bad { background: var(--bad-soft); color: var(--bad); }
-    .proxy-check { font-size: 12px; white-space: nowrap; }
+    .proxy-check { font-size: 12px; white-space: nowrap; display: flex; flex-direction: column; }
+    .pp-bar { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: flex-end; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+    .pp-key { display: flex; gap: 8px; align-items: flex-end; flex: 1 1 420px; }
+    .pp-key .field { flex: 1; min-width: 0; }
+    .pp-rule { display: flex; gap: 10px; align-items: center; flex: 1 1 380px; font-size: 13px; }
+    .pp-rule small { display: block; }
     .proxy-acts { display: flex; gap: 4px; white-space: nowrap; }
     .proxy-sum { display: flex; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--line); }
     .pick-list { max-height: min(52vh, 460px); overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; }
@@ -429,6 +436,18 @@
         <span class="grow"></span>
         <button class="btn sm b-teal" onclick="checkAllProxies(this)"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check tất cả</button>
         <button class="btn sm b-green" onclick="openProxyImport()"><i class="fas fa-plus" aria-hidden="true"></i>Thêm proxy</button>
+      </div>
+      <div class="pp-bar">
+        <div class="pp-key">
+          <label class="field">API key ProxyPanel <span id="ppKeyState"></span>
+            <input id="ppKey" type="password" autocomplete="off" spellcheck="false" placeholder="pt_live_…" aria-describedby="ppKeyState">
+          </label>
+          <button class="btn b-purple" type="button" onclick="importProxyPanel(this)" title="Lấy mọi proxy đang chạy của tài khoản ProxyPanel (kèm mật khẩu). Proxy đã có trong danh sách được cập nhật, giữ nguyên các máy đang dùng."><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Nhập từ ProxyPanel</button>
+        </div>
+        <div class="pp-rule">
+          <button class="sw" role="switch" id="ppRotateSwitch" aria-checked="false" aria-labelledby="ppRotateLabel" onclick="toggleProxyRotate()"><span class="knob"></span></button>
+          <span id="ppRotateLabel"><strong>Tự đổi IP</strong><small class="muted">Máy không mở lại album bằng IP đã phát album đó: proxy ProxyPanel đổi IP trước (30–90 giây). Các máy dùng chung proxy cùng sang IP mới.</small></span>
+        </div>
       </div>
       <div class="proxy-sum" id="proxySummary"></div>
       <div class="proxy-cols dev-head proxy-head"><span></span><span>Proxy</span><span>Trạng thái</span><span>Máy đang dùng</span><span>Kiểm tra</span><span>Thao tác</span></div>

@@ -18,6 +18,7 @@ import (
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/netutil"
 	"music-orchestrator-be/internal/parser"
+	"music-orchestrator-be/internal/proxyrotate"
 	"music-orchestrator-be/internal/scheduler"
 	"music-orchestrator-be/internal/store"
 	"music-orchestrator-be/internal/trackcount"
@@ -33,6 +34,11 @@ type Handler struct {
 	tracks *trackcount.Filler
 	// telegram sends the dashboard's test alert and finds chats for a bot.
 	telegram alert.Telegram
+	// rotator gives ProxyPanel proxies a new IP (nil until SetRotator).
+	rotator *proxyrotate.Rotator
+	// newPanel makes the ProxyPanel client for the import; nil means the
+	// real API. Tests set it.
+	newPanel func(key string) proxyPanelAPI
 }
 
 func NewHandler(st *store.Store, am *auth.Manager, hub *ws.Hub, eng *scheduler.Engine, tracks *trackcount.Filler, tg alert.Telegram) *Handler {
@@ -114,12 +120,15 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 type settingsView struct {
 	models.SystemSettings
 	TelegramBotTokenSet bool `json:"telegram_bot_token_set"`
+	// The ProxyPanel API key is handled like the bot token.
+	ProxyPanelKeySet bool `json:"proxypanel_key_set"`
 }
 
 func dashboardSettings(st models.SystemSettings) settingsView {
-	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != ""}
+	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != "", ProxyPanelKeySet: st.ProxyPanelAPIKey != ""}
 	v.DeviceAPIToken = ""
 	v.TelegramBotToken = ""
+	v.ProxyPanelAPIKey = ""
 	return v
 }
 
@@ -152,6 +161,11 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		// What phones do when a place cannot get its share of phones, for
 		// every album group: "share" or "wait".
 		ShortageMode *string `json:"shortage_mode"`
+		// ProxyPanel: an empty or missing key keeps the saved one;
+		// proxypanel_key_clear removes it.
+		ProxyPanelAPIKey   *string `json:"proxypanel_api_key"`
+		ProxyPanelKeyClear bool    `json:"proxypanel_key_clear"`
+		ProxyRotateOff     *bool   `json:"proxy_rotate_off"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -195,6 +209,19 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	panelKey := current.ProxyPanelAPIKey
+	if req.ProxyPanelAPIKey != nil {
+		if k := strings.TrimSpace(*req.ProxyPanelAPIKey); k != "" {
+			if !validProxyPanelKey(k) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
+				return
+			}
+			panelKey = k
+		}
+	}
+	if req.ProxyPanelKeyClear {
+		panelKey = ""
+	}
 
 	updated := h.store.UpdateSettings(func(st *models.SystemSettings) {
 		st.TelegramBotToken, st.TelegramChatID, st.AlertEnabled = botToken, chatID, alertEnabled
@@ -210,7 +237,23 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.ShortageMode != nil {
 			st.ShortageMode = *req.ShortageMode
 		}
+		st.ProxyPanelAPIKey = panelKey
+		if req.ProxyRotateOff != nil {
+			st.ProxyRotateOff = *req.ProxyRotateOff
+		}
 	})
+	if req.ProxyRotateOff != nil && *req.ProxyRotateOff != current.ProxyRotateOff {
+		state := "bật"
+		if *req.ProxyRotateOff {
+			state = "tắt"
+		}
+		h.store.AddTelemetry(models.TelemetryLog{
+			ID:      fmt.Sprintf("rotate_rule_%d", time.Now().UnixNano()),
+			Action:  "PROXY_ROTATE_RULE",
+			Status:  "OK",
+			Message: "Đã " + state + " tự đổi IP: máy không mở lại album bằng IP đã phát album đó (proxy ProxyPanel đổi IP trước).",
+		})
+	}
 	if req.ShortageMode != nil && *req.ShortageMode != current.ShortageMode {
 		h.store.AddTelemetry(models.TelemetryLog{
 			ID:      fmt.Sprintf("shortage_%d", time.Now().UnixNano()),

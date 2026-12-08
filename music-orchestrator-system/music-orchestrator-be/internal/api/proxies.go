@@ -20,6 +20,11 @@ func (h *Handler) ListProxies(w http.ResponseWriter, r *http.Request) {
 	if proxies == nil {
 		proxies = []models.ProxyEndpoint{}
 	}
+	if h.rotator != nil {
+		for i := range proxies {
+			proxies[i].Rotating = h.rotator.Busy(proxies[i].ID)
+		}
+	}
 	writeJSON(w, http.StatusOK, proxies)
 }
 
@@ -80,7 +85,7 @@ func parseProxyLines(raw string) []models.ProxyEndpoint {
 		if ep.Host == "" || ep.Port == 0 {
 			continue
 		}
-		ep.ID = fmt.Sprintf("proxy_%s_%d", ep.Host, ep.Port)
+		ep.ID = proxyEndpointID(ep.Host, ep.Port, ep.Username)
 		ep.Name = fmt.Sprintf("%s:%d", ep.Host, ep.Port)
 		ep.Status = models.ProxyStatusUnknown
 		out = append(out, ep)

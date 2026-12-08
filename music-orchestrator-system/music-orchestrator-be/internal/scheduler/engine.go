@@ -44,6 +44,12 @@ type SpotifyLinks interface {
 	Link(ctx context.Context, rawURL string) (string, error)
 }
 
+// IPRotator gives a proxy a new IP and returns it, "" when not known yet
+// (package proxyrotate).
+type IPRotator interface {
+	Rotate(ctx context.Context, proxyID, reason, deviceID string) (string, error)
+}
+
 type Engine struct {
 	mu      sync.Mutex
 	workers map[string]worker
@@ -53,6 +59,9 @@ type Engine struct {
 	// spotify is nil until SetSpotifyLinks: Spotify albums then open as
 	// they are and get Play.
 	spotify SpotifyLinks
+	// rotator is nil until SetIPRotator: phones then open albums again
+	// from the IP they played them from (see freshIP).
+	rotator IPRotator
 	// unit is the real length of one rule "second". Tests shrink it.
 	unit time.Duration
 }
@@ -71,6 +80,13 @@ func NewEngine(st *store.Store, hub *ws.Hub) *Engine {
 // Call it before any worker starts.
 func (e *Engine) SetSpotifyLinks(l SpotifyLinks) {
 	e.spotify = l
+}
+
+// SetIPRotator lets the engine give a phone's proxy a new IP before the
+// phone opens an album again from an IP it played it from. Call it before
+// any worker starts.
+func (e *Engine) SetIPRotator(r IPRotator) {
+	e.rotator = r
 }
 
 func (e *Engine) secs(n float64) time.Duration {
@@ -580,6 +596,8 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 	// Whether the phone waits for a share (kept exactly, ShortageWait);
 	// logged once each time it starts.
 	shareWait := false
+	// Whether a failed IP change was logged since the last one that worked.
+	rotateFailLogged := false
 	for {
 		if ctx.Err() != nil {
 			return
@@ -671,6 +689,13 @@ func (e *Engine) runLoop(ctx context.Context, deviceID string, workerID uint64) 
 		item := catalog[albumIdx]
 		rule := item.Rule
 		rule.Normalize(item.Platform)
+
+		if wait, ok := e.freshIP(ctx, deviceID, item, &rotateFailLogged); !ok {
+			if !e.sleep(ctx, wait) {
+				return
+			}
+			continue
+		}
 
 		switch e.playAlbum(ctx, rng, deviceID, item, rule) {
 		case albumDone:

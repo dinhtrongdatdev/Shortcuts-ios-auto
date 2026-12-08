@@ -82,6 +82,21 @@ type SystemSettings struct {
 	// ActiveGroupID is only read from state files of the version where one
 	// group played at a time: that group is switched on, the others off.
 	ActiveGroupID string `json:"active_group_id,omitempty"`
+	// ProxyPanelAPIKey is the key of the ProxyPanel account (proxypanel.io)
+	// the proxies come from: it imports them and gives them new IPs. Kept in
+	// state.json; never sent to the dashboard, which only learns whether one
+	// is saved.
+	ProxyPanelAPIKey string `json:"proxypanel_api_key,omitempty"`
+	// ProxyRotateOff turns off the rule that a phone never opens an album
+	// again from an IP it already played that album from (the proxy gets a
+	// new IP first). The rule is on by default; it needs ProxyPanel.
+	ProxyRotateOff bool `json:"proxy_rotate_off,omitempty"`
+}
+
+// ProxyRotateOn reports whether proxies get a new IP before a phone opens
+// an album again from an IP it already played it from.
+func (s SystemSettings) ProxyRotateOn() bool {
+	return !s.ProxyRotateOff && s.ProxyPanelAPIKey != ""
 }
 
 // TelegramReady reports whether alerts have a bot and a chat to post to.
@@ -230,6 +245,15 @@ type MediaItem struct {
 	// GroupID is the AlbumGroup the album belongs to. The import sets it
 	// from the group chosen on the dashboard; a file cannot set it.
 	GroupID string `json:"group_id,omitempty" xml:"-"`
+}
+
+// AlbumKey names the album across list edits: its link (TXT imports give
+// the same album a new ID), or its ID when it has no link.
+func (m MediaItem) AlbumKey() string {
+	if u := strings.TrimSpace(m.AlbumURL); u != "" {
+		return u
+	}
+	return m.ID
 }
 
 // MaxTotalTracks bounds the album length an admin can enter.
