@@ -11,6 +11,9 @@ struct InstallRecord: Codable, Identifiable, Hashable {
     var serverURL: String
     var gitCommit: String
     var teamID: String
+    /// nil in records from before the bundle ID could change per team: the
+    /// default one.
+    var bundleID: String?
     /// When the provisioning profile the app was signed with ends: after it
     /// the app no longer opens on the iPhone until it is installed again.
     var profileExpires: Date?
