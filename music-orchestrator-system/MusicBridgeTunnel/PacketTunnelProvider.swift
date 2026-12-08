@@ -5,8 +5,11 @@ import os.log
 
 /// Sends all of the iPhone's traffic through the SOCKS5 proxy the backend
 /// assigned to it, using hev-socks5-tunnel (Vendor/HevSocks5Tunnel) as the
-/// tun2socks engine. Local networks, the proxy itself and the backend stay
-/// on the native network.
+/// tun2socks engine. The app turns on the kill switch (includeAllNetworks,
+/// ProxyTunnelManager): everything but local networks goes through the
+/// tunnel, the backend link and DNS included, and nothing leaves natively
+/// while the tunnel is down. This extension's own connections, hev's to the
+/// proxy, are never sent into its tunnel.
 class PacketTunnelProvider: NEPacketTunnelProvider {
     private let logger = Logger(subsystem: "com.musicbridge.tunnel", category: "PacketTunnel")
 
@@ -31,10 +34,19 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
     private let engineDone = DispatchSemaphore(value: 0)
 
     override func startTunnel(options: [String: NSObject]? = nil) async throws {
-        let host = (options?["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
-        let port = (options?["port"] as? NSNumber)?.intValue ?? 0
-        let username = options?["username"] as? String ?? ""
-        let password = options?["password"] as? String ?? ""
+        // The app saves the proxy in providerConfiguration before it starts
+        // the tunnel, and passes it in options too. iOS starting the tunnel by
+        // itself (on demand: after a failure, a network change, a reboot)
+        // passes no options. Options only for a configuration saved by an app
+        // before 5.1.
+        var proxy: [String: Any] = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration ?? [:]
+        if proxy["host"] == nil, let options = options {
+            proxy = options
+        }
+        let host = (proxy["host"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+        let port = (proxy["port"] as? NSNumber)?.intValue ?? 0
+        let username = proxy["username"] as? String ?? ""
+        let password = proxy["password"] as? String ?? ""
 
         guard !host.isEmpty, port > 0, port < 65536 else {
             logger.error("Missing proxy host or port")
@@ -48,13 +60,10 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             throw NEVPNError(.configurationInvalid)
         }
 
-        let excludeIPs = (options?["excludeIPs"] as? String ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        logger.info("Starting tunnel via \(host, privacy: .public) (\(proxyIP, privacy: .public)):\(port), auth: \(username.isEmpty ? "none" : "user/pass", privacy: .public), backend kept native: \(excludeIPs.joined(separator: ", "), privacy: .public)")
+        let killSwitch = protocolConfiguration.includeAllNetworks
+        logger.info("Starting tunnel via \(host, privacy: .public) (\(proxyIP, privacy: .public)):\(port), auth: \(username.isEmpty ? "none" : "user/pass", privacy: .public), kill switch: \(killSwitch ? "on" : "off", privacy: .public), \(options == nil ? "on demand" : "by the app", privacy: .public)")
 
-        try await setTunnelNetworkSettings(Self.networkSettings(proxyIP: proxyIP, keepNative: excludeIPs))
+        try await setTunnelNetworkSettings(Self.networkSettings(proxyIP: proxyIP))
 
         guard let fd = Self.tunnelFileDescriptor() else {
             logger.error("Tunnel interface not found")
@@ -92,11 +101,13 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
 
     // MARK: - Routes
 
-    private static func networkSettings(proxyIP: String, keepNative: [String]) -> NEPacketTunnelNetworkSettings {
+    /// Under the kill switch iOS ignores the excluded routes below but for
+    /// local networks (excludeLocalNetworks); they keep the same traffic
+    /// native should the kill switch be off. Nothing else is kept native:
+    /// not DNS, not the backend.
+    private static func networkSettings(proxyIP: String) -> NEPacketTunnelNetworkSettings {
         let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: proxyIP)
         settings.mtu = NSNumber(value: mtu)
-
-        let native = keepNative + dnsServers + [proxyIP]
 
         // IPv4 only. With IPv6 settings, iOS believes IPv6 works and apps
         // prefer it, but hev completes the TCP handshake itself before the
@@ -113,9 +124,8 @@ class PacketTunnelProvider: NEPacketTunnelProvider {
             // No 127/8: loopback never reaches the tunnel, and iOS rejects
             // the route ("Destination address is loopback").
             NEIPv4Route(destinationAddress: "169.254.0.0", subnetMask: "255.255.0.0"),
-        ] + native.filter { !$0.contains(":") }.map {
-            NEIPv4Route(destinationAddress: $0, subnetMask: "255.255.255.255")
-        }
+            NEIPv4Route(destinationAddress: proxyIP, subnetMask: "255.255.255.255"),
+        ]
         settings.ipv4Settings = ipv4
 
         let dns = NEDNSOverHTTPSSettings(servers: dnsServers)
