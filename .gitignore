@@ -1,5 +1,6 @@
 dist/
 data/
+.DS_Store
 *.exe
 *.exe~
 
