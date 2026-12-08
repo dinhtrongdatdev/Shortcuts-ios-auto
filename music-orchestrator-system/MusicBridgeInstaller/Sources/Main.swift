@@ -60,7 +60,7 @@ enum CLI {
     }
 
     private static var appDir: String {
-        UserDefaults.standard.string(forKey: "appDir") ?? AppModel.defaultAppDir()
+        AppModel.savedAppDir()
     }
 
     private static var bundleID: String {
@@ -150,8 +150,9 @@ enum CLI {
             app.gitCommit = await pipeline.gitCommit(appDir)
             print("OK: \(app.path)")
             print("    bản \(app.appVersion) (\(app.gitCommit)), server \(app.serverURL), bundle \(app.bundleID)")
-            if let p = app.profile {
-                print("    profile: \(p.devices.count) máy, hết hạn \(Fmt.day(p.expires)) (\(Fmt.remaining(p.expires)))")
+            for (label, p) in [("profile", app.profile), ("profile tunnel", app.tunnelProfile)] {
+                guard let p else { continue }
+                print("    \(label): \(p.devices.count) máy, hết hạn \(Fmt.day(p.expires)) (\(Fmt.remaining(p.expires)))")
             }
         } catch {
             keep((error as? PipelineError)?.bundleID)

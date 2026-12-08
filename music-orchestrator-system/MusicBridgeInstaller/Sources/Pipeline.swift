@@ -42,6 +42,15 @@ struct BuiltApp {
     var appVersion: String
     var gitCommit: String
     var profile: ProfileInfo?
+    /// The tunnel extension's own profile: Xcode makes and refreshes it
+    /// apart from the app's, and the iPhone refuses the app unless both
+    /// list it.
+    var tunnelProfile: ProfileInfo?
+
+    /// Whether both profiles list the iPhone.
+    func covers(_ udid: String) -> Bool {
+        (profile?.has(udid) ?? false) && (tunnelProfile?.has(udid) ?? true)
+    }
 }
 
 /// Builds MusicBridgeApp and installs it, as done by hand before:
@@ -129,6 +138,14 @@ final class Pipeline: @unchecked Sendable {
         args += ["DEVELOPMENT_TEAM=\(cfg.teamID)", "APP_ID=\(cfg.bundleID)",
                  "MB_SERVER_URL=\(cfg.serverURL)", "build"]
 
+        // When only the profile changed (an iPhone was just registered),
+        // Xcode copies the new embedded.mobileprovision into the old bundle
+        // but does not sign it again, and the iPhone then refuses the app
+        // (0xe8008017, "A signed resource has been added, modified, or
+        // deleted"). Without the bundles Xcode has to package and sign them
+        // again; the compiled code stays cached, so this costs seconds.
+        Pipeline.removeProducts(cfg.appDir)
+
         let lines = LineBuffer()
         let started = Date()
         let r = try await run(Tools.xcrun, args, cwd: cfg.appDir, timeout: 1200) { [log] line in
@@ -159,7 +176,26 @@ final class Pipeline: @unchecked Sendable {
             throw PipelineError(msg, kind: kind)
         }
         log("   Build xong sau \(Int(Date().timeIntervalSince(started))) giây.")
+        try await verifySignature(Pipeline.productPath(cfg.appDir))
         return try describe(cfg)
+    }
+
+    static func removeProducts(_ appDir: String) {
+        let products = (productPath(appDir) as NSString).deletingLastPathComponent
+        for name in ["MusicBridgeApp.app", "MusicBridgeTunnel.appex"] {
+            try? FileManager.default.removeItem(atPath: products + "/" + name)
+        }
+    }
+
+    /// The check the iPhone makes before it installs: catches a bundle whose
+    /// files no longer match its signature here, with a clear message,
+    /// rather than as 0xe8008017 halfway through the install.
+    private func verifySignature(_ path: String) async throws {
+        let r = try await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", path], timeout: 120)
+        guard r.ok else {
+            throw PipelineError("Chữ ký của bản build không khớp với các file trong app, iPhone sẽ từ chối cài:\n"
+                                + r.tail(3) + "\nBấm Cài lại để build lại từ đầu.")
+        }
     }
 
     /// Builds for a team, as build does, and gets past what a team new to
@@ -255,7 +291,8 @@ final class Pipeline: @unchecked Sendable {
                         serverURL: server,
                         appVersion: Pipeline.appVersion(cfg.appDir),
                         gitCommit: "",
-                        profile: Signing.readProfile(at: path + "/embedded.mobileprovision"))
+                        profile: Signing.readProfile(at: path + "/embedded.mobileprovision"),
+                        tunnelProfile: Signing.readProfile(at: path + "/PlugIns/MusicBridgeTunnel.appex/embedded.mobileprovision"))
     }
 
     /// The git commit of the app's source, "-sửa" when it has local edits.

@@ -123,7 +123,7 @@ final class AppModel: ObservableObject {
         serverChoice = ServerChoice(rawValue: d.string(forKey: "serverChoice") ?? "") ?? .production
         customServer = d.string(forKey: "customServer") ?? ""
         macPort = d.string(forKey: "macPort") ?? "8090"
-        appDir = d.string(forKey: "appDir") ?? AppModel.defaultAppDir()
+        appDir = AppModel.savedAppDir()
         bundleIDs = d.dictionary(forKey: "bundleIDs") as? [String: String] ?? [:]
         apiKeys = Self.loadAPIKeys()
         history = Storage.loadHistory()
@@ -141,13 +141,23 @@ final class AppModel: ObservableObject {
         d.set(try? JSONEncoder().encode(apiKeys), forKey: "apiKeys")
     }
 
+    /// The folder chosen earlier, unless it is gone (the repo was moved or
+    /// renamed): then the default, rather than a path every build fails on.
+    nonisolated static func savedAppDir() -> String {
+        if let saved = UserDefaults.standard.string(forKey: "appDir"),
+           FileManager.default.fileExists(atPath: saved + "/project.yml") {
+            return saved
+        }
+        return defaultAppDir()
+    }
+
     /// The MusicBridgeApp folder next to this app's source, else the usual one.
     nonisolated static func defaultAppDir() -> String {
         if let p = Bundle.main.object(forInfoDictionaryKey: "MBIAppProjectDir") as? String {
             let path = (p as NSString).standardizingPath
             if FileManager.default.fileExists(atPath: path + "/project.yml") { return path }
         }
-        return Shell.home + "/Desktop/Shortcuts-ios-auto/music-orchestrator-system/MusicBridgeApp"
+        return Shell.home + "/Desktop/Shortcuts-ios/music-orchestrator-system/MusicBridgeApp"
     }
 
     // MARK: Settings
@@ -517,16 +527,19 @@ final class AppModel: ObservableObject {
         app.gitCommit = commit
         for (i, d) in targets.enumerated() {
             do {
-                if !(app.profile?.has(d.udid) ?? false) && onApple.contains(d.udid.uppercased()) {
-                    // Registered on Apple after Xcode made the profile it
-                    // keeps: drop that one so Xcode fetches a new profile.
+                if !app.covers(d.udid) && onApple.contains(d.udid.uppercased()) {
+                    // Registered on Apple after Xcode made the profiles it
+                    // keeps: drop them (the app's and the tunnel's) so Xcode
+                    // fetches new ones.
                     status[d.udid] = "Đang làm mới profile…"
-                    append("   \(d.name) đã đăng ký trên Apple nhưng profile Xcode giữ chưa có máy này: xoá profile cũ, build lại để lấy profile mới.")
-                    Signing.removeKeptProfiles(teamID: cfg.teamID, bundleID: cfg.bundleID)
+                    append("   \(d.name) đã đăng ký trên Apple nhưng profile Xcode giữ chưa có máy này: xoá profile cũ (app và tunnel), build lại để lấy profile mới.")
+                    for id in [cfg.bundleID, cfg.bundleID + ".tunnel"] {
+                        Signing.removeKeptProfiles(teamID: cfg.teamID, bundleID: id)
+                    }
                     app = try await pipeline.build(cfg)
                     app.gitCommit = commit
                 }
-                if !(app.profile?.has(d.udid) ?? false) {
+                if !app.covers(d.udid) {
                     guard d.viaDevicectl else {
                         throw PipelineError(onApple.contains(d.udid.uppercased())
                             ? "\(d.name) đã đăng ký trên Apple nhưng profile mới vẫn chưa có máy này: thử lại sau ít phút."
@@ -536,7 +549,7 @@ final class AppModel: ObservableObject {
                     append("   \(d.name) chưa có trong provisioning profile: build riêng cho máy này để Xcode đăng ký nó.")
                     app = try await pipeline.build(cfg, registering: d.udid)
                     app.gitCommit = commit
-                    guard app.profile?.has(d.udid) ?? false else {
+                    guard app.covers(d.udid) else {
                         throw PipelineError("Xcode chưa thêm \(d.name) vào profile: mở khoá iPhone, bật Developer Mode, rồi thử lại.")
                     }
                 }
