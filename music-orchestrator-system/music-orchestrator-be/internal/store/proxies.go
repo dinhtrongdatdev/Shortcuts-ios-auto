@@ -42,7 +42,7 @@ func (s *Store) UpsertProxies(items []models.ProxyEndpoint) (added, updated int)
 		old := s.data.Proxies[idx]
 		item.ID = old.ID
 		if item.ProxyPanelID == "" {
-			item.ProxyPanelID, item.Place = old.ProxyPanelID, old.Place
+			item.ProxyPanelID, item.Place, item.PanelKeyID = old.ProxyPanelID, old.Place, old.PanelKeyID
 		}
 		// A name typed for it (or its ProxyPanel label) beats the
 		// host:port a pasted line gets.

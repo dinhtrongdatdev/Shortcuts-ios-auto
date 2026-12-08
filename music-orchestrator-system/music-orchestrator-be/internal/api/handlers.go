@@ -120,17 +120,21 @@ func (h *Handler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 type settingsView struct {
 	models.SystemSettings
 	TelegramBotTokenSet bool `json:"telegram_bot_token_set"`
-	// The ProxyPanel API key and the default proxy password are handled
-	// like the bot token.
-	ProxyPanelKeySet    bool `json:"proxypanel_key_set"`
-	ProxyDefaultPassSet bool `json:"proxy_default_pass_set"`
+	// The ProxyPanel API keys and the default proxy password are handled
+	// like the bot token: the keys go by name only (this field hides the
+	// settings' own list, keys included).
+	ProxyPanelKeySet    bool           `json:"proxypanel_key_set"`
+	ProxyPanelKeys      []panelKeyView `json:"proxypanel_keys"`
+	ProxyDefaultPassSet bool           `json:"proxy_default_pass_set"`
 }
 
 func dashboardSettings(st models.SystemSettings) settingsView {
-	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != "", ProxyPanelKeySet: st.ProxyPanelAPIKey != "",
+	v := settingsView{SystemSettings: st, TelegramBotTokenSet: st.TelegramBotToken != "",
+		ProxyPanelKeySet: len(st.ProxyPanelKeys) > 0, ProxyPanelKeys: panelKeyViews(st.ProxyPanelKeys),
 		ProxyDefaultPassSet: st.ProxyDefaultPass != ""}
 	v.DeviceAPIToken = ""
 	v.TelegramBotToken = ""
+	v.SystemSettings.ProxyPanelKeys = nil
 	v.ProxyPanelAPIKey = ""
 	v.ProxyDefaultPass = ""
 	return v
@@ -165,11 +169,8 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		// What phones do when a place cannot get its share of phones, for
 		// every album group: "share" or "wait".
 		ShortageMode *string `json:"shortage_mode"`
-		// ProxyPanel: an empty or missing key keeps the saved one;
-		// proxypanel_key_clear removes it.
-		ProxyPanelAPIKey   *string `json:"proxypanel_api_key"`
-		ProxyPanelKeyClear bool    `json:"proxypanel_key_clear"`
-		ProxyRotateOff     *bool   `json:"proxy_rotate_off"`
+		// ProxyPanel keys have their own endpoints (proxypanel.go).
+		ProxyRotateOff *bool `json:"proxy_rotate_off"`
 		// Default login of ProxyPanel proxies (the macOS app's User and
 		// Pass mặc định). An empty or missing password keeps the saved
 		// one; proxy_default_pass_clear goes back to the built-in one.
@@ -219,19 +220,6 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	panelKey := current.ProxyPanelAPIKey
-	if req.ProxyPanelAPIKey != nil {
-		if k := strings.TrimSpace(*req.ProxyPanelAPIKey); k != "" {
-			if !validProxyPanelKey(k) {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
-				return
-			}
-			panelKey = k
-		}
-	}
-	if req.ProxyPanelKeyClear {
-		panelKey = ""
-	}
 	defUser, defPass := current.ProxyDefaultUser, current.ProxyDefaultPass
 	if req.ProxyDefaultUser != nil {
 		defUser = strings.TrimSpace(*req.ProxyDefaultUser)
@@ -267,7 +255,6 @@ func (h *Handler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.ShortageMode != nil {
 			st.ShortageMode = *req.ShortageMode
 		}
-		st.ProxyPanelAPIKey = panelKey
 		st.ProxyDefaultUser, st.ProxyDefaultPass = defUser, defPass
 		if req.ProxyRotateOff != nil {
 			st.ProxyRotateOff = *req.ProxyRotateOff

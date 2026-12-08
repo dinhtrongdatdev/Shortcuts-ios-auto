@@ -21,6 +21,10 @@ type ProxyEndpoint struct {
 	// ProxyPanelID is the proxy's ID at ProxyPanel (proxypanel.io), set by
 	// the import from ProxyPanel: such a proxy can be given a new IP.
 	ProxyPanelID string `json:"proxypanel_id,omitempty"`
+	// PanelKeyID is the ProxyPanel key (SystemSettings.ProxyPanelKeys) the
+	// proxy was imported with: it gives the proxy new IPs, and the dashboard
+	// groups proxies by it. Empty for a proxy added by hand.
+	PanelKeyID string `json:"panel_key_id,omitempty"`
 	// Place is where ProxyPanel says the proxy is: "City, ST · Carrier".
 	Place string `json:"place,omitempty"`
 	// LastRotatedAt is when the proxy last got a new IP from this server.

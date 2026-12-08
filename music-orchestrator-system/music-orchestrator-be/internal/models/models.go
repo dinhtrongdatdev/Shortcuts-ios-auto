@@ -82,10 +82,13 @@ type SystemSettings struct {
 	// ActiveGroupID is only read from state files of the version where one
 	// group played at a time: that group is switched on, the others off.
 	ActiveGroupID string `json:"active_group_id,omitempty"`
-	// ProxyPanelAPIKey is the key of the ProxyPanel account (proxypanel.io)
-	// the proxies come from: it imports them and gives them new IPs. Kept in
-	// state.json; never sent to the dashboard, which only learns whether one
-	// is saved.
+	// ProxyPanelKeys are the ProxyPanel accounts (proxypanel.io) proxies
+	// come from: each key imports its account's proxies and gives them new
+	// IPs (ProxyEndpoint.PanelKeyID). Kept in state.json; the keys
+	// themselves are never sent to the dashboard.
+	ProxyPanelKeys []ProxyPanelKey `json:"proxypanel_keys,omitempty"`
+	// ProxyPanelAPIKey is only read from state files of the version with
+	// one ProxyPanel key: it becomes the first of ProxyPanelKeys.
 	ProxyPanelAPIKey string `json:"proxypanel_api_key,omitempty"`
 	// ProxyRotateOff turns off the rule that a phone never opens an album
 	// again from an IP it already played that album from (the proxy gets a
@@ -104,7 +107,25 @@ type SystemSettings struct {
 // ProxyRotateOn reports whether proxies get a new IP before a phone opens
 // an album again from an IP it already played it from.
 func (s SystemSettings) ProxyRotateOn() bool {
-	return !s.ProxyRotateOff && s.ProxyPanelAPIKey != ""
+	return !s.ProxyRotateOff && len(s.ProxyPanelKeys) > 0
+}
+
+// ProxyPanelKey is one ProxyPanel account: its API key, and the name its
+// proxies are grouped under on the dashboard.
+type ProxyPanelKey struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	APIKey string `json:"api_key,omitempty"`
+}
+
+// PanelKey returns the ProxyPanel key with that ID.
+func (s SystemSettings) PanelKey(id string) (ProxyPanelKey, bool) {
+	for _, k := range s.ProxyPanelKeys {
+		if k.ID == id && id != "" {
+			return k, true
+		}
+	}
+	return ProxyPanelKey{}, false
 }
 
 // TelegramReady reports whether alerts have a bot and a chat to post to.

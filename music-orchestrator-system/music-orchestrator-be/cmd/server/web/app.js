@@ -16,7 +16,9 @@ let cachedListens = null;
 let defaultPollSec = 6;
 let shortageMode = "share";
 let alertEnabled = false;
-// ProxyPanel: whether an API key is saved, and the "Tự đổi IP" switch.
+// ProxyPanel: the saved keys (id, name: one per account, never the key
+// itself), whether there is any, and the "Tự đổi IP" switch.
+let ppKeys = [];
 let ppKeySet = false;
 let proxyRotateOff = false;
 let ppDefaultUser = "";
@@ -275,43 +277,95 @@ function renderProxies() {
     <span class="stat blue"><b>${onVpn.length}</b>/${cachedDevices.length} máy dùng VPN</span>
     <span class="stat${onVpn.length && vpnOk < onVpn.length ? " warn" : ""}"><b>${vpnOk}</b> VPN đã kết nối</span>`);
 
-  const list = document.getElementById("proxyList");
-  if (n === 0) {
-    setHtml(list, `<div class="empty">Chưa có proxy. Bấm <b>Thêm proxy</b> để thêm.</div>`);
-    return;
-  }
   const deviceMap = new Map(cachedDevices.map(d => [d.id, d]));
-  setHtml(list, cachedProxies.map(p => {
-    const checked = secondsAgo(p.last_checked_at);
-    const rotated = secondsAgo(p.last_rotated_at);
-    const users = proxyUsers(p);
-    const chips = users.slice(0, 6).map(id => {
-      const d = deviceMap.get(id);
-      const vpn = d ? vpnInfo(d) : null;
-      const name = d ? (deviceLabel(d) || d.id) : id;
-      return `<button class="dev-chip ${vpn ? vpn.kind : "bad"}" data-id="${escapeHtml(id)}" onclick="openDrawer(this.dataset.id)" title="${escapeHtml(name + (vpn ? " · " + vpn.label : ""))}">${escapeHtml(name)}</button>`;
-    }).join("") + (users.length > 6 ? `<span class="muted small">+${users.length - 6} máy</span>` : "");
-    return `<div class="proxy-row proxy-cols" data-proxy="${escapeHtml(p.id)}">
-      <span class="dot" style="background:${proxyStatusDot(p.status)}" title="${proxyStatusLabel(p.status)}"></span>
-      <span class="proxy-name">
-        <span><b>${escapeHtml(p.name)}</b>${p.proxypanel_id ? `<span class="badge b-purple pp-tag" title="Nhập từ ProxyPanel: đổi IP được">ProxyPanel</span>` : ""}</span>
-        ${p.place || p.username ? `<small class="muted">${escapeHtml([p.place, p.username].filter(Boolean).join(" · "))}</small>` : ""}
-      </span>
-      <span class="proxy-info">
-        ${p.rotating ? `<span class="badge b-purple">Đang đổi IP…</span>` : `<span class="badge ${p.status === "live" ? "b-ok" : p.status === "dead" ? "b-bad" : "b-off"}"${p.last_error ? ` title="${escapeHtml(p.last_error)}"` : ""}>${proxyStatusLabel(p.status)}</span>`}
-        ${p.exit_ip ? `<small class="muted" title="IP ra ngoài">${escapeHtml(p.exit_ip)}</small>` : ""}
-        ${p.latency_ms > 0 ? `<small class="muted">${p.latency_ms}ms</small>` : ""}
-      </span>
-      <span class="proxy-devs">${users.length ? `<small class="muted" style="margin-right:2px">${users.length} máy</small>${chips}` : `<span class="muted small">Chưa gán máy nào</span>`}</span>
-      <span class="proxy-check"><small class="muted">${checked === null ? "Chưa check" : "Check " + fmtAgo(checked)}</small>${rotated === null ? "" : `<small class="muted" title="Lần đổi IP gần nhất">Đổi IP ${fmtAgo(rotated)}</small>`}</span>
-      <span class="proxy-acts">
-        <button class="btn sm b-blue" data-proxy="${escapeHtml(p.id)}" onclick="openProxyAssign(this.dataset.proxy)" title="Chọn các iPhone dùng proxy này"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Gán máy</button>
-        ${p.proxypanel_id ? rotateButton(p) : ""}
-        <button class="btn sm b-teal" data-proxy="${escapeHtml(p.id)}" onclick="checkProxy(this.dataset.proxy, this)" title="Kiểm tra kết nối"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check</button>
-        <button class="btn sm danger" data-proxy="${escapeHtml(p.id)}" onclick="deleteProxy(this.dataset.proxy)" title="Xoá proxy" aria-label="Xoá proxy ${escapeHtml(p.name)}"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
-      </span>
-    </div>`;
-  }).join(""));
+  setHtml("proxyList", proxyGroups().map(g => proxyGroupHead(g) + (g.proxies.length
+    ? g.proxies.map(p => proxyRow(p, deviceMap)).join("")
+    : `<div class="empty pg-empty">${g.key
+      ? "Nhóm chưa có proxy đang chạy. Bấm <b>Nhập lại</b> sau khi mua hoặc bật proxy trên ProxyPanel."
+      : "Chưa có proxy ngoài. Bấm <b>Thêm proxy</b> để dán proxy SOCKS5 của nơi khác."}</div>`)).join(""));
+}
+
+// The proxy list's groups: one per ProxyPanel key (its account), in the
+// order the keys were added, then the proxies added by hand ("Proxy
+// ngoài"), which always shows.
+function proxyGroups() {
+  const groups = ppKeys.map(k => ({ id: k.id, key: k, proxies: [] }));
+  const byId = new Map(groups.map(g => [g.id, g]));
+  const outside = { id: "", key: null, proxies: [] };
+  for (const p of cachedProxies) {
+    if (!p.proxypanel_id) {
+      outside.proxies.push(p);
+      continue;
+    }
+    let g = byId.get(p.panel_key_id || "");
+    if (!g) {
+      // Its key is not in the list (any more).
+      g = { id: p.panel_key_id || "", key: null, lost: true, proxies: [] };
+      byId.set(g.id, g);
+      groups.push(g);
+    }
+    g.proxies.push(p);
+  }
+  groups.push(outside);
+  return groups;
+}
+
+function proxyGroupLabel(g) {
+  return g.key ? `ProxyPanel · ${g.key.name}` : g.lost ? "ProxyPanel · key đã xoá" : "Proxy ngoài";
+}
+
+function proxyGroupHead(g) {
+  const phones = g.proxies.reduce((sum, p) => sum + proxyUsers(p).length, 0);
+  const count = `<small class="muted">${g.proxies.length} proxy${phones ? ` · ${phones} máy đang dùng` : ""}</small>`;
+  if (!g.key) {
+    const title = g.lost
+      ? `<span class="pg-kind bad-text">ProxyPanel</span><b>Key đã xoá</b>`
+      : `<b>Proxy ngoài</b><small class="muted">thêm bằng tay, không đổi IP được</small>`;
+    const acts = g.lost ? "" : `<span class="pg-acts"><button class="btn sm b-green" onclick="openProxyImport()"><i class="fas fa-plus" aria-hidden="true"></i>Thêm proxy</button></span>`;
+    return `<div class="proxy-group"><span class="pg-title">${title}${count}</span>${acts}</div>`;
+  }
+  const id = escapeHtml(g.key.id);
+  const name = escapeHtml(g.key.name);
+  return `<div class="proxy-group" data-key="${id}">
+    <span class="pg-title"><span class="pg-kind" style="color:#6D28D9">ProxyPanel</span><b>${name}</b>${count}</span>
+    <span class="pg-acts">
+      <button class="btn sm b-purple" data-key="${id}" onclick="importProxyPanel(this.dataset.key, this)" title="Lấy lại mọi proxy đang chạy của tài khoản này (kèm mật khẩu). Proxy đã có được cập nhật, giữ nguyên các máy đang dùng."><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Nhập lại</button>
+      <button class="btn sm b-amber" data-key="${id}" onclick="openPanelKeyDialog(this.dataset.key)" title="Đổi tên nhóm hoặc thay API key"><i class="fas fa-pen" aria-hidden="true"></i>Sửa</button>
+      <button class="btn sm danger" data-key="${id}" onclick="deletePanelKey(this.dataset.key)" title="Xoá key và các proxy của key" aria-label="Xoá key ${name}"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
+    </span>
+  </div>`;
+}
+
+function proxyRow(p, deviceMap) {
+  const checked = secondsAgo(p.last_checked_at);
+  const rotated = secondsAgo(p.last_rotated_at);
+  const users = proxyUsers(p);
+  const chips = users.slice(0, 6).map(id => {
+    const d = deviceMap.get(id);
+    const vpn = d ? vpnInfo(d) : null;
+    const name = d ? (deviceLabel(d) || d.id) : id;
+    return `<button class="dev-chip ${vpn ? vpn.kind : "bad"}" data-id="${escapeHtml(id)}" onclick="openDrawer(this.dataset.id)" title="${escapeHtml(name + (vpn ? " · " + vpn.label : ""))}">${escapeHtml(name)}</button>`;
+  }).join("") + (users.length > 6 ? `<span class="muted small">+${users.length - 6} máy</span>` : "");
+  return `<div class="proxy-row proxy-cols" data-proxy="${escapeHtml(p.id)}">
+    <span class="dot" style="background:${proxyStatusDot(p.status)}" title="${proxyStatusLabel(p.status)}"></span>
+    <span class="proxy-name">
+      <span><b>${escapeHtml(p.name)}</b></span>
+      ${p.place || p.username ? `<small class="muted">${escapeHtml([p.place, p.username].filter(Boolean).join(" · "))}</small>` : ""}
+    </span>
+    <span class="proxy-info">
+      ${p.rotating ? `<span class="badge b-purple">Đang đổi IP…</span>` : `<span class="badge ${p.status === "live" ? "b-ok" : p.status === "dead" ? "b-bad" : "b-off"}"${p.last_error ? ` title="${escapeHtml(p.last_error)}"` : ""}>${proxyStatusLabel(p.status)}</span>`}
+      ${p.exit_ip ? `<small class="muted" title="IP ra ngoài">${escapeHtml(p.exit_ip)}</small>` : ""}
+      ${p.latency_ms > 0 ? `<small class="muted">${p.latency_ms}ms</small>` : ""}
+    </span>
+    <span class="proxy-devs">${users.length ? `<small class="muted" style="margin-right:2px">${users.length} máy</small>${chips}` : `<span class="muted small">Chưa gán máy nào</span>`}</span>
+    <span class="proxy-check"><small class="muted">${checked === null ? "Chưa check" : "Check " + fmtAgo(checked)}</small>${rotated === null ? "" : `<small class="muted" title="Lần đổi IP gần nhất">Đổi IP ${fmtAgo(rotated)}</small>`}</span>
+    <span class="proxy-acts">
+      <button class="btn sm b-blue" data-proxy="${escapeHtml(p.id)}" onclick="openProxyAssign(this.dataset.proxy)" title="Chọn các iPhone dùng proxy này"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Gán máy</button>
+      ${p.proxypanel_id ? rotateButton(p) : ""}
+      <button class="btn sm b-teal" data-proxy="${escapeHtml(p.id)}" onclick="checkProxy(this.dataset.proxy, this)" title="Kiểm tra kết nối"><i class="fas fa-sync-alt" aria-hidden="true"></i>Check</button>
+      <button class="btn sm danger" data-proxy="${escapeHtml(p.id)}" onclick="deleteProxy(this.dataset.proxy)" title="Xoá proxy" aria-label="Xoá proxy ${escapeHtml(p.name)}"><i class="fas fa-trash-alt" aria-hidden="true"></i></button>
+    </span>
+  </div>`;
 }
 
 // ---------- Proxies: ProxyPanel ----------
@@ -333,16 +387,12 @@ function fmtCountdown(sec) {
 }
 
 function renderProxyPanelBar() {
-  const key = document.getElementById("ppKey");
-  if (document.activeElement !== key) {
-    key.placeholder = ppKeySet ? "•••••••• đã lưu (để trống: dùng key đã lưu)" : "pt_live_… (mục API trong tài khoản ProxyPanel)";
-  }
   const state = document.getElementById("ppKeyState");
   state.className = ppKeySet ? "ok-text" : "muted";
-  state.innerText = ppKeySet ? "· đã lưu" : "· chưa có";
+  state.innerText = ppKeySet ? `${ppKeys.length} key · mỗi key một nhóm bên dưới` : "Chưa có key";
   const sw = document.getElementById("ppRotateSwitch");
   sw.setAttribute("aria-checked", String(!proxyRotateOff));
-  sw.title = !ppKeySet ? "Cần API key ProxyPanel để đổi IP" : "";
+  sw.title = !ppKeySet ? "Cần key ProxyPanel để đổi IP" : "";
   const user = document.getElementById("ppDefUser");
   if (document.activeElement !== user) user.value = ppDefaultUser;
   const pass = document.getElementById("ppDefPass");
@@ -386,24 +436,25 @@ async function clearProxyDefaultPass(btn) {
   }
 }
 
-// Imports every running proxy of the ProxyPanel account. A key typed in
-// the box is used, and saved once it works.
-async function importProxyPanel(btn) {
-  const key = document.getElementById("ppKey").value.trim();
-  if (!key && !ppKeySet) return showToast("Nhập API key ProxyPanel (tạo ở mục API trong tài khoản ProxyPanel)");
+// What an import from ProxyPanel did, for the toast.
+function importSummary(data) {
+  const parts = [`đã nhập ${data.added} proxy mới, cập nhật ${data.updated}`];
+  if ((data.inactive || []).length) parts.push(`bỏ qua ${data.inactive.length} proxy chưa chạy hoặc hết hạn`);
+  if ((data.password_set || []).length) parts.push(`đã đặt Pass mặc định lên ProxyPanel cho proxy chưa có mật khẩu: ${data.password_set.join(", ")}`);
+  if ((data.password_failed || []).length) parts.push(`không đặt được Pass mặc định (máy vẫn dùng nó, đặt tay trong ProxyPanel): ${data.password_failed.join("; ")}`);
+  if ((data.failed || []).length) parts.push(`lỗi ${data.failed.length}: ${data.failed.join("; ")}`);
+  if ((data.gone || []).length) parts.push(`không còn trong tài khoản (xoá tay nếu không dùng): ${data.gone.join(", ")}`);
+  return parts.join(". ") + ".";
+}
+
+// Imports every running proxy of one key's ProxyPanel account again.
+async function importProxyPanel(keyId, btn) {
+  const k = ppKeys.find(x => x.id === keyId);
   btn.disabled = true;
-  showToast("Đang lấy proxy từ ProxyPanel…");
+  showToast(`Đang lấy proxy của nhóm "${k ? k.name : ""}" từ ProxyPanel…`);
   try {
-    const [ok, data] = await api("/api/v1/admin/proxypanel/import", "POST", { api_key: key }, "Không nhập được từ ProxyPanel");
-    if (!ok) return;
-    document.getElementById("ppKey").value = "";
-    const parts = [`Đã nhập ${data.added} proxy mới, cập nhật ${data.updated}`];
-    if ((data.inactive || []).length) parts.push(`bỏ qua ${data.inactive.length} proxy chưa chạy hoặc hết hạn`);
-    if ((data.password_set || []).length) parts.push(`đã đặt Pass mặc định lên ProxyPanel cho proxy chưa có mật khẩu: ${data.password_set.join(", ")}`);
-    if ((data.password_failed || []).length) parts.push(`không đặt được Pass mặc định (máy vẫn dùng nó, đặt tay trong ProxyPanel): ${data.password_failed.join("; ")}`);
-    if ((data.failed || []).length) parts.push(`lỗi ${data.failed.length}: ${data.failed.join("; ")}`);
-    if ((data.gone || []).length) parts.push(`không còn trong tài khoản (xoá tay nếu không dùng): ${data.gone.join(", ")}`);
-    showToast(parts.join(". ") + ".", 9000);
+    const [ok, data] = await api("/api/v1/admin/proxypanel/import", "POST", { key_id: keyId }, "Không nhập được từ ProxyPanel");
+    if (ok) showToast(`Nhóm "${data.key.name}": ${importSummary(data)}`, 9000);
   } finally {
     btn.disabled = false;
     loadSettings();
@@ -411,9 +462,83 @@ async function importProxyPanel(btn) {
   }
 }
 
+// The key being edited in ppKeyDialog; "" while adding one.
+let editingPanelKeyId = "";
+
+function openPanelKeyDialog(id = "") {
+  const k = ppKeys.find(x => x.id === id);
+  editingPanelKeyId = k ? k.id : "";
+  document.getElementById("ppKeyDialogTitle").innerText = k ? `Sửa key "${k.name}"` : "Thêm key ProxyPanel";
+  const name = document.getElementById("ppKeyName");
+  name.value = k ? k.name : "";
+  const value = document.getElementById("ppKeyValue");
+  value.value = "";
+  value.placeholder = k ? "•••••••• đã lưu (để trống: giữ nguyên)" : "pt_live_… (mục API trong tài khoản ProxyPanel)";
+  document.getElementById("ppKeyLabel").innerText = k ? "API key mới (khi ProxyPanel cấp key khác)" : "API key";
+  document.getElementById("ppKeyHelp").innerText = k
+    ? "Proxy của nhóm và các máy đang dùng giữ nguyên."
+    : "Mỗi key là một tài khoản ProxyPanel. Proxy đang chạy của tài khoản được nhập vào nhóm này (kèm mật khẩu); proxy đã có trong danh sách được cập nhật, giữ nguyên các máy đang dùng.";
+  document.getElementById("ppKeySubmit").innerHTML = k
+    ? `<i class="fas fa-save" aria-hidden="true"></i>Lưu`
+    : `<i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Lưu và nhập proxy`;
+  document.getElementById("ppKeyDialog").showModal();
+  (k ? name : value).focus();
+}
+
+document.getElementById("ppKeyForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const id = editingPanelKeyId;
+  const name = document.getElementById("ppKeyName").value.trim();
+  const key = document.getElementById("ppKeyValue").value.trim();
+  if (!id && !key) return showToast("Nhập API key ProxyPanel (tạo ở mục API trong tài khoản ProxyPanel)");
+  const btn = document.getElementById("ppKeySubmit");
+  btn.disabled = true;
+  try {
+    if (id) {
+      const [ok, data] = await api(`/api/v1/admin/proxypanel/keys/${encodeURIComponent(id)}`, "PUT", { name, api_key: key }, "Không lưu được key");
+      if (!ok) return;
+      closeDialog("ppKeyDialog");
+      showToast(key ? `Đã thay API key của nhóm "${data.key.name}"` : `Đã lưu tên nhóm "${data.key.name}"`);
+    } else {
+      showToast("Đang lấy proxy từ ProxyPanel…");
+      const [ok, data] = await api("/api/v1/admin/proxypanel/import", "POST", { api_key: key, name }, "Không nhập được từ ProxyPanel");
+      if (!ok) return;
+      closeDialog("ppKeyDialog");
+      showToast(`Nhóm "${data.key.name}": ${importSummary(data)}`, 9000);
+    }
+  } finally {
+    btn.disabled = false;
+    loadSettings();
+    loadProxies();
+  }
+});
+
+// Deletes a key and its proxies. The server refuses while phones use any
+// of them; said here first.
+async function deletePanelKey(id) {
+  const k = ppKeys.find(x => x.id === id);
+  if (!k) return;
+  const mine = cachedProxies.filter(p => p.panel_key_id === id);
+  const used = mine.filter(p => proxyUsers(p).length);
+  if (used.length) {
+    const phones = used.reduce((n, p) => n + proxyUsers(p).length, 0);
+    return showToast(`Không xoá được: ${phones} máy đang dùng ${used.length} proxy của nhóm "${k.name}". Gỡ các máy đó khỏi proxy (nút Gán máy) rồi xoá lại.`, 7000);
+  }
+  if (!(await askConfirm({
+    title: `Xoá key "${k.name}"?`,
+    message: `Xoá luôn ${mine.length} proxy của nhóm này khỏi danh sách (trên ProxyPanel vẫn còn). Proxy ngoài và các key khác giữ nguyên.`,
+    ok: "Xoá key",
+    danger: true,
+  }))) return;
+  const [ok, data] = await api(`/api/v1/admin/proxypanel/keys/${encodeURIComponent(id)}`, "DELETE", undefined, "Không xoá được key");
+  if (ok) showToast(`Đã xoá key "${k.name}" và ${data.removed} proxy`);
+  loadSettings();
+  loadProxies();
+}
+
 async function toggleProxyRotate() {
   const off = !proxyRotateOff;
-  if (!off && !ppKeySet) showToast("Cần API key ProxyPanel: nhập key rồi bấm Nhập từ ProxyPanel");
+  if (!off && !ppKeySet) showToast("Cần key ProxyPanel: bấm Thêm key ProxyPanel");
   const [ok, data] = await api("/api/v1/admin/settings", "PUT", { proxy_rotate_off: off }, "Không lưu được");
   if (!ok) return;
   document.activeElement.blur();
@@ -1174,11 +1299,11 @@ function renderDrawer() {
         ${(() => {
           const sel = `<select onchange="assignDeviceProxy(drawerId, this.value)" style="width:100%" aria-label="Proxy của máy này">
             <option value="">Không dùng proxy</option>
-            ${cachedProxies.map(p => {
+            ${proxyGroups().filter(g => g.proxies.length).map(g => `<optgroup label="${escapeHtml(proxyGroupLabel(g))}">${g.proxies.map(p => {
               const n = proxyUsers(p).filter(id => id !== d.id).length;
               const st = p.status === "live" ? "✓" : p.status === "dead" ? "✗" : "?";
               return `<option value="${escapeHtml(p.id)}"${d.proxy_id === p.id ? " selected" : ""}${p.status === "dead" && d.proxy_id !== p.id ? " disabled" : ""}>${escapeHtml(p.name)} ${st}${n ? ` · ${n} máy khác` : ""}</option>`;
-            }).join("")}
+            }).join("")}</optgroup>`).join("")}
           </select>`;
           const vpn = vpnInfo(d);
           let html = `<div style="grid-column:1 / -1"><small>Proxy</small>${sel}</div>`;
@@ -1958,11 +2083,16 @@ function fillSettings(s) {
     token.value = "";
     token.placeholder = s.telegram_bot_token_set ? "•••••••• đã lưu (để trống: giữ nguyên)" : "123456789:AAH...";
   }
+  const keys = s.proxypanel_keys || [];
+  const keysChanged = JSON.stringify(keys) !== JSON.stringify(ppKeys);
+  ppKeys = keys;
   ppKeySet = !!s.proxypanel_key_set;
   proxyRotateOff = !!s.proxy_rotate_off;
   ppDefaultUser = s.proxy_default_user || "";
   ppDefaultPassSet = !!s.proxy_default_pass_set;
   renderProxyPanelBar();
+  // The proxy list is grouped by key.
+  if (keysChanged) renderProxies();
 }
 
 async function saveShortageMode(mode) {

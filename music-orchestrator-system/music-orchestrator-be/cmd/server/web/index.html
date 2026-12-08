@@ -290,8 +290,15 @@
     .dev-chip.bad { background: var(--bad-soft); color: var(--bad); }
     .proxy-check { font-size: 12px; white-space: nowrap; display: flex; flex-direction: column; }
     .pp-bar { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: flex-end; padding: 10px 12px; border-bottom: 1px solid var(--line); }
-    .pp-key { display: flex; gap: 8px; align-items: flex-end; flex: 1 1 420px; }
-    .pp-key .field { flex: 1; min-width: 0; }
+    .pp-key { display: flex; gap: 12px; align-items: flex-end; flex: 1 1 320px; }
+    .pp-key-sum { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 13px; }
+    .proxy-group { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 12px; margin-top: 6px; background: var(--bg); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); font-size: 13px; }
+    .proxy-group:first-child { margin-top: 0; }
+    .proxy-group .pg-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1 1 auto; }
+    .proxy-group .pg-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .proxy-group .pg-kind { font-size: 11px; font-weight: 700; letter-spacing: .02em; text-transform: uppercase; }
+    .proxy-group .pg-acts { display: flex; gap: 4px; white-space: nowrap; }
+    .proxy-table .empty.pg-empty { padding: 10px 12px; }
     .pp-rule { display: flex; gap: 10px; align-items: center; flex: 1 1 380px; font-size: 13px; }
     .pp-login { display: flex; gap: 8px; align-items: flex-end; flex: 1 1 520px; }
     .pp-login .field { flex: 1; min-width: 0; }
@@ -456,10 +463,8 @@
       </div>
       <div class="pp-bar">
         <div class="pp-key">
-          <label class="field"><span class="f-label">API key ProxyPanel <span id="ppKeyState"></span></span>
-            <input id="ppKey" type="password" autocomplete="off" spellcheck="false" placeholder="pt_live_…" aria-describedby="ppKeyState">
-          </label>
-          <button class="btn b-purple" type="button" onclick="importProxyPanel(this)" title="Lấy mọi proxy đang chạy của tài khoản ProxyPanel (kèm mật khẩu). Proxy đã có trong danh sách được cập nhật, giữ nguyên các máy đang dùng."><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Nhập từ ProxyPanel</button>
+          <span class="pp-key-sum"><span class="f-label">Key ProxyPanel</span><span id="ppKeyState" class="muted"></span></span>
+          <button class="btn b-purple" type="button" onclick="openPanelKeyDialog()" title="Mỗi key là một tài khoản ProxyPanel: proxy của key nằm trong nhóm riêng bên dưới."><i class="fas fa-key" aria-hidden="true"></i>Thêm key ProxyPanel</button>
         </div>
         <div class="pp-login">
           <label class="field"><span class="f-label">User mặc định</span>
@@ -548,6 +553,23 @@
         <input id="renameInput" type="text" maxlength="60" autocomplete="off" aria-label="Tên hiển thị" placeholder="VD: Máy 01 - Kệ A">
       </div>
       <div class="m-foot"><button class="btn b-blue" type="button" onclick="useIphoneName()" style="margin-right:auto"><i class="fas fa-mobile-alt" aria-hidden="true"></i>Dùng tên iPhone</button><button class="btn b-gray" type="button" onclick="closeRenameDialog()"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="submit"><i class="fas fa-save" aria-hidden="true"></i>Lưu</button></div>
+    </form>
+  </dialog>
+
+  <!-- Key ProxyPanel -->
+  <dialog id="ppKeyDialog" class="modal narrow" aria-labelledby="ppKeyDialogTitle">
+    <form id="ppKeyForm" method="dialog">
+      <div class="m-head"><h2 id="ppKeyDialogTitle">Thêm key ProxyPanel</h2></div>
+      <div class="m-body">
+        <label class="field"><span class="f-label">Tên nhóm</span>
+          <input id="ppKeyName" type="text" maxlength="40" autocomplete="off" placeholder="VD: Tài khoản A (trống = Key 1, Key 2…)">
+        </label>
+        <label class="field" style="margin-top:10px"><span class="f-label" id="ppKeyLabel">API key</span>
+          <input id="ppKeyValue" type="password" autocomplete="off" spellcheck="false" placeholder="pt_live_… (mục API trong tài khoản ProxyPanel)">
+        </label>
+        <div class="muted small" id="ppKeyHelp" style="margin-top:8px"></div>
+      </div>
+      <div class="m-foot"><button class="btn b-gray" type="button" onclick="closeDialog('ppKeyDialog')"><i class="fas fa-times" aria-hidden="true"></i>Huỷ</button><button class="btn primary" type="submit" id="ppKeySubmit"><i class="fas fa-cloud-download-alt" aria-hidden="true"></i>Lưu và nhập proxy</button></div>
     </form>
   </dialog>
 

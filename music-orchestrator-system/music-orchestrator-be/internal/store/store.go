@@ -26,8 +26,9 @@ type PersistentData struct {
 	Telemetry []models.TelemetryLog `json:"telemetry"`
 	// Listens counts the tracks listened to today (see ListenStats).
 	Listens ListenStats `json:"listens"`
-	// SOCKS5 proxy endpoints managed by the admin.
-	Proxies []models.ProxyEndpoint `json:"proxies"`
+	// SOCKS5 proxy endpoints managed by the admin (saved with their
+	// passwords).
+	Proxies proxyList `json:"proxies"`
 	// AlbumIPs are the IPs each phone opened each album from: deviceID →
 	// album key → IPs, most recent last (see album_ips.go).
 	AlbumIPs map[string]map[string][]string `json:"album_ips,omitempty"`
@@ -197,6 +198,7 @@ func (s *Store) load(cfg *config.Config) error {
 	}
 	// Albums saved before groups existed go to a default group.
 	s.ensureGroupsLocked()
+	s.migrateProxyPanelKeysLocked()
 	return s.saveLocked()
 }
 

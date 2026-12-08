@@ -102,9 +102,12 @@ func setup(t *testing.T, panel *fakePanel) (*Rotator, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	st.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelAPIKey = "pt_live_test" })
+	key, err := st.SaveProxyPanelKey("", "pt_live_test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	st.UpsertProxies([]models.ProxyEndpoint{
-		{ID: "pp", Name: "pp", Host: "gw.example", Port: 1080, Username: "pp1", Password: "pw", Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp1"},
+		{ID: "pp", Name: "pp", Host: "gw.example", Port: 1080, Username: "pp1", Password: "pw", Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp1", PanelKeyID: key.ID},
 		{ID: "plain", Name: "plain", Host: "10.0.0.1", Port: 1080, Status: models.ProxyStatusLive},
 	})
 	for _, id := range []string{"a", "b"} {
@@ -323,7 +326,7 @@ func TestRotateRefusesWithoutProxyPanel(t *testing.T) {
 	if _, err := r.Rotate(context.Background(), "gone", "", ""); !errors.Is(err, store.ErrProxyNotFound) {
 		t.Fatalf("unknown proxy: err = %v", err)
 	}
-	st.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelAPIKey = "" })
+	st.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelKeys = nil })
 	if _, err := r.Rotate(context.Background(), "pp", "", ""); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("no key: err = %v", err)
 	}
@@ -410,5 +413,37 @@ func TestEndpointForPasswordFailures(t *testing.T) {
 	ep, err = EndpointFor(context.Background(), src, proxypanel.Proxy{ID: "pp8"}, Defaults{Pass: "abc"})
 	if err != nil || ep.PasswordErr == nil || len(src.passSet) != 1 {
 		t.Fatalf("short default: %+v, %v, PUT %d times", ep, err, len(src.passSet))
+	}
+}
+
+// Each proxy gets its new IP through the key it was imported with (its own
+// ProxyPanel account).
+func TestRotateUsesTheProxysOwnKey(t *testing.T) {
+	panel := newPanel()
+	r, st := setup(t, panel)
+	second, err := st.SaveProxyPanelKey("Acc 2", "pt_live_second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertProxies([]models.ProxyEndpoint{{ID: "pp2", Name: "pp2", Host: "gw2.example", Port: 1080, Username: "u2",
+		Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp2", PanelKeyID: second.ID}})
+	// One account per key, each with its own IPs.
+	var used []string
+	panels := map[string]*fakePanel{}
+	r.NewPanel = func(key string) Panel {
+		used = append(used, key)
+		if panels[key] == nil {
+			panels[key] = newPanel()
+		}
+		return panels[key]
+	}
+	if _, err := r.Rotate(context.Background(), "pp2", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Rotate(context.Background(), "pp", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(used) < 2 || used[0] != "pt_live_second" || used[len(used)-1] != "pt_live_test" {
+		t.Fatalf("keys used = %v, want pt_live_second for pp2 then pt_live_test for pp", used)
 	}
 }

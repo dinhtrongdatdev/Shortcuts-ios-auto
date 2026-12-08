@@ -166,6 +166,8 @@ func main() {
 	mux.HandleFunc("PUT /api/v1/admin/proxies/{id}/devices", authMgr.RequireAdminAPI(h.SetProxyDevices))
 	mux.HandleFunc("POST /api/v1/admin/proxies/{id}/rotate", authMgr.RequireAdminAPI(h.RotateProxy))
 	mux.HandleFunc("POST /api/v1/admin/proxypanel/import", authMgr.RequireAdminAPI(h.ImportProxyPanel))
+	mux.HandleFunc("PUT /api/v1/admin/proxypanel/keys/{id}", authMgr.RequireAdminAPI(h.UpdateProxyPanelKey))
+	mux.HandleFunc("DELETE /api/v1/admin/proxypanel/keys/{id}", authMgr.RequireAdminAPI(h.DeleteProxyPanelKey))
 	mux.HandleFunc("PUT /api/v1/admin/devices/{id}/proxy", authMgr.RequireAdminAPI(h.AssignDeviceProxy))
 
 	// Admin UI Pages

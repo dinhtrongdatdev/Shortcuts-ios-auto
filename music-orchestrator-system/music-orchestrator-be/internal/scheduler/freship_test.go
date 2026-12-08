@@ -38,9 +38,12 @@ var albumA = models.MediaItem{ID: "a1", Platform: models.PlatformAppleMusic, Tit
 // tunnel connected, the rule on.
 func newIPHarness(t *testing.T) (*harness, *fakeRotator) {
 	h := newHarness(t, []models.MediaItem{albumA})
-	h.store.UpdateSettings(func(s *models.SystemSettings) { s.ProxyPanelAPIKey = "pt_live_test" })
+	key, err := h.store.SaveProxyPanelKey("", "pt_live_test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.store.UpsertProxies([]models.ProxyEndpoint{{ID: "pp", Name: "pp", Host: "gw.example", Port: 1080, Username: "pp1",
-		Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp1"}})
+		Status: models.ProxyStatusLive, ExitIP: "198.51.100.1", ProxyPanelID: "pp1", PanelKeyID: key.ID}})
 	h.store.UpsertDevice("p1", "iPhone", "iOS 17", "192.0.2.10")
 	if err := h.store.AssignDeviceProxy("p1", "pp"); err != nil {
 		t.Fatal(err)

@@ -36,7 +36,7 @@ import (
 
 var (
 	ErrNotProxyPanel = errors.New("proxy này không nhập từ ProxyPanel nên không đổi IP được (bấm Nhập từ ProxyPanel)")
-	ErrNoKey         = errors.New("chưa lưu API key ProxyPanel (trang Proxy)")
+	ErrNoKey         = errors.New("key ProxyPanel của proxy này không còn (trang Proxy)")
 	ErrNoNewIP       = errors.New("ProxyPanel chưa báo IP mới sau khoảng 2 phút")
 )
 
@@ -211,11 +211,13 @@ func (r *Rotator) panelFor(proxyID string) (models.ProxyEndpoint, Panel, error) 
 	if !p.CanRotate() {
 		return p, nil, ErrNotProxyPanel
 	}
-	key := r.store.GetSettings().ProxyPanelAPIKey
-	if key == "" {
+	// The key the proxy was imported with: each key is its own ProxyPanel
+	// account.
+	key, ok := r.store.GetSettings().PanelKey(p.PanelKeyID)
+	if !ok || key.APIKey == "" {
 		return p, nil, ErrNoKey
 	}
-	return p, r.NewPanel(key), nil
+	return p, r.NewPanel(key.APIKey), nil
 }
 
 func (r *Rotator) rotate(ctx context.Context, proxyID, reason, deviceID string) (string, error) {
@@ -361,11 +363,9 @@ func (r *Rotator) RunCredentialWatch(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if r.store.GetSettings().ProxyPanelAPIKey == "" {
-			continue
-		}
+		settings := r.store.GetSettings()
 		for _, p := range r.store.AssignedProxies() {
-			if !p.CanRotate() || r.Busy(p.ID) {
+			if _, ok := settings.PanelKey(p.PanelKeyID); !ok || !p.CanRotate() || r.Busy(p.ID) {
 				continue
 			}
 			cctx, cancel := context.WithTimeout(ctx, 30*time.Second)

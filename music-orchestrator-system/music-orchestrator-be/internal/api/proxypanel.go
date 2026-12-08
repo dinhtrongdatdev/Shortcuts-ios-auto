@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"music-orchestrator-be/internal/models"
 	"music-orchestrator-be/internal/proxypanel"
 	"music-orchestrator-be/internal/proxyrotate"
+	"music-orchestrator-be/internal/store"
 )
 
 // proxyPanelAPI is the part of the ProxyPanel API the import uses.
@@ -39,14 +41,17 @@ func validProxyPanelKey(k string) bool {
 	return len(k) >= 10 && len(k) <= 200 && !strings.ContainsAny(k, " \t\r\n")
 }
 
-// ImportProxyPanel adds every active proxy of the ProxyPanel account to the
-// list, or updates the ones already there (the same host, port and login:
-// a proxy pasted by hand becomes the ProxyPanel one, keeping its phones).
-// A key in the request is used, and saved once it works; otherwise the
-// saved one.
+// ImportProxyPanel adds every active proxy of one ProxyPanel account to
+// the list, under its key, or updates the ones already there (the same
+// host, port and login: a proxy pasted by hand becomes the ProxyPanel one,
+// keeping its phones). The request names a saved key (key_id), or gives a
+// new one (api_key, and a name), saved once it works. With neither, the
+// only saved key is used.
 func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		KeyID  string `json:"key_id"`
 		APIKey string `json:"api_key"`
+		Name   string `json:"name"`
 	}
 	if r.ContentLength != 0 {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -54,16 +59,26 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	key := strings.TrimSpace(req.APIKey)
 	settings := h.store.GetSettings()
-	if key != "" && !validProxyPanelKey(key) {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
-		return
-	}
-	if key == "" {
-		key = settings.ProxyPanelAPIKey
-	}
-	if key == "" {
+	key := strings.TrimSpace(req.APIKey)
+	var saved models.ProxyPanelKey
+	switch {
+	case req.KeyID != "":
+		k, ok := settings.PanelKey(req.KeyID)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy key ProxyPanel này (đã xoá?)"})
+			return
+		}
+		saved, key = k, k.APIKey
+	case key != "":
+		if !validProxyPanelKey(key) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
+			return
+		}
+	case len(settings.ProxyPanelKeys) == 1:
+		saved = settings.ProxyPanelKeys[0]
+		key = saved.APIKey
+	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Nhập API key ProxyPanel (tạo ở mục API trong tài khoản ProxyPanel)"})
 		return
 	}
@@ -76,9 +91,12 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Không lấy được danh sách proxy từ ProxyPanel: " + err.Error()})
 		return
 	}
-	// The key works: keep it, so proxies can get new IPs.
-	if req.APIKey != "" {
-		h.store.UpdateSettings(func(st *models.SystemSettings) { st.ProxyPanelAPIKey = key })
+	// The key works: keep it, so its proxies can get new IPs.
+	if saved.ID == "" {
+		if saved, err = h.store.SaveProxyPanelKey(req.Name, key); err != nil {
+			writePanelKeyError(w, err)
+			return
+		}
 	}
 
 	// Connection details of each running proxy, 4 at a time. A proxy with
@@ -126,17 +144,20 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		case res.ep.PasswordErr != nil:
 			passwordFailed = append(passwordFailed, fmt.Sprintf("%s: %v", name, res.ep.PasswordErr))
 		}
-		items = append(items, res.ep.ProxyEndpoint)
+		ep := res.ep.ProxyEndpoint
+		ep.PanelKeyID = saved.ID
+		items = append(items, ep)
 	}
 	added, updated := 0, 0
 	if len(items) > 0 {
 		added, updated = h.store.UpsertProxies(items)
 	}
-	// Proxies imported before that the account no longer has: left in the
-	// list (phones may use them) and named, to delete by hand.
+	// Proxies imported with this key before that the account no longer
+	// has: left in the list (phones may use them) and named, to delete by
+	// hand.
 	var gone []string
 	for _, p := range h.store.ListProxies() {
-		if p.ProxyPanelID != "" && !inAccount[p.ProxyPanelID] {
+		if p.PanelKeyID == saved.ID && p.ProxyPanelID != "" && !inAccount[p.ProxyPanelID] {
 			gone = append(gone, p.Name)
 		}
 	}
@@ -147,6 +168,7 @@ func (h *Handler) ImportProxyPanel(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"key":             panelKeyView{ID: saved.ID, Name: saved.Name},
 		"found":           len(list),
 		"added":           added,
 		"updated":         updated,
@@ -178,7 +200,8 @@ func (h *Handler) RotateProxy(w http.ResponseWriter, r *http.Request) {
 	case !p.CanRotate():
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": proxyrotate.ErrNotProxyPanel.Error()})
 		return
-	case h.store.GetSettings().ProxyPanelAPIKey == "":
+	}
+	if _, ok := h.store.GetSettings().PanelKey(p.PanelKeyID); !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": proxyrotate.ErrNoKey.Error()})
 		return
 	}
@@ -199,6 +222,92 @@ func (h *Handler) RotateProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+// panelKeyView is a ProxyPanel key as the dashboard gets it: never the
+// key itself.
+type panelKeyView struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func panelKeyViews(keys []models.ProxyPanelKey) []panelKeyView {
+	out := make([]panelKeyView, len(keys))
+	for i, k := range keys {
+		out[i] = panelKeyView{ID: k.ID, Name: k.Name}
+	}
+	return out
+}
+
+func writePanelKeyError(w http.ResponseWriter, err error) {
+	var inUse *store.PanelKeyInUseError
+	switch {
+	case errors.Is(err, store.ErrPanelKeyNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Không tìm thấy key ProxyPanel này (đã xoá?)"})
+	case errors.Is(err, store.ErrPanelKeyNameTaken):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Đã có key ProxyPanel tên này: đặt tên khác"})
+	case errors.As(err, &inUse):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf(
+			"Không xoá được: %d máy đang dùng %d proxy của key này. Gỡ các máy đó khỏi proxy (nút Gán máy) rồi xoá lại.", inUse.Devices, inUse.Proxies)})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
+}
+
+// UpdateProxyPanelKey renames a ProxyPanel key, or replaces its API key
+// (when ProxyPanel gave the account a new one: it is checked first).
+func (h *Handler) UpdateProxyPanelKey(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name   string `json:"name"`
+		APIKey string `json:"api_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Dữ liệu không hợp lệ"})
+		return
+	}
+	id := r.PathValue("id")
+	if _, ok := h.store.GetSettings().PanelKey(id); !ok {
+		writePanelKeyError(w, store.ErrPanelKeyNotFound)
+		return
+	}
+	key := strings.TrimSpace(req.APIKey)
+	if key != "" {
+		if !validProxyPanelKey(key) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "API key ProxyPanel không đúng dạng (ví dụ pt_live_…)"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if _, err := h.panel(key).List(ctx); err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "ProxyPanel không nhận key mới: " + err.Error()})
+			return
+		}
+	}
+	k, err := h.store.UpdateProxyPanelKey(id, req.Name, key)
+	if err != nil {
+		writePanelKeyError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"key": panelKeyView{ID: k.ID, Name: k.Name}})
+}
+
+// DeleteProxyPanelKey removes a ProxyPanel key and the proxies imported
+// with it; refused while phones use any of them.
+func (h *Handler) DeleteProxyPanelKey(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	k, _ := h.store.GetSettings().PanelKey(id)
+	removed, err := h.store.DeleteProxyPanelKey(id)
+	if err != nil {
+		writePanelKeyError(w, err)
+		return
+	}
+	h.store.AddTelemetry(models.TelemetryLog{
+		ID:      fmt.Sprintf("ppkey_del_%d", time.Now().UnixNano()),
+		Action:  "PROXYPANEL_KEY_DELETED",
+		Status:  "OK",
+		Message: fmt.Sprintf("Đã xoá key ProxyPanel '%s' và %d proxy của key đó.", k.Name, removed),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"removed": removed})
 }
 
 // proxyEndpointID names a proxy in the list (proxyrotate.EndpointID).
