@@ -49,12 +49,39 @@ func TestNormalizePercent(t *testing.T) {
 		{80, 50, 50, 50},   // swapped ends
 		{30, -1, 0, 0},     // no max: count mode
 	} {
-		r := PlaybackRule{TracksPctMin: tc.inMin, TracksPctMax: tc.inMax}
+		r := PlaybackRule{MinTracks: 4, MaxTracks: 6, TracksPctMin: tc.inMin, TracksPctMax: tc.inMax}
 		r.Normalize(PlatformAppleMusic)
 		if r.TracksPctMin != tc.wantMin || r.TracksPctMax != tc.wantMax {
 			t.Fatalf("%d-%d normalized to %d-%d, want %d-%d", tc.inMin, tc.inMax,
 				r.TracksPctMin, r.TracksPctMax, tc.wantMin, tc.wantMax)
 		}
+	}
+}
+
+// An album added with no track count plays the whole album (4-6 tracks
+// while its total is unknown); a saved count is never turned into it.
+func TestNormalizeDefaultsToWholeAlbum(t *testing.T) {
+	r := PlaybackRule{}
+	r.Normalize(PlatformAppleMusic)
+	if r.TracksPctMin != 100 || r.TracksPctMax != 100 {
+		t.Fatalf("default = %d-%d%%, want 100-100%%", r.TracksPctMin, r.TracksPctMax)
+	}
+	if lo, hi := r.TrackRange(11); lo != 11 || hi != 11 {
+		t.Fatalf("default on 11 tracks = %d..%d, want 11..11", lo, hi)
+	}
+	if lo, hi := r.TrackRange(0); lo != 4 || hi != 6 {
+		t.Fatalf("default with unknown total = %d..%d, want 4..6", lo, hi)
+	}
+
+	saved := PlaybackRule{MinTracks: 4, MaxTracks: 6, TracksPerAlbum: 6}
+	saved.Normalize(PlatformAppleMusic)
+	if saved.UsesPercent() {
+		t.Fatalf("a saved 4-6 count became %d-%d%%", saved.TracksPctMin, saved.TracksPctMax)
+	}
+	single := PlaybackRule{TracksPerAlbum: 5} // TXT line "…|5|…"
+	single.Normalize(PlatformAppleMusic)
+	if single.UsesPercent() || single.MinTracks != 4 || single.MaxTracks != 6 {
+		t.Fatalf("a TXT count of 5 became %+v", single)
 	}
 }
 
@@ -80,7 +107,7 @@ func TestValidateRule(t *testing.T) {
 		want string
 	}{
 		"listen swapped":  {func(r *PlaybackRule) { r.MinListenSec, r.MaxListenSec = 90, 30 }, "Thời gian nghe ngắn"},
-		"zero tracks":     {func(r *PlaybackRule) { r.MinTracks = 0 }, "Số bài mỗi album"},
+		"zero tracks":     {func(r *PlaybackRule) { r.TracksPctMin, r.TracksPctMax, r.MinTracks = 0, 0, 0 }, "Số bài mỗi album"},
 		"percent over":    {func(r *PlaybackRule) { r.TracksPctMin, r.TracksPctMax = 50, 120 }, "không được quá 100"},
 		"percent swapped": {func(r *PlaybackRule) { r.TracksPctMin, r.TracksPctMax = 90, 40 }, "(%)"},
 		"switch zero":     {func(r *PlaybackRule) { r.SwitchDelayMinSec = 0 }, "Nghỉ chuyển album"},

@@ -1519,6 +1519,8 @@ function renderGroups() {
         <div class="share-row">${boxes}</div>
         <div class="row"><span class="small grow ${st.cls}" data-status>${escapeHtml(st.text)}</span>
           <button class="btn sm primary" data-save onclick="saveShares(this.closest('[data-id]').dataset.id)" ${st.canSave ? "" : "disabled"}><i class="fas fa-save" aria-hidden="true"></i>Lưu %</button></div>
+        <div class="row"><span class="small grow muted">Link album</span>
+          <a class="btn sm b-blue" href="https://check-album.amz.pw" target="_blank" rel="noopener noreferrer" title="Mở check-album.amz.pw trong tab mới"><i class="fas fa-search" aria-hidden="true"></i>Quét album</a></div>
         <textarea class="g-links" rows="${linkRows(g.id)}" placeholder="Dán link album, mỗi dòng 1 link. Xoá dòng để bỏ album." aria-label="Link album của ${escapeHtml(g.name)}" oninput="linksTyped(this)" spellcheck="false" wrap="off">${escapeHtml(shownLinks(g.id))}</textarea>
         <div class="row"><span class="small grow" data-detect>${linksStatusHtml(g.id, shownLinks(g.id))}</span>
           <button class="btn sm b-gray" onclick="resetLinks(this.closest('[data-id]').dataset.id)" data-reset ${linkDraft[g.id] !== undefined ? "" : "hidden"}><i class="fas fa-undo" aria-hidden="true"></i>Bỏ sửa</button>
@@ -1860,7 +1862,7 @@ function renderRhythm(refill = true) {
 }
 
 const RULE_DEFAULTS = {
-  min_listen_sec: 45, max_listen_sec: 80, min_tracks: 4, max_tracks: 6, tracks_pct_min: 0, tracks_pct_max: 0,
+  min_listen_sec: 45, max_listen_sec: 80, min_tracks: 4, max_tracks: 6, tracks_pct_min: 100, tracks_pct_max: 100,
   switch_delay_min_sec: 8, switch_delay_max_sec: 25, full_listen_prob: 0.15, full_listen_min_sec: 120, full_listen_max_sec: 240,
   pause_probability: 0.25, pause_min_sec: 3, pause_max_sec: 10,
 };

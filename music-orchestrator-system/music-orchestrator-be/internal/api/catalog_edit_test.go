@@ -59,7 +59,10 @@ func TestUpdateCatalogItemRuleAndTotal(t *testing.T) {
 
 	// Back to a count: the percent is cleared and the range is kept as is
 	// (not the v3 N-1..N+1 widening).
-	rule = ruleJSON(t, func(r *models.PlaybackRule) { r.MinTracks, r.MaxTracks = 3, 3 })
+	rule = ruleJSON(t, func(r *models.PlaybackRule) {
+		r.TracksPctMin, r.TracksPctMax = 0, 0 // as the dashboard sends in "bài" mode
+		r.MinTracks, r.MaxTracks = 3, 3
+	})
 	if code, out := putItem(t, h, "keep2", `{"rule":`+rule+`}`); code != http.StatusOK {
 		t.Fatalf("status %d: %v", code, out)
 	}

@@ -138,11 +138,14 @@ const DefaultAlertOfflineAfterSec = 90
 
 // Default values applied by PlaybackRule.Normalize.
 const (
-	DefaultMinListenSec      = 45
-	DefaultMaxListenSec      = 80
-	DefaultPauseMinSec       = 10
-	DefaultPauseMaxSec       = 25
-	DefaultTracksPerAlbum    = 5
+	DefaultMinListenSec   = 45
+	DefaultMaxListenSec   = 80
+	DefaultPauseMinSec    = 10
+	DefaultPauseMaxSec    = 25
+	DefaultTracksPerAlbum = 5
+	// A new album with no track count plays this share of its tracks
+	// (DefaultTracksPerAlbum-1..+1 while its total is unknown).
+	DefaultTracksPct         = 100
 	DefaultSwitchDelayMinSec = 8
 	DefaultSwitchDelayMaxSec = 25
 	DefaultFullListenProb    = 0.15
@@ -196,6 +199,11 @@ func (r *PlaybackRule) Normalize(p Platform) {
 		r.PauseMaxSec = max(DefaultPauseMaxSec, r.PauseMinSec)
 	}
 
+	// No track count at all: the default share of the album. A stored rule
+	// always has MinTracks, so this never changes a saved count.
+	if r.TracksPerAlbum <= 0 && r.MinTracks <= 0 && r.MaxTracks <= 0 && r.TracksPctMax <= 0 {
+		r.TracksPctMin, r.TracksPctMax = DefaultTracksPct, DefaultTracksPct
+	}
 	if r.TracksPerAlbum <= 0 {
 		r.TracksPerAlbum = DefaultTracksPerAlbum
 	}
@@ -422,8 +430,8 @@ type Device struct {
 	ProxyStatus string `json:"proxy_status,omitempty"`
 	ProxyExitIP string `json:"proxy_exit_ip,omitempty"`
 	// Tunnel state reported by the iOS app.
-	TunnelState  string    `json:"tunnel_state,omitempty"`
-	TunnelExitIP string    `json:"tunnel_exit_ip,omitempty"`
+	TunnelState   string    `json:"tunnel_state,omitempty"`
+	TunnelExitIP  string    `json:"tunnel_exit_ip,omitempty"`
 	TunnelStateAt time.Time `json:"tunnel_state_at"`
 }
 
